@@ -1,0 +1,79 @@
+[package]
+name = "workbench"
+version = "0.3.0"
+description = "个人工作台 - 面向独立游戏开发者的本地桌面工作台"
+edition = "2021"
+# 1.89：Skill 文件事务使用标准库跨进程锁；构建机 rustc 1.95
+rust-version = "1.89"
+
+[lib]
+name = "workbench_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# 仅在免安装验收包启用。常规开发、正式 GUI 和用户级 MCP 不要求验收启动器。
+desktop-review = ["dep:rfd"]
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security"] }
+# 与 tauri-plugin-dialog 使用同一版本。验收包误点内部程序时，在启动 Tauri 和数据库前提示。
+rfd = { version = "0.16", default-features = false, optional = true }
+
+[build-dependencies]
+sha2 = "=0.10.9"
+tauri-build = { version = "2", features = [] }
+# 强制为 indexmap 1.x 开启 std：tauri-build → schemars 0.8.22 (preserve_order) 依赖 indexmap 1.x，
+# 在当前工具链解析下其 std feature 未被正确启用（has_std=false 导致 IndexMap 无默认泛型 S），
+# 通过构建依赖显式并集修复。
+indexmap = { version = "1.9", features = ["std"] }
+
+[dependencies]
+# —— Tauri 2 ——
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
+tauri-plugin-shell = "2"
+# 启动初始化失败时的系统原生阻塞弹窗（release 无控制台，静默退出用户无从知晓原因）
+tauri-plugin-dialog = "2"
+# —— 序列化 ——
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+# —— 存储 ——
+rusqlite = { version = "0.32", features = ["bundled"] }
+# 完整备份包：JSON 容器里的二进制块使用标准 Base64；不手写 ZIP/自研归档。
+base64 = "=0.22.1"
+# —— 时间 ——
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+# —— ID ——
+uuid = { version = "1", features = ["v4"] }
+# —— MCP（精确锁版，防 API churn）——
+rmcp = { version = "=3.5.1", features = ["server", "macros", "transport-io"] }
+schemars = "1"
+# —— 异步（MCP 模式 + 提醒定时器 + agent harness）——
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "process"] }
+async-trait = "0.1"
+# —— 其他 ——
+anyhow = "1"
+thiserror = "2"
+dirs = "6"
+# —— 内嵌模型 API 直连（BYOK，S1）——
+# reqwest：native-tls 走 schannel（Windows 系统 TLS，无 OpenSSL/无 C 构建面）；
+# 关默认（0.13 的 default-tls 是 rustls，且省 http2 等未用面）；
+# system-proxy：读 Windows 系统代理设置，纯 Rust 无 C 构建面
+reqwest = { version = "0.13", default-features = false, features = ["json", "charset", "native-tls", "system-proxy"] }
+# keyring：系统凭据库（Windows = 凭据管理器；默认 `v1` 模式 = 平台原生存储）；
+# S2 落 api_key 读取，S1 仅依赖到位 + 占位错误
+keyring = "4"
+
+[dev-dependencies]
+tempfile = "3"
+# 单测假 HTTP 端点（TcpListener + 手写读写）——仅测试用，不进生产二进制
+tokio = { version = "1", features = ["net", "io-util"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

@@ -1,0 +1,19 @@
+{
+  "name": "workbench",
+  "private": true,
+  "version": "0.3.0",
+  "description": "个人工作台 - 面向独立游戏开发者的本地桌面工作台",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "check:skill-reference": "node scripts/generate-skill-reference.mjs --check",
+    "test:build-consistency": "node scripts/build-consistency.test.mjs",
+    "build:review": "npm run check:skill-reference && npm run test:build-consistency && node scripts/build-review.mjs",
+    "build:daily": "npm run check:skill-reference && npm run test:build-consistency && node scripts/build-review.mjs --daily",
+    "pack:review": "node scripts/desktop-pack.mjs",
+    "build": "npm run check:skill-reference && npm run test:build-consistency && node scripts/build-review.mjs --installer"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
+}

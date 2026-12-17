@@ -1,0 +1,350 @@
+//! 板块：CRUD、归档、排序；进度 = manual 优先，否则按板块下待办完成率实时计算。
+
+use super::model::{Board, BoardOpenCount, BoardWithProgress};
+use crate::db;
+use rusqlite::Connection;
+
+fn row_to_board(r: &rusqlite::Row) -> rusqlite::Result<Board> {
+    Ok(Board {
+        id: r.get("id")?,
+        name: r.get("name")?,
+        color: r.get("color")?,
+        sort_order: r.get("sort_order")?,
+        manual_progress: r.get("manual_progress")?,
+        archived: r.get::<_, i64>("archived")? != 0,
+        created_at: r.get("created_at")?,
+        updated_at: r.get("updated_at")?,
+    })
+}
+
+pub fn list(conn: &Connection, include_archived: bool) -> anyhow::Result<Vec<Board>> {
+    let sql = if include_archived {
+        "SELECT * FROM boards WHERE deleted=0 ORDER BY sort_order, created_at"
+    } else {
+        "SELECT * FROM boards WHERE deleted=0 AND archived=0 ORDER BY sort_order, created_at"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], row_to_board)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+pub fn get(conn: &Connection, id: &str) -> anyhow::Result<Board> {
+    Ok(conn
+        .query_row(
+            "SELECT * FROM boards WHERE id=?1 AND deleted=0",
+            [id],
+            row_to_board,
+        )
+        .map_err(super::map_no_rows)?)
+}
+
+pub fn create(conn: &Connection, name: &str, color: &str) -> anyhow::Result<Board> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(super::validation("板块名称不能为空"));
+    }
+    if !is_valid_color(color) {
+        return Err(super::validation(format!("无效颜色: {color}（期望 #rrggbb）")));
+    }
+    let id = db::new_id();
+    let now = db::now_ts();
+    let next_order: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM boards WHERE deleted=0",
+        [],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO boards (id, name, color, sort_order, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+        rusqlite::params![id, name, color, next_order, now],
+    )?;
+    get(conn, &id)
+}
+
+fn is_valid_color(c: &str) -> bool {
+    c.len() == 7
+        && c.starts_with('#')
+        && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
+}
+
+pub fn update(
+    conn: &Connection,
+    id: &str,
+    name: Option<&str>,
+    color: Option<&str>,
+) -> anyhow::Result<Board> {
+    let b = get(conn, id)?;
+    let new_name = name.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or(&b.name);
+    let new_color = color.unwrap_or(&b.color);
+    if !is_valid_color(new_color) {
+        return Err(super::validation(format!("无效颜色: {new_color}")));
+    }
+    conn.execute(
+        "UPDATE boards SET name=?2, color=?3, updated_at=?4 WHERE id=?1",
+        rusqlite::params![id, new_name, new_color, db::now_ts()],
+    )?;
+    get(conn, id)
+}
+
+pub fn set_archived(conn: &Connection, id: &str, archived: bool) -> anyhow::Result<Board> {
+    get(conn, id)?;
+    conn.execute(
+        "UPDATE boards SET archived=?2, updated_at=?3 WHERE id=?1",
+        rusqlite::params![id, archived as i64, db::now_ts()],
+    )?;
+    get(conn, id)
+}
+
+/// 手动校准进度：Some(0-100) 设置；None 恢复自动
+pub fn set_manual_progress(conn: &Connection, id: &str, pct: Option<i64>) -> anyhow::Result<Board> {
+    get(conn, id)?;
+    if let Some(p) = pct {
+        if !(0..=100).contains(&p) {
+            return Err(super::validation("进度必须在 0-100 之间"));
+        }
+    }
+    conn.execute(
+        "UPDATE boards SET manual_progress=?2, updated_at=?3 WHERE id=?1",
+        rusqlite::params![id, pct, db::now_ts()],
+    )?;
+    get(conn, id)
+}
+
+pub fn reorder(conn: &Connection, ids: &[String]) -> anyhow::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let now = db::now_ts();
+    for (i, id) in ids.iter().enumerate() {
+        tx.execute(
+            "UPDATE boards SET sort_order=?2, updated_at=?3 WHERE id=?1 AND deleted=0",
+            rusqlite::params![id, i as i64, now],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// 软删除：板块下有未删除待办/里程碑/随手记/待决定时拒绝（先归档或处理）
+pub fn delete(conn: &Connection, id: &str) -> anyhow::Result<()> {
+    get(conn, id)?;
+    let todos: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM todos WHERE board_id=?1 AND deleted=0",
+        [id],
+        |r| r.get(0),
+    )?;
+    let milestones: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM milestones WHERE board_id=?1 AND deleted=0",
+        [id],
+        |r| r.get(0),
+    )?;
+    let notes: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM quick_notes WHERE board_id=?1 AND deleted=0",
+        [id],
+        |r| r.get(0),
+    )?;
+    let decisions: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM decisions WHERE board_id=?1 AND deleted=0",
+        [id],
+        |r| r.get(0),
+    )?;
+    if todos > 0 || milestones > 0 || notes > 0 || decisions > 0 {
+        return Err(super::validation(format!(
+            "板块下还有 {todos} 条待办、{milestones} 个里程碑、{notes} 条随手记、{decisions} 项待决定，请先归档而不是删除"
+        )));
+    }
+    conn.execute(
+        "UPDATE boards SET deleted=1, updated_at=?2 WHERE id=?1",
+        rusqlite::params![id, db::now_ts()],
+    )?;
+    Ok(())
+}
+
+/// 板块未完成计数（GUI 新契约 `list_board_open_counts`）：status ∈ todo/doing，
+/// **含排期与 backlog**，排除 done/deleted；覆盖**全部未删除板块（含归档）**——
+/// 设置页按板块展示未完成数，归档板块不能因列表默认过滤而缺行。无未完成项计 0。
+/// board_id 为 NULL 的待办不在任何板块计数内（契约只返回板块行）。
+pub fn list_open_counts(conn: &Connection) -> anyhow::Result<Vec<BoardOpenCount>> {
+    let boards = list(conn, true)?;
+    let mut stmt = conn.prepare(
+        "SELECT board_id, COUNT(*) FROM todos
+          WHERE deleted=0 AND status IN ('todo','doing') AND board_id IS NOT NULL
+          GROUP BY board_id",
+    )?;
+    let counts: std::collections::HashMap<String, i64> = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(boards
+        .into_iter()
+        .map(|b| BoardOpenCount {
+            count: counts.get(&b.id).copied().unwrap_or(0),
+            board_id: b.id,
+        })
+        .collect())
+}
+
+/// 实时进度：manual 非空优先；否则 完成/全部 待办（含 backlog）
+pub fn progress(conn: &Connection, board: &Board) -> anyhow::Result<BoardWithProgress> {
+    if let Some(p) = board.manual_progress {
+        return Ok(BoardWithProgress {
+            board: board.clone(),
+            pct: p,
+            manual: true,
+        });
+    }
+    let (done, total): (i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(done),0), COUNT(*) FROM todos WHERE board_id=?1 AND deleted=0",
+        [&board.id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let pct = if total > 0 { done * 100 / total } else { 0 };
+    Ok(BoardWithProgress {
+        board: board.clone(),
+        pct,
+        manual: false,
+    })
+}
+
+/// 实时进度列表：manual 非空优先；否则按板块下待办完成率（含 backlog）。
+/// 一次 GROUP BY 聚合取回全部板块统计 + 内存合并，替代每板块一条查询的 N+1。
+pub fn list_with_progress(conn: &Connection) -> anyhow::Result<Vec<BoardWithProgress>> {
+    let boards = list(conn, false)?;
+    let mut stmt = conn.prepare(
+        "SELECT board_id, COALESCE(SUM(done),0), COUNT(*) FROM todos
+         WHERE deleted=0 AND board_id IS NOT NULL GROUP BY board_id",
+    )?;
+    let stats: std::collections::HashMap<String, (i64, i64)> = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?))))?
+        .collect::<Result<_, _>>()?;
+    Ok(boards
+        .iter()
+        .map(|b| {
+            if let Some(p) = b.manual_progress {
+                return BoardWithProgress { board: b.clone(), pct: p, manual: true };
+            }
+            let (done, total) = stats.get(&b.id).copied().unwrap_or((0, 0));
+            let pct = if total > 0 { done * 100 / total } else { 0 };
+            BoardWithProgress { board: b.clone(), pct, manual: false }
+        })
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> Connection {
+        crate::db::test_conn()
+    }
+
+    #[test]
+    fn crud_and_validation() {
+        let conn = setup();
+        let b = create(&conn, "程序", "#5b8def").unwrap();
+        assert_eq!(b.sort_order, 0);
+        assert!(create(&conn, "  ", "#fff").is_err());
+        assert!(create(&conn, "x", "red").is_err());
+        let b2 = update(&conn, &b.id, Some("程序组"), None).unwrap();
+        assert_eq!(b2.name, "程序组");
+        assert!(set_manual_progress(&conn, &b.id, Some(101)).is_err());
+        assert!(set_manual_progress(&conn, &b.id, Some(60)).is_ok());
+        assert!(set_manual_progress(&conn, &b.id, None).is_ok());
+    }
+
+    #[test]
+    fn progress_manual_priority() {
+        let conn = setup();
+        let b = create(&conn, "程序", "#5b8def").unwrap();
+        // 无待办 → 0%
+        assert_eq!(progress(&conn, &b).unwrap().pct, 0);
+        // 手动优先
+        let b = set_manual_progress(&conn, &b.id, Some(60)).unwrap();
+        let p = progress(&conn, &b).unwrap();
+        assert!(p.manual && p.pct == 60);
+    }
+
+    #[test]
+    fn open_counts_include_todo_doing_scheduled_and_backlog() {
+        let conn = setup();
+        let b = create(&conn, "程序", "#5b8def").unwrap();
+        let other = create(&conn, "美术", "#e8833a").unwrap();
+        let mk = |board_id: &str, title: &str| {
+            crate::domain::todos::create(
+                &conn,
+                &crate::domain::todos::NewTodo {
+                    title: title.into(),
+                    board_id: Some(board_id.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        // 排期 todo + backlog todo + doing backlog：均计入
+        let scheduled = mk(&b.id, "排期 todo");
+        crate::domain::todos::schedule(&conn, &scheduled.id, Some("2026-10-21")).unwrap();
+        mk(&b.id, "backlog todo");
+        let doing = mk(&b.id, "doing");
+        crate::domain::todos::set_status(&conn, &doing.id, "doing").unwrap();
+        // done / 软删 不计入
+        let done = mk(&b.id, "done");
+        crate::domain::todos::set_done(&conn, &done.id, true, None).unwrap();
+        let deleted = mk(&b.id, "deleted");
+        crate::domain::todos::delete(&conn, &deleted.id).unwrap();
+        // 无未完成项的板块回 0
+        let _empty = other.id.clone();
+        // 归档板块仍必须出现在设置页计数里（只是列表默认过滤）
+        let archived = create(&conn, "归档", "#888888").unwrap();
+        mk(&archived.id, "归档板块内的未完成");
+        set_archived(&conn, &archived.id, true).unwrap();
+
+        let counts = list_open_counts(&conn).unwrap();
+        assert_eq!(counts.len(), 3, "全部未删除板块（含归档、含 0 计数）: {counts:?}");
+        let get = |id: &str| counts.iter().find(|c| c.board_id == id).map(|c| c.count);
+        assert_eq!(get(&b.id), Some(3));
+        assert_eq!(get(&other.id), Some(0));
+        assert_eq!(get(&archived.id), Some(1), "归档板块未完成数仍计数: {counts:?}");
+        // 与状态联动：doing → done 后计数减一
+        crate::domain::todos::set_status(&conn, &doing.id, "done").unwrap();
+        let counts = list_open_counts(&conn).unwrap();
+        assert_eq!(counts.iter().find(|c| c.board_id == b.id).unwrap().count, 2);
+    }
+
+    #[test]
+    fn delete_blocked_by_todos() {
+        let conn = setup();
+        let b = create(&conn, "程序", "#5b8def").unwrap();
+        crate::domain::todos::create(
+            &conn,
+            &crate::domain::todos::NewTodo {
+                title: "t".into(),
+                board_id: Some(b.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(delete(&conn, &b.id).is_err());
+    }
+
+    #[test]
+    fn delete_blocked_by_notes_and_decisions() {
+        let conn = setup();
+        let b = create(&conn, "美术", "#e8833a").unwrap();
+        // 随手记：时间流模式仍可见，但分组模式下悬空引用会整组消失（B1）
+        let n = crate::domain::quick_notes::create(&conn, "2026-10-10", "像素还是手绘？", Some(&b.id)).unwrap();
+        assert!(delete(&conn, &b.id).is_err());
+        crate::domain::quick_notes::delete(&conn, &n.id).unwrap();
+        // 待决定：同守卫语义
+        let d = crate::domain::decisions::create(
+            &conn,
+            &crate::domain::decisions::NewDecision {
+                title: "风格了断".into(),
+                board_id: Some(b.id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(delete(&conn, &b.id).is_err());
+        crate::domain::decisions::drop_decision(&conn, &d.id, "先搁置").unwrap();
+        // dropped 仍留痕计数 → 依然拒绝（与 todos/milestones 软删语义一致：deleted=0 且不限状态）
+        assert!(delete(&conn, &b.id).is_err());
+        assert_eq!(list(&conn, true).unwrap().len(), 1); // 板块未被误删
+    }
+}

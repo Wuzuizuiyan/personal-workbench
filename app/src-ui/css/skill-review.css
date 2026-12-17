@@ -1,0 +1,129 @@
+/* Skill 审校卡片（skill-review.js）——独立样式，前缀 sr-；不覆盖既有设置页样式。 */
+.sr-card {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  padding: 16px 18px;
+  margin-top: 18px;
+}
+.sr-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  border-bottom: 1px solid var(--line2);
+  padding-bottom: 12px;
+}
+.sr-title { margin: 0; font-size: 15px; }
+.sr-sub { margin: 4px 0 0; font-size: 12px; color: var(--t3); }
+.sr-head-left { min-width: 0; }
+.sr-error {
+  margin: 12px 0;
+  border: 1px solid var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+  color: var(--danger);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.sr-error-text { margin: 0 0 8px; font-size: 13px; white-space: pre-wrap; }
+.sr-notice {
+  margin: 12px 0;
+  border: 1px solid var(--success);
+  background: color-mix(in srgb, var(--success) 12%, var(--surface));
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.sr-notice-text { margin: 0; font-size: 13px; }
+.sr-body { padding-top: 12px; }
+.sr-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.sr-item-btn {
+  width: 100%;
+  text-align: left;
+  display: block;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface2);
+  padding: 10px 12px;
+  cursor: pointer;
+}
+.sr-item-btn:hover { border-color: var(--accent); }
+.sr-item-btn:disabled { cursor: not-allowed; opacity: .6; }
+.sr-item-title { display: block; font-size: 13px; font-weight: 600; }
+.sr-item-meta { display: block; margin-top: 3px; font-size: 12px; color: var(--t3); }
+.sr-item-reason { display: block; margin-top: 3px; font-size: 12px; color: var(--t2); }
+.sr-empty { margin: 0; font-size: 13px; color: var(--t3); }
+.sr-preview-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.sr-preview-title { margin: 0 0 8px; font-size: 14px; }
+.sr-meta {
+  display: grid;
+  grid-template-columns: 88px minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 8px 0 12px;
+  font-size: 12px;
+}
+.sr-meta dt { color: var(--t3); }
+.sr-meta dd { margin: 0; word-break: break-all; }
+.sr-target, .sr-todo-id, .sr-fingerprint { font-family: ui-monospace, Consolas, monospace; }
+.sr-conflicts, .sr-warnings {
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 8px 0 12px;
+  font-size: 12px;
+}
+.sr-conflicts { border: 1px solid var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--surface)); }
+.sr-warnings { border: 1px solid var(--warning); background: color-mix(in srgb, var(--warning) 12%, var(--surface)); }
+.sr-conflicts-title, .sr-warnings-title { margin: 0 0 4px; font-weight: 600; }
+.sr-conflicts ul, .sr-warnings ul { margin: 0; padding-left: 18px; }
+.sr-pane { margin: 12px 0; }
+.sr-pane-title { margin: 0 0 6px; font-size: 13px; }
+.sr-old, .sr-new {
+  max-height: 280px;
+  overflow: auto;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface2);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sr-diff {
+  list-style: none;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  max-height: 240px;
+  overflow: auto;
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.sr-diff-add { color: var(--success); background: color-mix(in srgb, var(--success) 12%, var(--surface)); }
+.sr-diff-remove { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--surface)); }
+.sr-diff-same { color: var(--t3); }
+.sr-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+.sr-approve, .sr-cancel, .sr-refresh, .sr-retry {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--t1);
+  padding: 7px 14px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.sr-approve {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.sr-approve:disabled { opacity: .55; cursor: not-allowed; }
+.sr-cancel:disabled, .sr-refresh:disabled, .sr-retry:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 720px) {
+  .sr-meta { grid-template-columns: 1fr; }
+  .sr-actions { flex-direction: column; }
+}

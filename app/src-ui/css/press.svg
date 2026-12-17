@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240">
+  <defs>
+    <pattern id="dots" width="5" height="5" patternUnits="userSpaceOnUse">
+      <circle cx="2.5" cy="2.5" r="1.4" fill="#211c18"/>
+    </pattern>
+    <path id="burst" d="M-4-46h8v92h-8z"/>
+  </defs>
+  <g transform="translate(16 16)">
+    <path d="M0 104A104 104 0 0 1 104 0v104Z" fill="#fef4df"/>
+    <path d="M104 0a104 104 0 0 1 104 104H104zM0 104h104v104A104 104 0 0 1 0 104Z" fill="#191817"/>
+    <path d="M104 104h104a104 104 0 0 1-104 104Z" fill="#ffd459"/>
+    <path d="M104 104h104a104 104 0 0 1-104 104Z" fill="url(#dots)"/>
+    <path d="M0 104h104v104" fill="#ff5739"/>
+    <g transform="translate(51 154)" fill="#fff4de">
+      <use href="#burst" transform="rotate(0)"/>
+      <use href="#burst" transform="rotate(22.5)"/>
+      <use href="#burst" transform="rotate(45)"/>
+      <use href="#burst" transform="rotate(67.5)"/>
+      <use href="#burst" transform="rotate(90)"/>
+      <use href="#burst" transform="rotate(112.5)"/>
+      <use href="#burst" transform="rotate(135)"/>
+      <use href="#burst" transform="rotate(157.5)"/>
+    </g>
+    <circle cx="156" cy="52" r="52" fill="#ffce4d"/>
+    <circle cx="156" cy="52" r="35" fill="#181716"/>
+    <circle cx="156" cy="52" r="16" fill="#fbf3df"/>
+    <path fill="none" stroke="#161613" stroke-width="5" d="M86 104a18 18 0 0 1 18-18M74 104a30 30 0 0 1 30-30M62 104a42 42 0 0 1 42-42M50 104a54 54 0 0 1 54-54M38 104a66 66 0 0 1 66-66M26 104a78 78 0 0 1 78-78M14 104a90 90 0 0 1 90-90"/>
+  </g>
+</svg>

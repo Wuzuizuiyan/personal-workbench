@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="auto" data-style="press">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>个人工作台</title>
+<link rel="stylesheet" href="css/tokens.css">
+<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/skill-review.css">
+<link rel="stylesheet" href="css/backup-restore.css">
+<link rel="stylesheet" href="css/desktop.css">
+<link rel="stylesheet" href="css/find.css">
+<link rel="stylesheet" href="css/agenda.css">
+<link rel="stylesheet" href="css/focus.css">
+<link rel="stylesheet" href="css/task-panel.css">
+<link rel="stylesheet" href="css/capture.css">
+<link rel="stylesheet" href="css/projects.css">
+<link rel="stylesheet" href="css/workspace.css">
+<link rel="stylesheet" href="css/studio.css">
+<link rel="stylesheet" href="css/decisions.css">
+</head>
+<body>
+
+<nav class="sidebar" aria-label="主导航">
+  <div class="logo"><span class="brand" aria-hidden="true"></span><strong>个人工作台</strong></div>
+  <button class="nav find-entry" id="find-btn" title="搜索任务、项目、随手记和决定  Ctrl + K" aria-label="查找" aria-keyshortcuts="Control+k"><span data-ico="search"></span><span>查找</span><kbd>Ctrl K</kbd></button>
+  <div class="nav-list">
+    <button class="nav on" data-view="pano" title="全景"><span data-ico="pano"></span><span>全景</span></button>
+    <button class="nav" data-view="decisions" title="待决定"><span data-ico="dec"></span><span>待决定</span><span class="badge" id="dec-badge" style="display:none"></span></button>
+    <button class="nav" data-view="calendar" title="日历"><span data-ico="calendar"></span><span>日历</span></button>
+    <button class="nav" data-view="project" title="项目"><span data-ico="project"></span><span>项目</span></button>
+    <button class="nav" data-view="board" title="看板"><span data-ico="board"></span><span>看板</span></button>
+    <button class="nav" data-view="pool" title="灵感池"><span data-ico="pool"></span><span>灵感池</span></button>
+    <button class="nav" data-view="report" title="报告"><span data-ico="report"></span><span>报告</span></button>
+    <div class="shortcuts" id="project-shortcuts"></div>
+    <div class="spacer"></div>
+  </div>
+  <div class="nav-foot">
+    <button class="nav" id="plugin-nav" data-view="plugin" title="插件" aria-label="插件"><span data-ico="plugin"></span><span>插件</span></button>
+    <button class="nav" data-view="settings" title="设置"><span data-ico="settings"></span><span>设置</span></button>
+  </div>
+</nav>
+
+<div class="main" data-page="pano">
+  <div class="topbar">
+    <button class="tool-icon" type="button" id="nav-back" title="返回上一步  Alt + ←" aria-label="返回上一步" hidden><span data-ico="back"></span></button>
+    <div class="heading"><h1 id="view-title">全景</h1><span class="sub" id="view-sub"></span></div>
+    <div class="right">
+      <select id="proj-switch" class="proj-switch" title="选择项目" aria-label="选择项目" style="display:none"></select>
+      <button type="button" class="sync-status" id="sync-status" style="display:none"></button>
+      <button class="style-switch" type="button" id="style-switch" aria-label="切换视觉风格" disabled><i aria-hidden="true"></i><span>铅印</span></button>
+      <button class="tool-icon" id="refresh-btn" title="同步最新数据" aria-label="刷新"><span data-ico="refresh"></span></button>
+      <button class="tool-icon" id="theme-btn" title="切换主题" aria-label="切换主题"><span data-ico="theme"></span></button>
+      <span class="toolbar-line"></span>
+      <button class="btn top-day" id="today-btn" title="查看今日安排和日报"><span data-ico="calendar"></span><span>日视图</span></button>
+      <button class="btn" id="capture-btn" title="随手记  Ctrl + Shift + N" aria-keyshortcuts="Control+Shift+n"><span data-ico="note"></span>随手记</button>
+    </div>
+  </div>
+
+  <div class="content">
+
+    <div class="view active" id="view-pano"><div class="page">
+      <section id="work-focus" aria-label="今日工作"></section>
+
+      <section class="review-area" id="pano-review">
+        <div class="review-title">
+          <h2>安排与回顾</h2>
+          <div class="seg" id="overview-tabs" aria-label="安排与回顾">
+            <button data-overview="plan" class="on" aria-pressed="true">近期安排</button>
+            <button data-overview="history" aria-pressed="false">工作历程</button>
+          </div>
+        </div>
+        <div class="cols main-side">
+          <div class="review-content">
+            <div id="overview-plan">
+              <div class="card focus-card">
+                <div class="card-b">
+                  <div class="today-sum" id="today-line"></div>
+                  <div class="up-group" id="upcoming-box" style="display:none">
+                    <button class="gh upcoming-head" id="upcoming-head"><b>接下来 7 天</b><span class="cnt" id="upcoming-cnt"></span><span class="chev" id="upcoming-chev">▾</span></button>
+                    <div class="upcoming-body" id="upcoming-body"></div>
+                  </div>
+                </div>
+              </div>
+          <!-- 02 截止密度（未来 N 天，柱高 = 当天 due_date 截止数，点柱跳当日日视图） -->
+          <div class="sec">
+            <div class="sec-h">
+              <span class="eyebrow">02</span>
+              <h2 class="serif">截止密度</h2>
+              <!-- #dd-note：口径小注挂载点（pano.js 就近取件，补 id 后可直接 U.$） -->
+              <span class="note" id="dd-note">未来 14 天 · 查看截止任务</span>
+              <span class="ops">
+                <span class="seg" id="pano-dd-seg" title="截止密度窗口">
+                  <button class="on" data-days="14">14 天</button><button data-days="30">30 天</button>
+                </span>
+              </span>
+            </div>
+            <div class="card">
+              <div class="card-b">
+                <div class="dd-sum" id="dd-sum"></div>
+                <div class="dd-wrap" id="dd-wrap"></div>
+                <div class="dd-axis" id="dd-axis"></div>
+              </div>
+              <div class="dd-legend">
+                <span class="li"><i class="sw"></i>当天截止</span>
+                <span class="li"><i class="sw peak"></i>峰值</span>
+                <span class="li"><i class="sw overdue"></i>已逾期（计入今天）</span>
+                <span class="li"><i class="sw today-due"></i>今天到期</span>
+                <span class="li"><i class="sw none"></i>无截止</span>
+                <span class="li" style="color:var(--t3)">虚线 = 今天 · 浅底 = 周末</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 03 最近几天：未做 / 已做 两口径（要做已并入今日焦点）；本区全量口径 -->
+          <div class="sec">
+            <div class="sec-h" id="recent-head" style="display:none">
+              <span class="eyebrow">03</span>
+              <h2 class="serif">最近几天</h2>
+              <span class="note" id="recent-note"></span>
+            </div>
+            <div class="card" id="undone-box" style="display:none">
+              <div class="card-h" id="undone-head" title="收起 / 展开" style="cursor:pointer">未做
+                <span class="tag">往日排期仍未完成 · <span id="undone-cnt"></span></span>
+                <span class="ops"><span class="chev" id="undone-chev">▾</span></span>
+              </div>
+              <div class="card-b upcoming-body" id="undone-body"></div>
+            </div>
+            <div class="card" id="done-box" style="display:none">
+              <div class="card-h" id="done-head" title="收起 / 展开" style="cursor:pointer">已做
+                <span class="tag">近 3 天 · 按排期日统计 · <span id="done-cnt"></span></span>
+                <span class="ops"><span class="chev" id="done-chev">▸</span></span>
+              </div>
+              <div class="card-b upcoming-body" id="done-body" style="display:none"></div>
+            </div>
+          </div>
+
+            </div>
+          <!-- 04 项目节奏：故事流（默认）/ 时间条 / 里程碑 三模式 -->
+          <div class="sec" id="overview-history" hidden>
+            <div class="sec-h">
+              <span class="eyebrow">04</span>
+              <h2 class="serif">项目节奏</h2>
+              <span class="ops">
+                <span class="seg" id="pano-mode-seg" title="项目节奏视图模式（默认故事流）">
+                  <button data-mode="flow" class="on">故事流</button><button data-mode="gantt">时间条</button><button data-mode="macro">里程碑</button>
+                </span>
+                <!-- 窗口 seg 只在「里程碑」模式露出（pano.js renderMacro 显隐）；默认选中「12 月」（settings.pano_macro_months 默认 '12'，§4.6） -->
+                <span class="seg pm-win-seg" id="pano-macro-win-seg" style="display:none" title="里程碑视图时间窗口（12 月默认 / 24 月含前推一年历史 / 全部自适应）">
+                  <button data-months="12" class="on">12 月</button><button data-months="24">24 月</button><button data-months="all">全部</button>
+                </span>
+                <!-- 归档板块开关：仅 macro 模式露出、默认隐藏归档（含其里程碑），状态只记本次运行 -->
+                <button class="chip" id="pano-macro-archived" style="display:none" aria-pressed="false" title="显示 / 隐藏归档板块及其里程碑（仅本次运行记忆）">显示归档板块</button>
+              </span>
+            </div>
+
+            <div id="pano-mode-flow">
+              <div class="flex" style="margin-bottom:var(--sp-3)">
+                <span class="muted" style="font-size:var(--fs-aux)">事件流窗口</span>
+                <span class="seg ml-auto" id="pano-days-seg" title="事件流时间窗口">
+                  <button data-days="7" class="on">7 天</button><button data-days="30">30 天</button><button data-days="90">90 天</button>
+                </span>
+              </div>
+              <div class="tl" id="timeline"></div>
+            </div>
+
+            <div id="pano-mode-gantt" style="display:none">
+              <!-- .pg-gantt = 可读性参数注入点（pano.js 按 GANTT 常量写 --pg-* 变量）；.pg-wrap = 稿中外壳 -->
+              <div class="pg-wrap pg-gantt">
+                <div class="pg-scroll">
+                  <div class="pg-head" id="pg-head"></div>
+                  <div class="pg-body" id="pg-body"></div>
+                </div>
+                <div class="pg-legend">
+                  <span class="li"><i class="sw"></i>剩余计划</span>
+                  <span class="li"><i class="sw solid"></i>已完成</span>
+                  <span class="li"><i class="sw dd"></i>截止密度</span>
+                  <span class="li"><i class="dm"></i>里程碑</span>
+                  <span class="li" style="color:var(--danger)"><svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 21V4c4-2 8 2 12 0v10c-4 2-8-2-12 0"/></svg>硬性截止</span>
+                  <span class="li"><i class="ln"></i>今天</span>
+                  <span class="src" id="pg-src"></span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 第三模式：里程碑（macro）——纵轴 = 方向（板块），横轴 = 月格长窗，节点 = 里程碑
+                 取数 get_pano_macro（无参、全量、不消费项目过滤，§4.5）；渲染 pano.js::renderMacro。
+                 三段：.pm-head 表头三层标尺（年/季/月，sticky top）/ .pm-body 泳道行 / .pm-legend 图例与来源行 -->
+            <div id="pano-mode-macro" style="display:none">
+              <div class="pm-wrap pm-macro">
+                <div class="pm-scroll">
+                  <div class="pm-head" id="pm-head"></div>
+                  <div class="pm-body" id="pm-body"></div>
+                </div>
+                <div class="pg-legend" id="pm-legend"></div>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- ===== 常驻侧栏 ===== -->
+        <aside>
+          <div class="card">
+            <div class="card-h">板块状态</div>
+            <div class="card-b">
+              <div class="boards" id="boards-strip"></div>
+            </div>
+            <!-- #boards-note：口径小注挂载点（pano.js 就近取件，补 id 后可直接 U.$） -->
+            <div class="card-f"><span class="muted" id="boards-note" style="font-size:var(--fs-micro)">板块统计为全量口径，不随项目过滤收窄</span></div>
+          </div>
+
+        </aside>
+        </div>
+      </section>
+    </div></div>
+
+    <!-- ============ 日历：头部工具分三组 + 单网格（周表头 + 周序号列 + 日格） ============ -->
+    <div class="view" id="view-calendar" style="--weekcol-w:34px"><div class="page">
+      <div class="cal-head">
+        <h1 class="serif" id="cal-title"></h1>
+        <div class="grp"><button class="btn" id="cal-today">回到今天</button></div>
+        <div class="grp">
+          <button class="btn icon" id="cal-prev" title="上一月"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+          <button class="btn icon" id="cal-next" title="下一月"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18l6-6-6-6"/></svg></button>
+        </div>
+        <div class="grp sp">
+          <button class="btn" id="cal-backlog-toggle" aria-expanded="false" title="查看还没有开工日的任务">未排期</button>
+          <button class="btn" id="cal-month-report">当月报告</button>
+          <button class="btn primary" id="cal-new"><span data-ico="plus"></span>新任务</button>
+        </div>
+      </div>
+
+      <!-- 稿把周表头与日格并作一个网格：两个挂载点各以 display:contents 透传，
+           子元素（week-cell / week-hd / day-cell）直接落进 .cal-grid 的 8 列 -->
+      <div class="card" id="backlog-drawer" style="display:none">
+        <div class="card-h" id="backlog-drawer-h" title="收起或展开未排期任务">未排期 <span class="tag">点击任务设置开工日，或拖到日历上</span></div>
+        <div class="card-b" id="cal-backlog-list"></div>
+      </div>
+      <div class="cal-grid">
+        <div class="cal-week" id="cal-week" style="display:contents"></div>
+        <div id="cal-grid" style="display:contents"></div>
+      </div>
+
+    </div></div>
+
+    <!-- ============ 日视图：左（待办 / 随手记）+ 右（日报双层） ============ -->
+    <div class="view" id="view-day"><div class="page">
+      <div class="day-head">
+        <button class="btn" id="back-to-cal"><span data-ico="calendar"></span>日历</button>
+        <button class="btn icon" id="day-prev" title="前一天"><span data-ico="back"></span></button>
+        <h1 class="serif" id="day-title"></h1>
+        <button class="btn icon" id="day-next" title="后一天"><span data-ico="forward"></span></button>
+        <span class="sub" id="day-sub"></span>
+        <span class="ops"><button class="btn" id="day-export">导出日报</button></span>
+      </div>
+
+      <div id="day-due" hidden></div>
+      <div class="cols lr-115">
+        <div>
+          <div class="card">
+            <div class="card-h" id="day-todo-h">当天任务 <span class="tag" id="day-todo-count"></span>
+              <span class="ops"><button class="btn sm" id="todo-add-btn"><span data-ico="plus"></span>新任务</button></span>
+            </div>
+            <div class="card-b" id="day-todos"></div>
+            <div class="add-line" id="todo-add" style="display:none">
+              <input class="input" id="todo-input" aria-label="快速添加当天任务" placeholder="快速添加任务，回车保存">
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-h" id="day-note-h">随手记 <span class="tag" id="day-note-count"></span><span class="ops"><button class="btn sm" id="day-note-detail">按项目记录</button></span></div>
+            <div class="card-b" id="day-notes"></div>
+            <div class="add-line" id="day-note-input">
+              <select class="select" id="note-board" title="归属板块（可选，默认未分板块）"></select>
+              <input class="input" id="note-input" placeholder="记录灵感、bug、卡点……（回车保存）">
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-h" id="day-report-h">日报 <span class="tag">随完成情况更新</span></div>
+          <div class="card-b" id="day-layer-a">
+            <div class="layer-tag">当天成果 <button class="report-source-link" id="day-done-source" hidden>查看完成任务 <span data-ico="right"></span></button></div>
+            <div class="metrics" style="margin-top:var(--sp-2)">
+              <div class="metric"><div class="v" id="stat-done"></div><div class="k">待办完成</div></div>
+              <div class="metric"><div class="v" id="stat-rate"></div><div class="k">完成率</div></div>
+              <div class="metric"><div class="v" id="stat-notes"></div><div class="k">随手记</div></div>
+              <div class="metric"><div class="v" id="stat-milestones"></div><div class="k">里程碑</div></div>
+            </div>
+            <div class="stat-note">按实际完成时间统计。当天开工、截止或完成的任务都计入总数，每项只算一次。</div>
+            <div class="dist" style="margin-top:var(--sp-3)">
+              <div class="dist-label">板块分布</div>
+              <div class="dist-bar" id="dist-bar"></div>
+              <div class="dist-legend" id="dist-legend"></div>
+            </div>
+          </div>
+          <div class="card-f" id="day-layer-b">
+            <div class="layer-tag">复盘记录 · 只追加，保留原文</div>
+            <div style="margin-top:var(--sp-2)"><div class="content" id="report-b"></div></div>
+            <div class="add-line" style="padding:var(--sp-2) 0 0">
+              <textarea class="textarea" id="report-b-input" placeholder="手写补充今日总结……（Ctrl+回车追加）"></textarea>
+            </div>
+            <div class="flex" style="margin-top:var(--sp-2)">
+              <span class="hint" style="margin:0">Ctrl+Enter 追加</span>
+              <button class="btn primary sm ml-auto" id="report-b-add">追加</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div></div>
+
+    <!-- ============ 报告（周/月/季/年）：标题行 + 独立翻期工具条 + A 层指标网格 + B 层段落卡
+         注：report.js 见 .rp-tool 即早退（不再重排骨架），故 #report-current 与三个环比 delta
+         槽位（rp-done-d / rp-rate-d / rp-prev-d）在此静态备好；.rp-* 类由 report.js 注入的
+         #rp-style 段提供，类名与稿面并存以保证样式当下即可命中。 ============ -->
+    <div class="view" id="view-report"><div class="page narrow">
+      <div class="rp-head">
+        <button class="btn" id="report-back"><span data-ico="calendar"></span>日历</button>
+        <div class="ttl">
+          <h1 class="serif" id="report-title"></h1>
+          <div class="rng" id="report-sub"></div>
+        </div>
+        <div class="ops">
+          <span class="seg" id="report-type-seg" title="报告周期类型">
+            <button data-ptype="week" class="on">周报</button><button data-ptype="month">月报</button><button data-ptype="quarter">季报</button><button data-ptype="year">年报</button>
+          </span>
+        </div>
+      </div>
+
+      <!-- 当前期按钮：回到今天所属周期（report.js 绑定 #report-current）；上一期 / 下一期继续负责历史浏览 -->
+      <div class="rp-tool">
+        <div class="grp">
+          <button class="btn icon" id="report-prev" title="上一期"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M15 18l-6-6 6-6"/></svg></button>
+          <button class="btn icon" id="report-next" title="下一期"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 18l6-6-6-6"/></svg></button>
+          <button class="btn" id="report-current" title="回到今天所在的周期">回到本期</button>
+        </div>
+        <span class="muted">切换报告类型后回到本期</span>
+        <div class="sp"><button class="btn primary" id="report-export">导出 Markdown</button></div>
+      </div>
+
+      <div class="card">
+        <div class="card-h">本期成果 <span class="tag">按实际完成时间统计</span>
+          <span class="ops"><button class="report-source-link" id="report-done-source" hidden>查看完成任务 <span data-ico="right"></span></button></span>
+        </div>
+        <div class="card-b">
+          <div class="metrics">
+            <div class="metric"><div class="v" id="rp-done"></div><div class="k">待办完成</div><div class="d" id="rp-done-d"></div></div>
+            <div class="metric"><div class="v" id="rp-rate"></div><div class="k">完成率</div><div class="d" id="rp-rate-d"></div></div>
+            <div class="metric"><div class="v" id="rp-notes"></div><div class="k">随手记</div></div>
+            <div class="metric"><div class="v" id="rp-miles"></div><div class="k">里程碑达成</div></div>
+            <div class="metric"><div class="v" id="rp-decs"></div><div class="k">决定落定</div></div>
+            <div class="metric"><div class="v" id="rp-prev"></div><div class="k" id="rp-prev-label"></div><div class="d" id="rp-prev-d"></div></div>
+          </div>
+          <div class="stat-note">本期开工、截止或完成的任务都计入总数，每项只算一次。</div>
+
+          <div class="cols c2">
+            <div class="dist" style="margin-top:0">
+              <div class="dist-label">板块分布</div>
+              <div class="dist-bar" id="rp-dist-bar"></div>
+              <div class="dist-legend" id="rp-dist-legend"></div>
+            </div>
+            <div class="dist" style="margin-top:0">
+              <div class="dist-label">项目分布</div>
+              <div class="dist-bar" id="rp-proj-bar"></div>
+              <div class="dist-legend" id="rp-proj-legend"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-h" id="rp-b-head">复盘记录 <span class="tag">只追加，保留原文</span></div>
+        <div class="card-b" id="rp-b"></div>
+        <div class="card-f" id="rp-b-foot">
+          <div class="report-input"><textarea class="textarea" id="rp-b-input" placeholder="补充本期总结……（Ctrl+回车追加）"></textarea></div>
+          <div class="flex" style="margin-top:var(--sp-2)">
+            <span class="stat-note">追加后即时联动导出</span>
+            <span class="stat-note" id="rp-b-status" style="display:none"></span>
+            <button class="btn primary sm ml-auto" id="rp-b-add">追加</button>
+          </div>
+        </div>
+      </div>
+    </div></div>
+
+    <!-- 灵感池保留随手记和跨类型查找。决定在单独的视图中处理。 -->
+    <div class="view" id="view-pool"><div class="page narrow">
+      <!-- 项目过滤提示条（过滤生效时显示，显隐由 app.js renderFilterBanner 维护） -->
+      <div class="filter-banner" data-view="pool" style="display:none"></div>
+      <div class="phead">
+        <div class="crumb">个人工作台</div>
+        <h1 class="serif">灵感池</h1>
+        <div class="sub">找回随手记，把需要拍板的问题转到待决定</div>
+      </div>
+      <!-- 真实截断提示（只由后端 truncated 旗标驱动；仅待办/决定搜索分页有 200 上限） -->
+      <div class="pool-trunc" id="pool-trunc" style="display:none"></div>
+
+      <div id="pool-notes">
+        <div class="tools">
+          <input class="input search" type="search" id="pool-search" placeholder="搜索随手记……">
+          <span class="chips" id="pool-chips"></span>
+          <span class="ops">
+            <span class="seg" id="pool-seg" title="随手记视图模式">
+              <button class="on" data-mode="time">时间流</button><button data-mode="board">按板块</button>
+            </span>
+          </span>
+        </div>
+        <div class="card">
+          <div class="card-b" id="pool-list"></div>
+        </div>
+      </div>
+    </div></div>
+
+    <div class="view" id="view-decisions"><div class="page">
+      <div class="filter-banner" data-view="decisions" style="display:none"></div>
+      <div class="decision-tools">
+        <div class="decision-status" role="group" aria-label="决定状态">
+          <button data-status="pending" aria-pressed="true">待决定 <span></span></button>
+          <button data-status="decided" aria-pressed="false">已决定 <span></span></button>
+          <button data-status="dropped" aria-pressed="false">已放弃 <span></span></button>
+          <button data-status="all" aria-pressed="false">全部 <span></span></button>
+        </div>
+        <button class="btn primary" id="dec-new"><span data-ico="plus"></span>新建待决定</button>
+      </div>
+      <div class="decision-filter">
+        <label><span data-ico="search"></span><input type="search" id="decision-search" placeholder="搜索问题、背景或结论" aria-label="搜索决定" autocomplete="off" data-no-draft></label>
+        <select class="select" id="decision-board" aria-label="按板块筛选决定" data-no-draft></select>
+        <button id="decision-reset" class="btn sm ghost" hidden>清除筛选</button>
+      </div>
+      <div id="decision-notice" role="status" hidden></div>
+      <div class="decision-desk" id="decision-desk">
+        <section id="dec-list" aria-label="决定列表"></section>
+        <article id="decision-detail" aria-label="当前决定"></article>
+      </div>
+    </div></div>
+
+    <!-- ============ 板块看板（里程碑独立折叠区 + 三列：待办 / 进行中 / 已完成） ============ -->
+    <div class="view" id="view-board"><div class="page">
+      <!-- 项目过滤提示条（过滤生效时显示，显隐由 app.js renderFilterBanner 维护） -->
+      <div class="filter-banner" data-view="board" style="display:none"></div>
+      <div class="bd-head">
+        <button class="btn" id="board-back">‹ 全景</button>
+        <h1 class="serif" id="board-title"></h1>
+        <span class="sub" id="board-sub"></span>
+        <span class="ops"><button class="btn" id="board-progress-btn">校准进度</button></span>
+      </div>
+
+      <div class="card">
+        <div class="card-h">里程碑 <span class="tag" id="mile-count"></span>
+          <span class="ops"><button class="btn sm" id="mile-add-btn">+ 里程碑</button></span>
+        </div>
+        <div class="card-b" id="mile-list"></div>
+        <div class="add-line" id="mile-add" style="display:none">
+          <input class="input" id="mile-input" placeholder="里程碑标题（回车保存，Esc 取消）">
+        </div>
+      </div>
+
+      <div class="kanban" id="kanban"></div>
+    </div></div>
+
+    <!-- ============ 项目：卡片网格 → 下钻项目页（左「项目相关」文件夹树 / 右「待办 + 灵感」） ============ -->
+    <div class="view" id="view-project"><div class="page">
+      <!-- 项目过滤提示条（过滤生效时显示，显隐由 app.js renderFilterBanner 维护） -->
+      <div class="filter-banner" data-view="project" style="display:none"></div>
+      <div id="proj-grid-wrap">
+        <div class="phead">
+          <div class="crumb">个人工作台</div>
+          <h1 class="serif">项目</h1>
+          <div class="sub">查看最近进展、在做的任务和临近截止</div>
+        </div>
+
+        <div class="proj-new">
+          <input class="input" id="proj-new-name" placeholder="新项目名称（回车创建）">
+          <span class="color-dots" id="proj-new-colors"></span>
+        </div>
+
+        <div class="grid-auto" id="proj-grid"></div>
+
+        <div class="arch-h" id="proj-arch-head" style="display:none">已归档</div>
+        <div class="grid-auto" id="proj-arch-grid"></div>
+      </div>
+
+      <div id="proj-detail" style="display:none">
+        <div class="bd-head">
+          <button class="btn" id="proj-back">‹ 项目</button>
+          <h1 class="serif" id="proj-title"></h1>
+          <span class="sub" id="proj-sub"></span>
+          <span class="ops" id="proj-actions"></span>
+        </div>
+
+        <div class="cols lr-5-6">
+          <div>
+            <div class="card">
+              <div class="card-h" id="proj-todo-h">任务 <span class="tag" id="proj-todo-count"></span>
+                <span class="ops"><button class="btn sm" id="proj-todo-add-btn">+ 任务</button></span>
+              </div>
+              <div class="card-b" id="proj-todos"></div>
+            </div>
+          </div>
+          <div>
+            <div class="card">
+              <div class="card-h" id="proj-note-h">随手记
+                <span class="ops"><button class="btn sm" id="proj-note-add-btn">+ 随手记</button></span>
+              </div>
+              <div class="card-b" id="proj-notes"></div>
+            </div>
+            <div class="card">
+              <div class="card-h">项目资料 <span class="tag">链接与本地文件</span>
+                <span class="ops"><button class="btn sm" id="folder-add-btn">+ 文件夹</button></span>
+              </div>
+              <div class="card-b" id="folder-list"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div></div>
+
+    <!-- 设置中保留本地 Skill 审校、数据与备份。 -->
+    <div class="view" id="view-settings"><div class="page narrow">
+      <nav class="preferences-nav" aria-label="设置分类">
+        <button data-preference="general" aria-pressed="true">常用</button>
+        <button data-preference="skills" aria-pressed="false">Skill 审校</button>
+        <button data-preference="storage" aria-pressed="false">数据与备份</button>
+        <button data-preference="legacy" aria-pressed="false">历史核对</button>
+      </nav>
+      <div id="settings-page">
+        <div class="sec" data-group="general">
+          <div class="sec-h">
+            <span class="eyebrow">01</span>
+            <h2 class="serif">板块管理</h2>
+            <span class="note">所有项目共用，按日常分工管理</span>
+          </div>
+          <div class="card">
+            <div class="card-b" id="settings-boards"></div>
+            <div class="card-f">
+              <div class="flex">
+                <input class="input" id="board-new-name" aria-label="新板块名称" placeholder="新板块名称">
+                <span class="color-dots" id="board-new-colors" role="group" aria-label="新板块颜色"></span>
+                <button class="btn primary" id="board-new-add">添加</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sec" data-group="general">
+          <div class="sec-h">
+            <span class="eyebrow">02</span>
+            <h2 class="serif">偏好</h2>
+          </div>
+          <div class="card"><div class="card-b">
+            <div class="set-row">
+              <div class="lb">视觉风格</div>
+              <div class="ct"><span class="seg" id="style-seg" role="group" aria-label="视觉风格">
+                <button type="button" data-look="spectrum"><i aria-hidden="true"></i>光谱</button>
+                <button type="button" data-look="press"><i aria-hidden="true"></i>铅印</button>
+              </span></div>
+              <div class="ds">顶栏也可一键切换，亮暗模式单独保留。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">主题</div>
+              <div class="ct">
+                <span class="seg" id="theme-seg" title="主题三态">
+                  <button data-theme="auto">自动</button>
+                  <button data-theme="light">亮色</button>
+                  <button data-theme="dark">暗色</button>
+                </span>
+              </div>
+              <div class="ds">自动模式跟随系统，重启后保留选择。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">开机自动启动</div>
+              <div class="ct"><span class="seg" id="launch-seg" role="group" aria-label="开机自动启动" aria-describedby="launch-note">
+                <button type="button" data-mode="off" disabled>不启动</button>
+                <button type="button" data-mode="window" disabled>显示窗口</button>
+                <button type="button" data-mode="tray" disabled>收进托盘</button>
+              </span></div>
+              <div class="ds" id="launch-note" role="status">登录 Windows 后自动启动，仅对当前用户生效。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">最小化至托盘</div>
+              <div class="ct"><span class="seg" id="minimize-seg" role="group" aria-label="最小化至托盘">
+                <button type="button" data-mode="0" disabled>留在任务栏</button>
+                <button type="button" data-mode="1" disabled>移至托盘</button>
+              </span></div>
+              <div class="ds">点托盘图标或重新打开工作台即可恢复。彻底退出请右键托盘图标。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">逾期提醒</div>
+              <div class="ct">
+                <input class="input mono" id="overdue-hour" aria-label="提醒小时" type="number" min="0" max="23" style="width:64px;text-align:center">
+                <span class="muted">点</span>
+              </div>
+              <div class="ds">到这个时间，今天截止且尚未完成的任务会再提醒一次。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">导出目录</div>
+              <div class="ct">
+                <span class="mono muted" id="export-dir-val"></span>
+                <button class="btn sm" id="export-dir-set">修改</button>
+              </div>
+              <div class="ds">默认保存 Markdown 报告的位置。</div>
+            </div>
+          </div></div>
+        </div>
+        <div class="sec" data-group="legacy" hidden>
+          <div class="sec-h">
+            <h2 class="serif">历史日期迁移</h2>
+            <span class="note">查看规范化记录与需人工核对的日期</span>
+          </div>
+          <div class="card">
+            <div class="card-b" id="migration-report"><div class="empty">加载中…</div></div>
+            <div class="card-f"><button class="btn sm" id="migration-retry">重新检查</button></div>
+          </div>
+        </div>
+
+        <div class="sec" data-group="skills" hidden>
+          <div class="sec-h">
+            <h2 class="serif">Skill 审校</h2>
+            <span class="note">提案来自待办备注 · 查看完整修改，批准后应用</span>
+          </div>
+          <div class="sr-tools">
+            <button class="btn sm" id="skill-recover">恢复未完成的审校</button>
+            <button class="btn sm" id="skill-ref-proposal">生成工具说明提案</button>
+            <span class="hint" id="skill-tools-status"></span>
+          </div>
+          <div id="skill-review-host"></div>
+        </div>
+
+        <div class="sec" data-group="storage" hidden>
+          <div class="sec-h">
+            <span class="eyebrow">04</span>
+            <h2 class="serif">数据</h2>
+          </div>
+          <div class="card"><div class="card-b">
+            <div class="set-row">
+              <div class="lb">演示数据</div>
+              <div class="ct"><button class="btn sm" id="seed-demo-btn">添加示例</button></div>
+              <div class="ds">将《星屑旅人》的待办、随手记、待决定、里程碑和日报写入当前工作台。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">立即导出</div>
+              <div class="ct"><button class="btn sm" id="export-now-btn">导出</button></div>
+              <div class="ds">将今天、本周和本月的报告导出为 Markdown 文件。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">JSON 全量导出</div>
+              <div class="ct"><button class="btn sm" id="export-all-btn">导出</button></div>
+              <div class="ds">通过安全空闲时机生成 JSON 全量包，可取消等待；与完整备份共用同一导出流程。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">启动数据库备份</div>
+              <div class="ct"><button class="switch" id="backup-toggle">已开启</button></div>
+              <div class="ds">启动时自动备份数据库，保留最近 5 份。旧版会话、Skill、插件和讨论存档可通过完整备份保留。</div>
+            </div>
+            <div class="set-row">
+              <div class="lb">创建完整备份</div>
+              <div class="ct"><button class="btn sm" id="backup-now-btn">备份</button></div>
+              <div class="ds">备份数据库、旧版会话、Skill、插件和讨论存档。等待写入完成期间可以取消。</div>
+            </div>
+          </div></div>
+        </div>
+
+        <div class="sec" data-group="storage" hidden>
+          <div class="card"><div class="card-b" id="backup-restore-host"></div></div>
+        </div>
+      </div>
+    </div></div>
+
+    <!-- ============ 插件宿主（P2 加载器）：sandbox iframe 渲染插件入口 HTML
+         注：plugin.js ensureShell() 复用静态 .phead / .plug-card 时按类取件
+         （.plug-h .nm / .pill / .src、.plug-f）——五者缺一即空指针；空态内容也须静态备好。 -->
+    <div class="view" id="view-plugin"><div class="page plugin-page">
+      <div class="phead" id="plugin-phead">
+        <div class="crumb">个人工作台 › 插件</div>
+        <h1 class="serif"></h1>
+        <div class="sub">本地插件</div>
+      </div>
+      <div class="plug-card">
+        <div class="plug-h" id="plugin-head">
+          <span class="nm" id="plugin-name"></span>
+          <span class="pill" id="plugin-version"></span>
+          <span class="src" id="plugin-src"></span>
+          <span class="ops"><button class="btn sm" id="plugin-reload" title="插件文件有更新时点此重新加载">重新加载</button></span>
+        </div>
+        <!-- sandbox 无 allow-same-origin → 不透明源：插件内容接触不到宿主 DOM /
+             __TAURI__ 桥 / 宿主存储；srcdoc 注入，内容仅来自本地 plugins 目录 -->
+        <iframe class="plug-frame" id="plugin-frame" sandbox="" title="插件视图" style="display:none"></iframe>
+        <div class="plug-empty" id="plugin-empty" style="display:none">
+          <div>
+            <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg></div>
+            <div class="et">暂无可用插件</div>
+            <div class="ed">点击打开插件目录查看实际位置；放入完整插件后点击重新加载。</div>
+          </div>
+        </div>
+        <div class="plug-f" id="plugin-foot">插件在隔离环境中运行，不能直接访问主窗口数据；内容来自本地插件目录</div>
+      </div>
+    </div></div>
+
+  </div>
+</div>
+
+<template id="first-harbor">
+  <div class="first-harbor" aria-hidden="true"></div>
+</template>
+<script src="js/util.js"></script>
+<script src="js/icons.js"></script>
+<script src="js/api.js"></script>
+<script src="js/dialog.js"></script>
+<script src="js/views/pano.js"></script>
+<script src="js/views/calendar.js"></script>
+<script src="js/views/day.js"></script>
+<script src="js/views/report.js"></script>
+<script src="js/views/pool.js"></script>
+<script src="js/views/board.js"></script>
+<script src="js/views/project.js"></script>
+<script src="js/views/decisions.js"></script>
+<script src="js/skill-review.js"></script>
+<script src="js/backup-restore.js"></script>
+<script src="js/views/settings.js"></script>
+<script src="js/views/plugin.js"></script>
+<script src="js/app.js"></script>
+<script src="js/task-panel.js"></script>
+<script src="js/focus.js"></script>
+<script src="js/capture.js"></script>
+<script src="js/find.js"></script>
+</body>
+</html>

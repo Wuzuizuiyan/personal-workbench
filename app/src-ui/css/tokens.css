@@ -1,0 +1,111 @@
+/* 全局尺寸及光谱、铅印两套明暗颜色。 */
+:root {
+  /* 字号（语义三级 + 微字号变体 + 眉标） */
+  --fs-display: 30px; --fs-head: 26px; --fs-title: 17px; --fs-body: 14px;
+  --fs-sub: 13px; --fs-aux: 12px; --fs-micro: 12px; --fs-badge: 11px;
+  --fs-eyebrow: 10px;   /* 眉标：分区小标签，宽字距 */
+  /* 字重 / 行高 */
+  --fw-reg: 400; --fw-med: 600; --fw-bold: 700;
+  --lh-body: 1.7; --lh-loose: 1.85; --lh-tight: 1.45;
+  /* 间距刻度（4px 基准 + 半步） */
+  --sp-05: 2px; --sp-1: 4px; --sp-1h: 6px; --sp-2: 8px; --sp-2h: 10px;
+  --sp-3: 12px; --sp-3h: 14px; --sp-4: 16px; --sp-4h: 18px; --sp-5: 20px;
+  --sp-5h: 22px; --sp-6: 24px; --sp-7: 28px; --sp-8: 32px; --sp-9: 36px;
+  --sp-10: 40px; --sp-11: 44px; --sp-12: 48px; --sp-25: 100px;
+  /* 圆角 */
+  --r-xs: 2px; --r-sm: 6px; --r-md: 8px; --r-lg: 13px; --r-pill: 99px;
+  /* 动效 */
+  --dur-1: 120ms; --dur-2: 160ms; --dur-3: 240ms;
+  --ease-out: cubic-bezier(.33, 1, .68, 1);
+  --ease-std: cubic-bezier(.4, 0, .2, 1);
+  /* 字体 */
+  --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --font-serif: Georgia, "Songti SC", "Noto Serif SC", "SimSun", serif;
+  --font-mono: Consolas, "Courier New", monospace;
+  /* 布局常量 */
+  --sidebar-w: 184px; --topbar-h: 78px; --bar-h: 4px;
+  /* 板块示例色（演示用，运行时由 JS 注入 --bc / --b*） */
+  --b1: #7c9e6a; --b2: #8b7cc8; --b3: #c98b5e; --b4: #5b8fa8; --b5: #b06a7a;
+  /* 链接文件夹树缩进档位（project 视图逐层注入 --d: 0/1/2，此处为兜底默认） */
+  --d: 0;
+  /* 组件常量与兼容别名 */
+  --radius: var(--r-lg);
+  --shadow: var(--shadow-1);
+  --hover-surface: var(--surface2);
+}
+:root {
+  --card-hl: none;
+  --today-ring: var(--accent);
+  --ring: color-mix(in srgb,var(--accent) 21%,transparent);
+  --weekend: color-mix(in srgb,var(--t3) 5%,transparent);
+  --paper-noise: none; --paper-noise-size:auto;
+  --shadow-1: 0 2px 4px #20205205, 0 6px 18px -8px #21236e0f;
+  --shadow-2: 0 4px 10px -4px #23284b14, 0 14px 38px -16px #20235429;
+  --shadow-3: 0 26px 68px -20px #13153e47, 0 4px 16px #10112314;
+  --ctrl-radius: 10px;
+  --title-face: "Segoe UI Variable Display","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+  --font-serif: var(--title-face);
+  --font-sans: "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+  --r-lg: 17px;
+}
+html[data-style="press"] {
+  --r-md: 4px; --r-lg: 5px; --r-sm: 3px; --ctrl-radius: 4px;
+  --shadow-1: none; --shadow-2: 2px 2px 0 var(--line);
+  --title-face: "Arial Black",Arial,"Microsoft YaHei","PingFang SC",sans-serif;
+  --font-sans: Arial,"Microsoft YaHei","PingFang SC",sans-serif;
+}
+/* 两种风格分别给出亮、暗色值，自动模式完全复用暗色值。 */
+html[data-theme="light"], html[data-theme="auto"] {
+  color-scheme: light;
+  --bg: #f6f7fd; --surface: #ffffff; --surface2: #eff1fa; --surface3: #e4e6f6;
+  --rail: #edeffa; --line: #dfe2ef; --line2: #eceef7;
+  --t1: #1d2039; --t2: #505574; --t3: #686d88;
+  --accent: #5344d9; --on-accent: #ffffff; --wash: #eceaff;
+  --warning: #a94a10; --sand: #ffedd9; --danger: #c13251; --rose: #ffe8ec; --success: #067660;
+}
+html[data-style="press"][data-theme="light"], html[data-style="press"][data-theme="auto"] {
+  color-scheme: light;
+  --bg: #f6f3ea; --surface: #fffdf6; --surface2: #efece1; --surface3: #e9e4d7;
+  --rail: #f2eee2; --line: #ccc6b6; --line2: #e1dccf;
+  --t1: #191916; --t2: #44413c; --t3: #6b665e;
+  --accent: #bc321a; --on-accent: #ffffff; --wash: #ffe0cf;
+  --warning: #9b4610; --sand: #fbe5bd; --danger: #b21835; --rose: #ffe0e4; --success: #146346;
+}
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #10111e; --surface: #191b2d; --surface2: #22253c; --surface3: #303451;
+  --rail: #131527; --line: #343754; --line2: #292c44;
+  --t1: #f1f1ff; --t2: #c4c8e6; --t3: #a3abcf;
+  --accent: #b3acff; --on-accent: #171237; --wash: #323054;
+  --warning: #fdb476; --sand: #4a3027; --danger: #ff94b3; --rose: #4e263a; --success: #64dfbf;
+}
+html[data-style="press"][data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #191915; --surface: #23221f; --surface2: #302f28; --surface3: #403e35;
+  --rail: #1b1a16; --line: #545046; --line2: #403e35;
+  --t1: #faf4e4; --t2: #d6cfc2; --t3: #b5afa1;
+  --accent: #ff7954; --on-accent: #1b1411; --wash: #46251d;
+  --warning: #f9bc68; --sand: #47301e; --danger: #ff8a95; --rose: #51222a; --success: #8edea8;
+}
+@media (prefers-color-scheme: dark) {
+  html[data-theme="auto"] {
+    color-scheme: dark;
+    --bg: #10111e; --surface: #191b2d; --surface2: #22253c; --surface3: #303451;
+    --rail: #131527; --line: #343754; --line2: #292c44;
+    --t1: #f1f1ff; --t2: #c4c8e6; --t3: #a3abcf;
+    --accent: #b3acff; --on-accent: #171237; --wash: #323054;
+    --warning: #fdb476; --sand: #4a3027; --danger: #ff94b3; --rose: #4e263a; --success: #64dfbf;
+  }
+  html[data-style="press"][data-theme="auto"] {
+    color-scheme: dark;
+    --bg: #191915; --surface: #23221f; --surface2: #302f28; --surface3: #403e35;
+    --rail: #1b1a16; --line: #545046; --line2: #403e35;
+    --t1: #faf4e4; --t2: #d6cfc2; --t3: #b5afa1;
+    --accent: #ff7954; --on-accent: #1b1411; --wash: #46251d;
+    --warning: #f9bc68; --sand: #47301e; --danger: #ff8a95; --rose: #51222a; --success: #8edea8;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --dur-1: 1ms; --dur-2: 1ms; --dur-3: 1ms; }
+  .view.active { animation: none; }
+}

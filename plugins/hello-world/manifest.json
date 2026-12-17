@@ -1,0 +1,7 @@
+{
+  "name": "hello-world",
+  "version": "0.1.0",
+  "title": "Hello World",
+  "entry": "index.html",
+  "description": "插件加载器验收用最小插件：一个静态视图，证明「视图槽」预留可插入。"
+}

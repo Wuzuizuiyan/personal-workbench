@@ -1,0 +1,147 @@
+/* invoke 唯一封装层：所有 Tauri Commands 调用都经过这里，统一错误提示 */
+window.api = (() => {
+  const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+  const call = async (cmd, args = {}) => {
+    try {
+      return await invoke(cmd, args);
+    } catch (e) {
+      const msg = typeof e === 'string' ? e : (e && e.message) || String(e);
+      U.toast('操作失败：' + msg);
+      throw e;
+    }
+  };
+
+  return {
+    // 板块
+    listBoards: (includeArchived = false) => call('list_boards', { includeArchived }),
+    listBoardsProgress: () => call('list_boards_progress'),
+    createBoard: (name, color) => call('create_board', { name, color }),
+    updateBoard: (id, name, color) => call('update_board', { id, name, color }),
+    archiveBoard: (id, archived) => call('archive_board', { id, archived }),
+    deleteBoard: (id) => call('delete_board', { id }),
+    setBoardManualProgress: (id, pct) => call('set_board_manual_progress', { id, pct }),
+    reorderBoards: (ids) => call('reorder_boards', { ids }),
+    // 待办
+    getTodo: (id) => call('get_todo', { id }),
+    getWorkFocus: (date = null, days = 14, includeOverdue = true, projectId = null) =>
+      call('get_work_focus', { date, days, includeOverdue, projectId }),
+    listTodosByDate: (date) => call('list_todos_by_date', { date }),
+    listTodosForDay: (date) => call('list_todos_for_day', { date }),
+    // 日历按可见窗口取数（严格契约：返回数组；projectId 缺省 null 与旧口径一致）
+    listCalendarTodos: (from, to, projectId = null) =>
+      call('list_calendar_todos', { from, to, projectId }),
+    // 旧数组接口保持兼容（日历以外的既有调用方继续使用）
+    listTodosRange: (from, to, boardId = null, includeBacklog = false, projectId = null, keyword = null) =>
+      call('list_todos_range', { from, to, boardId, includeBacklog, projectId, keyword }),
+    // 搜索分页面：{ items, truncated }（truncated 只信后端旗标，不按 items.length 猜）
+    listTodosPage: (from, to, boardId = null, includeBacklog = false, projectId = null, keyword = null) =>
+      call('list_todos_page', { from, to, boardId, includeBacklog, projectId, keyword }),
+    createTodo: (input) => call('create_todo', { input }),
+    updateTodo: (id, patch, expected) => call('update_todo', { id, patch, ...(expected && { expected }) }),
+    toggleTodo: (id) => call('toggle_todo', { id }),
+    setTodoStatus: (id, status) => call('set_todo_status', { id, status }),
+    reorderTodos: (status, ids, boardId = null) => call('reorder_todos', { status, boardId, ids }),
+    deleteTodo: (id) => call('delete_todo', { id }),
+    restoreTodo: (id) => call('restore_todo', { id }),
+    completeTodo: (id, done = true, doneAt = null) => call('complete_todo', { id, done, doneAt }),
+    listBacklog: (boardId = null, projectId = null) => call('list_backlog', { boardId, projectId }),
+    // 独立计数：与 listBacklog 同口径（含 done；后端统计，前端不得改口径）
+    getBacklogCount: (projectId = null) => call('get_backlog_count', { projectId }),
+    scheduleTodo: (id, date) => call('schedule_todo', { id, date }),
+    // 随手记
+    addQuickNote: (date, content, boardId = null, projectId = null) =>
+      call('add_quick_note', { date, content, boardId, projectId }),
+    updateQuickNote: (id, content) => call('update_quick_note', { id, content }),
+    deleteQuickNote: (id) => call('delete_quick_note', { id }),
+    restoreQuickNote: (id) => call('restore_quick_note', { id }),
+    listNotesByDate: (date, projectId = null) => call('list_notes_by_date', { date, projectId }),
+    searchNotes: (keyword = null, boardId = null, from = null, to = null, projectId = null, noteId = null) =>
+      call('search_notes', { keyword, boardId, from, to, projectId, noteId }),
+    // 待决定
+    listDecisions: (status = null, projectId = null, keyword = null) => call('list_decisions', { status, projectId, keyword }),
+    // 搜索分页面：{ items, truncated }（200 上限 + 旗标，旧数组接口保留兼容）
+    listDecisionsPage: (status = null, projectId = null, keyword = null) =>
+      call('list_decisions_page', { status, projectId, keyword }),
+    // NewDecision 与既有字段同一层（title/context/board_id/project_id/source_note_id +
+    // source_kind/source_ref）；Tauri 原样序列化 input 对象，Rust serde 按 snake_case 读取。
+    createDecision: (input) => call('create_decision', { input }),
+    noteToDecision: (noteId) => call('note_to_decision', { noteId }),
+    resolveDecision: (id, resolution, spawnTodo = false, todoTitle = null) =>
+      call('resolve_decision', { id, resolution, spawnTodo, todoTitle }),
+    dropDecision: (id, reason) => call('drop_decision', { id, reason }),
+    // 里程碑
+    listMilestones: (boardId = null) => call('list_milestones', { boardId }),
+    createMilestone: (input) => call('create_milestone', { input }),
+    updateMilestone: (id, title, targetDate, phase = null) => call('update_milestone', { id, title, targetDate, phase }),
+    completeMilestone: (id, done) => call('complete_milestone', { id, done }),
+    deleteMilestone: (id) => call('delete_milestone', { id }),
+    restoreMilestone: (id) => call('restore_milestone', { id }),
+    // 报告 / 全景
+    getReport: (periodType, periodKey) => call('get_report', { periodType, periodKey }),
+    listReportCompletions: (periodType, periodKey) => call('list_report_completions', { periodType, periodKey }),
+    appendReportSection: (periodType, periodKey, content) =>
+      call('append_report_section', { periodType, periodKey, content }),
+    getDayBundle: (date) => call('get_day_bundle', { date }),
+    getEventStream: (days = 7) => call('get_event_stream', { days }),
+    getPanoSummary: (projectId = null) => call('get_pano_summary', { projectId }),
+    getPanoGantt: (projectId = null) => call('get_pano_gantt', { projectId }),
+    getPanoMacro: () => call('get_pano_macro'),
+    getUpcoming: (days = 7) => call('get_upcoming', { days }),
+    // 导出 / 设置
+    exportReport: (periodType, periodKey) => call('export_report', { periodType, periodKey }),
+    exportToday: () => call('export_today'),
+    exportAllJson: () => call('export_all_json'),
+    getSetting: (key) => call('get_setting', { key }),
+    setSetting: (key, value) => call('set_setting', { key, value }),
+    getExportDir: () => call('get_export_dir'),
+    setExportDir: (dir) => call('set_export_dir', { dir }),
+    backupNow: () => call('backup_now'),
+    createFullBackup: (destination, kind = null, operationId) =>
+      call('create_full_backup', { destination, kind, operationId }),
+    previewBackupFile: (path) => call('preview_backup_file', { path }),
+    restoreFullBackup: (path, packageSha256, operationId) =>
+      call('restore_full_backup', { path, packageSha256, operationId }),
+    backupProgress: (operationId) => call('backup_progress', { operationId }),
+    cancelBackupWait: (operationId) => call('cancel_backup_wait', { operationId }),
+    seedDemo: () => call('seed_demo'),
+    // 项目
+    listProjects: (includeArchived = false) => call('list_projects', { includeArchived }),
+    createProject: (name, color, description = null) =>
+      call('create_project', { name, color, description }),
+    updateProject: (id, name = null, color = null, description = null) =>
+      call('update_project', { id, name, color, description }),
+    archiveProject: (id, archived) => call('archive_project', { id, archived }),
+    deleteProject: (id) => call('delete_project', { id }),
+    reorderProjects: (ids) => call('reorder_projects', { ids }),
+    // 链接文件夹 / 链接（项目相关）
+    listLinkFolders: (projectId) => call('list_link_folders', { projectId }),
+    createLinkFolder: (projectId, name, parentId = null) =>
+      call('create_link_folder', { projectId, name, parentId }),
+    updateLinkFolder: (id, name) => call('update_link_folder', { id, name }),
+    deleteLinkFolder: (id) => call('delete_link_folder', { id }),
+    listLinks: (folderId) => call('list_links', { folderId }),
+    createLink: (folderId, title, url, note = null) =>
+      call('create_link', { folderId, title, url, note }),
+    updateLink: (id, title = null, url = null, note = null) =>
+      call('update_link', { id, title, url, note }),
+    deleteLink: (id) => call('delete_link', { id }),
+    restoreLink: (id) => call('restore_link', { id }),
+    openLink: (id) => call('open_link', { id }),
+    getChangeRevision: () => call('get_change_revision'),
+    getMigrationReport: () => call('get_migration_report'),
+    // Skill 审校闸门（S 模块；批准只回传 todo_id + fingerprint，内容由 Rust 从库内 note 重读）
+    listSkillProposals: () => call('list_skill_proposals'),
+    previewSkillRevision: (todoId) => call('preview_skill_revision', { todoId }),
+    applySkillRevision: (todoId, fingerprint) =>
+      call('apply_skill_revision', { todoId, fingerprint }),
+    recoverSkillTransactions: () => call('recover_skill_transactions'),
+    ensureSkillReferenceProposal: () => call('ensure_skill_reference_proposal'),
+    // 插件（P2 加载器，只读）
+    listPlugins: () => call('list_plugins'),
+    readPluginEntry: (id) => call('read_plugin_entry', { id }),
+    // 打开本地插件目录（GUI 专用；无 MCP 任意路径打开能力，失败由 call 层统一 toast）
+    openPluginsDir: () => call('open_plugins_dir'),
+    // 板块未完成统计（后端统计：todo/doing，含排期与 backlog；排除 done/deleted）
+    listBoardOpenCounts: () => call('list_board_open_counts'),
+  };
+})();

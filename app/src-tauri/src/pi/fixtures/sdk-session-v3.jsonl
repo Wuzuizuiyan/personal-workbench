@@ -1,0 +1,3 @@
+{"type":"session","version":3,"id":"sdk-fixture","timestamp":"2026-10-21T02:45:02.551Z","cwd":"C:\\workbench-fixture"}
+{"type":"message","id":"bad04dcf","parentId":null,"timestamp":"2026-10-21T02:45:02.555Z","message":{"role":"user","content":[{"type":"text","text":"帮我看看今天待办"}],"timestamp":1792550702555}}
+{"type":"message","id":"2dce729f","parentId":"bad04dcf","timestamp":"2026-10-21T02:45:02.556Z","message":{"role":"assistant","content":[{"type":"text","text":"今天有 2 条待办。"}],"provider":"deepseek","model":"deepseek-flash","stopReason":"stop","timestamp":1792550702555}}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="zh-CN">
+<!--
+  status: active
+  updated: 2026-12-17
+-->
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>个人工作台 · 桌面验收指南</title>
+<style>
+:root{color-scheme:light;--paper:#f6f7fd;--ink:#1d2039;--sub:#505574;--jade:#5344d9;--wash:#eceaff;--line:#dfe2ef}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.8 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+main{width:min(90%,880px);margin:40px auto 64px}
+header{display:flex;justify-content:space-between;gap:12px;align-items:center;color:var(--jade);font-size:14px}
+header strong{font-size:18px} header span{color:var(--sub);text-align:right}
+header svg{width:32px;height:32px;vertical-align:middle;margin-right:10px}
+h1{font-size:clamp(28px,5vw,40px);margin:38px 0 4px;line-height:1.45;letter-spacing:.02em}
+h2{font-size:21px;margin:34px 0 8px}
+p{margin:6px 0 14px;color:var(--sub)}
+section{display:grid;grid-template-columns:3fr 2fr;gap:14px;margin-top:22px}
+article{border:1px solid var(--line);border-radius:16px;padding:20px 24px}
+article:first-child{background:var(--wash);border-color:var(--wash)}
+article b{color:var(--jade);font-size:19px}
+article p{margin-bottom:0}
+ol{padding:0;counter-reset:step;list-style:none}
+li{position:relative;padding:14px 8px 14px 44px;border-top:1px solid var(--line);color:var(--sub)}
+li::before{position:absolute;top:16px;left:2px;counter-increment:step;content:counter(step,decimal-leading-zero);color:var(--jade);font:bold 16px/1.6 Georgia,serif}
+li b{color:var(--ink)}
+kbd,code{font:94% Consolas,monospace;background:var(--wash);padding:.15em .32em;border-radius:5px;overflow-wrap:anywhere;color:var(--ink)}
+footer{margin-top:24px;border-top:1px solid var(--line);padding-top:12px;font-size:14px}
+@media(max-width:670px){section{grid-template-columns:1fr}main{margin-top:20px}}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--paper:#10111e;--ink:#f1f1ff;--sub:#c4c8e6;--jade:#b3acff;--wash:#323054;--line:#343754}}
+@media print{main{margin:0 auto;width:100%}body{font-size:13px}li{padding-block:9px}li::before{top:9px}h1,h2{margin-top:18px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="0" y="0" width="32" height="32" rx="10" fill="#5344d9"/><path d="M6 12l10-5 10 5-10 5zm0 4 10 5 10-5M6 20l10 5 10-5" fill="none" stroke="#fffefa" stroke-width="1.6" stroke-linejoin="round"/></svg>个人工作台</strong><span>双风格验收版 · Windows x64 · 2026.12.17</span></header>
+<h1>在同一份工作里对比两套风格</h1>
+<p>将整个 ZIP 解压到较短的本地路径，例如 <code>D:\WB</code>。打开解压后的文件夹，双击以下任一入口。首次准备需要一点时间，看到工作台窗口即可开始。</p>
+<section>
+<article><b>开始验收.cmd</b><p>建议先走这条路线。三个虚构游戏项目已经备好，可以直接查看截止、接着上次做、记录想法和回顾成果。</p></article>
+<article><b>空白体验.cmd</b><p>从创建自己的第一个项目开始。这里单独保存，不会混入验收样例。</p></article>
+</section>
+<h2>在样例里试一遍</h2>
+<p>点击顶栏彩色图标旁的「光谱」或「铅印」即可来回切换。光谱用靛蓝、冷白和柔光，铅印用朱红、炭黑和分栏线。亮暗由旁边的主题按钮独立控制。也可进入「设置 → 常用 → 偏好」选择，重启后保留。与当天上一版共用本机验收空间，如已启动旧包，请先从旧包的托盘菜单退出。</p>
+<ol>
+<li><b>认准一份试玩包。</b> 在「需要你处理」里打开「提交试玩包」，看看项目和开工日。按 <kbd>Esc</kbd> 关闭详情，再按 <kbd>Ctrl</kbd> + <kbd>K</kbd> 搜索「试玩包」，确认能分清「雾港来信」和「折光庭院」。</li>
+<li><b>接着上次做。</b> 从全景进入「打磨渡船靠岸手感」，补一条进展。关闭详情，确认回到刚才的位置。再到项目或看板核对记录。</li>
+<li><b>让想法变成行动。</b> 打开「雾港来信」，写一条随手记。到灵感池找到它，转为待决定，写下结论。可以只留结论，也可以给下一步行动另起标题。</li>
+<li><b>核对今天做成了什么。</b> 完成一项任务，在「日视图」查看日报，或在「报告」打开本周完成明细，再点回原任务。切到深色或缩窄窗口，检查常用操作是否仍然顺手。</li>
+</ol>
+<h2>退出、重开与数据位置</h2>
+<p>关闭主窗会收进系统托盘。需要彻底退出时，在托盘中找到标有「样例验收」或「空白体验」的图标，右键选「退出」。下次从同一入口打开会保留修改。样例按首次启动当天的北京时间生成，隔天打开可从日历找回原来的日期。</p>
+<p>两个空间分别保存在 <code>%LOCALAPPDATA%\WorkbenchReview\20261217\sample</code> 和同级的 <code>empty</code>。数据留在这台电脑上。首次准备中断或目录异常时，先保留整个目录和错误提示。请勿直接启动内部 EXE。</p>
+<footer>
+<p>需要 Windows 10 或 11 x64 与 Microsoft Edge WebView2 运行时。应用未签名，请按所在单位的软件使用规定验收。体验以上步骤无需配置模型、安装 Node 或接入网络。</p>
+<p>可选 MCP 联测。用独立的 stdio 配置启动 <code>app\sample-mcp.cmd</code> 或 <code>app\empty-mcp.cmd</code>，分别对应两套空间。保留已有的正式配置。助理的派发请求仍需在工作台中逐次确认。</p>
+</footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 268 248" fill="none">
+  <defs>
+    <linearGradient id="glass" x1="0" y1="1" x2="1" y2="0">
+      <stop stop-color="#311ba6"/><stop offset=".22" stop-color="#8574ff"/><stop offset=".42" stop-color="#efabff"/><stop offset=".56" stop-color="#fcf7ff"/><stop offset=".73" stop-color="#84d9ff"/><stop offset="1" stop-color="#6370ff"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2=".7" y2="1">
+      <stop stop-color="#fff"/><stop offset=".34" stop-color="#788aff"/><stop offset=".54" stop-color="#fff"/><stop offset=".87" stop-color="#8570ff"/><stop offset="1" stop-color="#b5efff"/>
+    </linearGradient>
+    <ellipse id="blade" rx="64" ry="34" fill="url(#glass)" fill-opacity=".56" stroke="url(#edge)" stroke-width="1.05"/>
+  </defs>
+  <g transform="rotate(-35 134 124)">
+    <use href="#blade" transform="translate(134 178) rotate(116.2) scale(0.61 0.71)"/>
+    <use href="#blade" transform="translate(138.9 177.9) rotate(116.6) scale(0.64 0.71)"/>
+    <use href="#blade" transform="translate(143.8 177.6) rotate(116.7) scale(0.67 0.71)"/>
+    <use href="#blade" transform="translate(148.6 177.1) rotate(116.5) scale(0.70 0.71)"/>
+    <use href="#blade" transform="translate(153.4 176.4) rotate(115.8) scale(0.73 0.71)"/>
+    <use href="#blade" transform="translate(158.1 175.5) rotate(114.6) scale(0.76 0.72)"/>
+    <use href="#blade" transform="translate(162.7 174.4) rotate(113) scale(0.79 0.72)"/>
+    <use href="#blade" transform="translate(167.2 173.2) rotate(110.8) scale(0.82 0.72)"/>
+    <use href="#blade" transform="translate(171.6 171.7) rotate(108.1) scale(0.84 0.73)"/>
+    <use href="#blade" transform="translate(175.9 170.1) rotate(104.8) scale(0.86 0.73)"/>
+    <use href="#blade" transform="translate(180 168.3) rotate(101) scale(0.88 0.74)"/>
+    <use href="#blade" transform="translate(184 166.3) rotate(96.7) scale(0.90 0.75)"/>
+    <use href="#blade" transform="translate(187.7 164.2) rotate(91.8) scale(0.91 0.75)"/>
+    <use href="#blade" transform="translate(191.3 161.9) rotate(86.3) scale(0.91 0.76)"/>
+    <use href="#blade" transform="translate(194.6 159.5) rotate(80.4) scale(0.92 0.77)"/>
+    <use href="#blade" transform="translate(197.8 156.9) rotate(74.1) scale(0.92 0.78)"/>
+    <use href="#blade" transform="translate(200.7 154.2) rotate(67.3) scale(0.92 0.78)"/>
+    <use href="#blade" transform="translate(203.3 151.5) rotate(60.2) scale(0.91 0.79)"/>
+    <use href="#blade" transform="translate(205.7 148.6) rotate(52.8) scale(0.90 0.80)"/>
+    <use href="#blade" transform="translate(207.9 145.6) rotate(45.1) scale(0.88 0.81)"/>
+    <use href="#blade" transform="translate(209.7 142.5) rotate(37.2) scale(0.87 0.82)"/>
+    <use href="#blade" transform="translate(211.3 139.4) rotate(29.3) scale(0.85 0.83)"/>
+    <use href="#blade" transform="translate(212.6 136.2) rotate(21.2) scale(0.82 0.84)"/>
+    <use href="#blade" transform="translate(213.7 132.9) rotate(13.2) scale(0.80 0.85)"/>
+    <use href="#blade" transform="translate(214.4 129.6) rotate(5.2) scale(0.77 0.86)"/>
+    <use href="#blade" transform="translate(214.9 126.3) rotate(-2.6) scale(0.74 0.87)"/>
+    <use href="#blade" transform="translate(215 123) rotate(-10.2) scale(0.71 0.88)"/>
+    <use href="#blade" transform="translate(214.9 119.7) rotate(-17.6) scale(0.68 0.89)"/>
+    <use href="#blade" transform="translate(214.4 116.4) rotate(-24.6) scale(0.65 0.90)"/>
+    <use href="#blade" transform="translate(213.7 113.1) rotate(-31.2) scale(0.62 0.91)"/>
+    <use href="#blade" transform="translate(212.6 109.8) rotate(-37.5) scale(0.59 0.92)"/>
+    <use href="#blade" transform="translate(211.3 106.6) rotate(-43.2) scale(0.56 0.93)"/>
+    <use href="#blade" transform="translate(209.7 103.5) rotate(-48.5) scale(0.53 0.94)"/>
+    <use href="#blade" transform="translate(207.9 100.4) rotate(-53.3) scale(0.50 0.95)"/>
+    <use href="#blade" transform="translate(205.7 97.4) rotate(-57.5) scale(0.48 0.96)"/>
+    <use href="#blade" transform="translate(203.3 94.5) rotate(-61.1) scale(0.46 0.97)"/>
+    <use href="#blade" transform="translate(200.7 91.8) rotate(-64.3) scale(0.44 0.98)"/>
+    <use href="#blade" transform="translate(197.8 89.1) rotate(-66.8) scale(0.42 0.98)"/>
+    <use href="#blade" transform="translate(194.6 86.5) rotate(-68.8) scale(0.41 0.99)"/>
+    <use href="#blade" transform="translate(191.3 84.1) rotate(-70.3) scale(0.41 1.00)"/>
+    <use href="#blade" transform="translate(187.7 81.8) rotate(-71.4) scale(0.40 1.01)"/>
+    <use href="#blade" transform="translate(184 79.7) rotate(-71.9) scale(0.40 1.01)"/>
+    <use href="#blade" transform="translate(180 77.7) rotate(-72.1) scale(0.40 1.02)"/>
+    <use href="#blade" transform="translate(175.9 75.9) rotate(-71.9) scale(0.41 1.03)"/>
+    <use href="#blade" transform="translate(171.6 74.3) rotate(-71.4) scale(0.42 1.03)"/>
+    <use href="#blade" transform="translate(167.2 72.8) rotate(-70.6) scale(0.44 1.04)"/>
+    <use href="#blade" transform="translate(162.7 71.6) rotate(-69.7) scale(0.45 1.04)"/>
+    <use href="#blade" transform="translate(158.1 70.5) rotate(-68.6) scale(0.47 1.04)"/>
+    <use href="#blade" transform="translate(153.4 69.6) rotate(-67.5) scale(0.50 1.05)"/>
+    <use href="#blade" transform="translate(148.6 68.9) rotate(-66.4) scale(0.52 1.05)"/>
+    <use href="#blade" transform="translate(143.8 68.4) rotate(-65.4) scale(0.55 1.05)"/>
+    <use href="#blade" transform="translate(138.9 68.1) rotate(-64.5) scale(0.58 1.05)"/>
+    <use href="#blade" transform="translate(134 68) rotate(-63.8) scale(0.61 1.05)"/>
+    <use href="#blade" transform="translate(129.1 68.1) rotate(-63.4) scale(0.64 1.05)"/>
+    <use href="#blade" transform="translate(124.2 68.4) rotate(-63.3) scale(0.67 1.05)"/>
+    <use href="#blade" transform="translate(119.4 68.9) rotate(-63.5) scale(0.70 1.05)"/>
+    <use href="#blade" transform="translate(114.6 69.6) rotate(-64.2) scale(0.73 1.05)"/>
+    <use href="#blade" transform="translate(109.9 70.5) rotate(-65.4) scale(0.76 1.04)"/>
+    <use href="#blade" transform="translate(105.3 71.6) rotate(-67) scale(0.79 1.04)"/>
+    <use href="#blade" transform="translate(100.8 72.8) rotate(-69.2) scale(0.82 1.04)"/>
+    <use href="#blade" transform="translate(96.4 74.3) rotate(-71.9) scale(0.84 1.03)"/>
+    <use href="#blade" transform="translate(92.1 75.9) rotate(-75.2) scale(0.86 1.03)"/>
+    <use href="#blade" transform="translate(88 77.7) rotate(-79) scale(0.88 1.02)"/>
+    <use href="#blade" transform="translate(84 79.7) rotate(-83.3) scale(0.90 1.01)"/>
+    <use href="#blade" transform="translate(80.3 81.8) rotate(-88.2) scale(0.91 1.01)"/>
+    <use href="#blade" transform="translate(76.7 84.1) rotate(-93.7) scale(0.91 1.00)"/>
+    <use href="#blade" transform="translate(73.4 86.5) rotate(-99.6) scale(0.92 0.99)"/>
+    <use href="#blade" transform="translate(70.2 89.1) rotate(-105.9) scale(0.92 0.98)"/>
+    <use href="#blade" transform="translate(67.3 91.8) rotate(-112.7) scale(0.92 0.98)"/>
+    <use href="#blade" transform="translate(64.7 94.5) rotate(-119.8) scale(0.91 0.97)"/>
+    <use href="#blade" transform="translate(62.3 97.4) rotate(-127.2) scale(0.90 0.96)"/>
+    <use href="#blade" transform="translate(60.1 100.4) rotate(-134.9) scale(0.88 0.95)"/>
+    <use href="#blade" transform="translate(58.3 103.5) rotate(-142.8) scale(0.87 0.94)"/>
+    <use href="#blade" transform="translate(56.7 106.6) rotate(-150.7) scale(0.85 0.93)"/>
+    <use href="#blade" transform="translate(55.4 109.8) rotate(-158.8) scale(0.82 0.92)"/>
+    <use href="#blade" transform="translate(54.3 113.1) rotate(-166.8) scale(0.80 0.91)"/>
+    <use href="#blade" transform="translate(53.6 116.4) rotate(-174.8) scale(0.77 0.90)"/>
+    <use href="#blade" transform="translate(53.1 119.7) rotate(-182.6) scale(0.74 0.89)"/>
+    <use href="#blade" transform="translate(53 123) rotate(-190.2) scale(0.71 0.88)"/>
+    <use href="#blade" transform="translate(53.1 126.3) rotate(-197.6) scale(0.68 0.87)"/>
+    <use href="#blade" transform="translate(53.6 129.6) rotate(-204.6) scale(0.65 0.86)"/>
+    <use href="#blade" transform="translate(54.3 132.9) rotate(-211.2) scale(0.62 0.85)"/>
+    <use href="#blade" transform="translate(55.4 136.2) rotate(-217.5) scale(0.59 0.84)"/>
+    <use href="#blade" transform="translate(56.7 139.4) rotate(-223.2) scale(0.56 0.83)"/>
+    <use href="#blade" transform="translate(58.3 142.5) rotate(-228.5) scale(0.53 0.82)"/>
+    <use href="#blade" transform="translate(60.1 145.6) rotate(-233.3) scale(0.50 0.81)"/>
+    <use href="#blade" transform="translate(62.3 148.6) rotate(-237.5) scale(0.48 0.80)"/>
+    <use href="#blade" transform="translate(64.7 151.5) rotate(-241.1) scale(0.46 0.79)"/>
+    <use href="#blade" transform="translate(67.3 154.2) rotate(-244.3) scale(0.44 0.78)"/>
+    <use href="#blade" transform="translate(70.2 156.9) rotate(-246.8) scale(0.42 0.78)"/>
+    <use href="#blade" transform="translate(73.4 159.5) rotate(-248.8) scale(0.41 0.77)"/>
+    <use href="#blade" transform="translate(76.7 161.9) rotate(-250.3) scale(0.41 0.76)"/>
+    <use href="#blade" transform="translate(80.3 164.2) rotate(-251.4) scale(0.40 0.75)"/>
+    <use href="#blade" transform="translate(84 166.3) rotate(-251.9) scale(0.40 0.75)"/>
+    <use href="#blade" transform="translate(88 168.3) rotate(-252.1) scale(0.40 0.74)"/>
+    <use href="#blade" transform="translate(92.1 170.1) rotate(-251.9) scale(0.41 0.73)"/>
+    <use href="#blade" transform="translate(96.4 171.7) rotate(-251.4) scale(0.42 0.73)"/>
+    <use href="#blade" transform="translate(100.8 173.2) rotate(-250.6) scale(0.44 0.72)"/>
+    <use href="#blade" transform="translate(105.3 174.4) rotate(-249.7) scale(0.45 0.72)"/>
+    <use href="#blade" transform="translate(109.9 175.5) rotate(-248.6) scale(0.47 0.72)"/>
+    <use href="#blade" transform="translate(114.6 176.4) rotate(-247.5) scale(0.50 0.71)"/>
+    <use href="#blade" transform="translate(119.4 177.1) rotate(-246.4) scale(0.52 0.71)"/>
+    <use href="#blade" transform="translate(124.2 177.6) rotate(-245.4) scale(0.55 0.71)"/>
+    <use href="#blade" transform="translate(129.1 177.9) rotate(-244.5) scale(0.58 0.71)"/>
+    <use href="#blade" transform="translate(134 178) rotate(-243.8) scale(0.61 0.71)"/>
+  </g>
+</svg>

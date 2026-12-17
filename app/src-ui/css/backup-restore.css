@@ -1,0 +1,32 @@
+/* 完整备份/恢复：仅使用 tokens.css 已定义变量。 */
+.backup-restore { display: flex; flex-direction: column; gap: var(--sp-3); color: var(--t1); }
+.backup-restore .br-head { display: flex; justify-content: space-between; gap: var(--sp-3); align-items: flex-start; }
+.backup-restore h2 { margin: 0 0 var(--sp-1); font-size: var(--fs-title); }
+.backup-restore .br-muted { color: var(--t3); font-size: var(--fs-aux); line-height: var(--lh-body); }
+.backup-restore .br-row { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.backup-restore .br-path { flex: 1; min-width: 240px; padding: var(--sp-2); border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface); color: var(--t1); }
+.backup-restore button { padding: var(--sp-2) var(--sp-3); border-radius: var(--r-sm); border: 1px solid var(--line); background: var(--surface); color: var(--t1); cursor: pointer; }
+.backup-restore button:hover { background: var(--surface2); }
+.backup-restore button:disabled { opacity: .5; cursor: not-allowed; }
+.backup-restore .br-restore { border-color: var(--danger); color: var(--danger); }
+.backup-restore .br-card { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-3); background: var(--surface2); }
+.backup-restore .br-legacy { border-color: var(--warning); }
+.backup-restore .br-card-title { font-weight: var(--fw-med); margin-bottom: var(--sp-1); }
+.backup-restore .br-path-line { font-family: var(--font-mono); font-size: var(--fs-aux); color: var(--t2); overflow-wrap: anywhere; margin-bottom: var(--sp-2); }
+.backup-restore .br-coverage { font-size: var(--fs-sub); color: var(--t1); padding: var(--sp-2); border-radius: var(--r-sm); background: var(--surface); }
+.backup-restore .br-note { color: var(--t3); font-size: var(--fs-aux); overflow-wrap: anywhere; }
+.backup-restore .br-warn { margin: var(--sp-2) 0; padding: var(--sp-2); border-left: 3px solid var(--warning); border-radius: var(--r-sm); background: var(--surface); font-size: var(--fs-sub); }
+.backup-restore .br-warn ul { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); }
+.backup-restore .br-error { color: var(--danger); }
+.backup-restore .br-label { color: var(--t2); font-weight: var(--fw-med); }
+.backup-restore .br-confirm { display: flex; gap: var(--sp-2); align-items: flex-start; margin: var(--sp-2) 0; font-size: var(--fs-sub); }
+.backup-restore .br-details { margin-top: var(--sp-2); border-top: 1px solid var(--line); padding-top: var(--sp-2); }
+.backup-restore .br-summary { cursor: pointer; color: var(--t2); font-size: var(--fs-aux); }
+.backup-restore .br-tech-row { display: grid; grid-template-columns: minmax(110px, 160px) 1fr; gap: var(--sp-2); font-size: var(--fs-aux); padding: var(--sp-1) 0; }
+.backup-restore .br-tech-key { color: var(--t3); }
+.backup-restore .br-tech-value { color: var(--t2); overflow-wrap: anywhere; }
+.backup-restore .br-progress { border: 1px solid var(--line); border-radius: var(--r-md); padding: var(--sp-2); display: flex; flex-direction: column; gap: var(--sp-2); }
+.backup-restore .br-progress-bar { height: 8px; border-radius: var(--r-pill); background: var(--surface2); overflow: hidden; }
+.backup-restore .br-progress-bar span { display: block; height: 100%; width: 5%; background: var(--accent); transition: width var(--dur-2) var(--ease-std); }
+.backup-restore .br-actions { display: flex; gap: var(--sp-2); }
+.backup-restore .br-progress[hidden] { display: none; }

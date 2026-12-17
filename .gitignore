@@ -1,0 +1,23 @@
+# 构建和本地依赖
+node_modules/
+app/src-tauri/target/
+app/src-tauri/gen/
+target/
+*.pdb
+# 个人环境与测试输出
+.env
+.env.*
+*.pem
+*.key
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.dpapi
+**/.gui-test-*/
+.vscode/
+.idea/
+.DS_Store
+
+# 本机方法库不进入发行版，随包示例位于 app/templates/。
+/skills/

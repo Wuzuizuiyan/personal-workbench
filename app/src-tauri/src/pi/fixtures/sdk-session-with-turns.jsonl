@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"sdk-turn-fixture","timestamp":"2026-10-21T03:29:14.898Z","cwd":"C:\\workbench-fixture"}
+{"type":"custom","customType":"workbench.turn","data":{"turn_id":"t1"},"id":"21609859","parentId":null,"timestamp":"2026-10-21T03:29:14.901Z"}
+{"type":"message","id":"d647089c","parentId":"21609859","timestamp":"2026-10-21T03:29:14.901Z","message":{"role":"user","content":[{"type":"text","text":"同一句"}],"timestamp":1792553354901}}
+{"type":"message","id":"3e54a971","parentId":"d647089c","timestamp":"2026-10-21T03:29:14.902Z","message":{"role":"assistant","content":[{"type":"text","text":"答一"}],"provider":"fake","model":"fake","stopReason":"stop","timestamp":1792553354902}}
+{"type":"custom","customType":"workbench.turn","data":{"turn_id":"t2"},"id":"1be97b3e","parentId":"3e54a971","timestamp":"2026-10-21T03:29:14.902Z"}
+{"type":"message","id":"a6ae3b88","parentId":"1be97b3e","timestamp":"2026-10-21T03:29:14.903Z","message":{"role":"user","content":[{"type":"text","text":"同一句"}],"timestamp":1792553354903}}
+{"type":"message","id":"853456e9","parentId":"a6ae3b88","timestamp":"2026-10-21T03:29:14.903Z","message":{"role":"assistant","content":[{"type":"text","text":"答二"}],"provider":"fake","model":"fake","stopReason":"stop","timestamp":1792553354903}}

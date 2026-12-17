@@ -1,0 +1,466 @@
+/* 设置：板块管理（增删改色/归档）+ 主题 + 逾期提醒 + 导出目录 + Pi 引导 + 历史迁移报告 + 备份/演示数据
+   页体结构（.phead / .sec + .sec-h / .set-row 定义列表 / .card-f）由 index.html 提供
+   （照 design/ui/设置-settings.html）；本文件只产 render 的动态片段——板块行照稿用 .b-line
+   （色点 + 名称 + .tag 状态 + .ops 显式操作）。完整备份/恢复由 BackupRestore 挂载到设置页。 */
+Views.settings = (() => {
+  const PRESET_COLORS = ['#5b8def', '#e8833a', '#5dbb6a', '#a678e3', '#d6697f', '#3aa6a0', '#c9a227', '#8a8f98'];
+  let newColor = PRESET_COLORS[0];
+  let migrationSeq = 0;
+  let skillMounted = false;
+  let backupRestore = null;
+  let renderRevision = 0;
+  const COLOR_NAMES = ['蓝色','橙色','绿色','紫色','玫红色','青色','金色','灰色'];
+  function initGroups() {
+    const tabs=[...document.querySelectorAll('#view-settings [data-preference]')];
+    const panels=[...document.querySelectorAll('#settings-page [data-group]')];
+    tabs.forEach((tab,i)=>{
+      tab.onclick=()=>{
+        for (const b of tabs) b.setAttribute('aria-pressed',String(b===tab));
+        for (const p of panels) p.hidden=p.dataset.group!==tab.dataset.preference;
+        if (tab.dataset.preference==='legacy') loadMigrationReport();
+        if (tab.dataset.preference==='skills') mountSkillReview();
+        const scroll=document.querySelector('body > .main > .content');
+        if (scroll) scroll.scrollTop=0;
+      };
+      tab.onkeydown=e=>{
+        if (e.altKey || e.ctrlKey || U.isImeComposing(e)) return;
+        const target={ArrowLeft:(i+tabs.length-1)%tabs.length,ArrowRight:(i+1)%tabs.length,Home:0,End:tabs.length-1}[e.key];
+        if (target===undefined) return;
+        e.preventDefault();tabs[target].click();tabs[target].focus();
+      };
+    });
+  }
+
+  async function refreshAfterRestore() {
+    if (typeof App.reloadPlugins === 'function') {
+      const ok = await App.reloadPlugins();
+      if (ok === false) throw new Error('插件清单刷新失败');
+    }
+    if (typeof App.refreshBoards === 'function') await App.refreshBoards();
+    if (typeof App.refreshProjects === 'function') await App.refreshProjects();
+    if (typeof App.refreshCurrentView === 'function') {
+      const ok = await App.refreshCurrentView();
+      if (ok === false) throw new Error('当前页面刷新失败');
+    }
+  }
+
+  function mountBackupRestore() {
+    const host = U.$('backup-restore-host');
+    if (!host) return;
+    if (backupRestore) {
+      if (host.querySelector('.backup-restore')) return; // 设置页保持同一持久实例
+      backupRestore.destroy();
+      backupRestore = null;
+    }
+    if (!window.BackupRestore) {
+      host.textContent = '完整备份与恢复组件未加载。';
+      return;
+    }
+    try {
+      backupRestore = window.BackupRestore.mount(host, {
+        api: {
+          createFullBackup: api.createFullBackup,
+          previewBackupFile: api.previewBackupFile,
+          restoreFullBackup: api.restoreFullBackup,
+          backupProgress: api.backupProgress,
+          cancelBackupWait: api.cancelBackupWait,
+        },
+        Dialog,
+        onRestored: refreshAfterRestore,
+      });
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
+      host.textContent = '完整备份与恢复暂不可用：' + (msg || '未知错误');
+    }
+  }
+
+  function setSkillStatus(text, isError = false) {
+    const el = U.$('skill-tools-status');
+    if (!el) return;
+    el.textContent = text || '';
+    el.style.color = isError ? 'var(--danger)' : '';
+  }
+
+  async function mountSkillReview() {
+    if (skillMounted) return;
+    const host = U.$('skill-review-host');
+    if (!host) return;
+    if (!window.SkillReview) {
+      setSkillStatus('Skill 审校暂时不可用', true);
+      return;
+    }
+    try {
+      await window.SkillReview.init({
+        host,
+        api: {
+          listSkillProposals: api.listSkillProposals,
+          previewSkillRevision: api.previewSkillRevision,
+          applySkillRevision: api.applySkillRevision,
+        },
+      });
+      skillMounted = true;
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
+      setSkillStatus('Skill 审校暂时不可用：' + (msg || '请稍后重试'), true);
+    }
+  }
+
+  async function recoverSkillTransactions() {
+    const btn = U.$('skill-recover');
+    if (btn) btn.disabled = true;
+    setSkillStatus('正在检查上次未完成的审校…');
+    try {
+      const reports = await api.recoverSkillTransactions();
+      if (!Array.isArray(reports) || !reports.length) {
+        setSkillStatus('没有需要恢复的未完成审校');
+      } else {
+        const actionCN = { completed: '已完成', rolled_forward: '已继续完成', rolled_back: '已回退', conflict: '需人工确认' };
+        setSkillStatus(reports.map((r) =>
+          `${actionCN[r.action] || '已恢复'}${r.detail ? ' · ' + r.detail : ''}`).join('；'));
+      }
+    } catch (err) {
+      const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
+      setSkillStatus('恢复失败（可重试）：' + (msg || '未知错误'), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function ensureReferenceProposal() {
+    const btn = U.$('skill-ref-proposal');
+    if (btn) btn.disabled = true;
+    setSkillStatus('正在生成工具说明提案…');
+    try {
+      const out = await api.ensureSkillReferenceProposal();
+      const msg = (out && out.message) || (out && out.status) || '已处理';
+      setSkillStatus(out && out.todo_id ? `${msg} · 提案已生成，可在下方查看` : msg);
+      if (skillMounted && window.SkillReview) await window.SkillReview.render();
+    } catch (err) {
+      const e = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
+      setSkillStatus('生成说明提案失败（可重试）：' + (e || '未知错误'), true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function loadMigrationReport() {
+    const seq = ++migrationSeq;
+    const el = U.$('migration-report');
+    if (!el) return;
+    el.innerHTML = '<div class="empty">加载中…</div>';
+    let rep;
+    try {
+      rep = await api.getMigrationReport();
+    } catch (err) {
+      if (seq !== migrationSeq) return;
+      const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
+      el.innerHTML = '';
+      const box = document.createElement('div');
+      box.className = 'view-error';
+      box.innerHTML = `<span class="ve-msg">历史日期检查加载失败：${U.esc(msg || '未知错误')}</span>
+        <button class="ve-retry">重试</button>`;
+      box.querySelector('.ve-retry').onclick = () => loadMigrationReport();
+      el.appendChild(box);
+      return;
+    }
+    if (seq !== migrationSeq) return;
+    const normalized = rep && Array.isArray(rep.normalized) ? rep.normalized : [];
+    const issues = rep && Array.isArray(rep.issues) ? rep.issues : [];
+    el.innerHTML = '';
+    const summary = document.createElement('div');
+    summary.className = 'stat-note';
+    summary.textContent = `已规范化 ${Number(rep && rep.normalized_count) || normalized.length} 条；需人工核对 ${issues.length} 条。`
+      + '查看规范化记录与需人工核对的日期。';
+    el.appendChild(summary);
+    if (normalized.length) {
+      const h = document.createElement('div');
+      h.className = 'migration-meta';
+      h.textContent = '已规范化';
+      el.appendChild(h);
+      normalized.forEach((n) => {
+        const row = document.createElement('div');
+        row.className = 'migration-row';
+        row.textContent = `${n.todo_id || '—'} · ${n.raw || ''} → ${n.canonical || ''}`;
+        el.appendChild(row);
+      });
+    }
+    if (issues.length) {
+      const h = document.createElement('div');
+      h.className = 'migration-meta bad';
+      h.textContent = '需人工核对的日期';
+      el.appendChild(h);
+      issues.forEach((n) => {
+        const row = document.createElement('div');
+        row.className = 'migration-row bad';
+        row.textContent = `${n.todo_id || '—'} · ${n.raw || ''}`;
+        el.appendChild(row);
+      });
+    }
+    if (!normalized.length && !issues.length) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = '没有需要人工核对的历史日期。';
+      el.appendChild(empty);
+    }
+  }
+
+  // 由原生端回读生效值。重新进入设置页时也重新检查本机登录项。
+  function desktopPreference(id, key, normalize, descriptions) {
+    const buttons = [...U.$(id).querySelectorAll('button')];
+    let revision = 0, saving = false;
+    async function refresh() {
+      if (saving) return;
+      const seq = ++revision;
+      let value;
+      try { value = normalize(await api.getSetting(key)); }
+      catch { value = 'error'; }
+      if (seq !== revision) return;
+      const enabled = buttons.some(b => b.dataset.mode === value);
+      for (const button of buttons) {
+        const on = button.dataset.mode === value;
+        button.classList.toggle('on', on);
+        button.setAttribute('aria-pressed', String(on));
+        button.disabled = !enabled;
+      }
+      if (descriptions) U.$('launch-note').textContent = descriptions[value] || '暂时无法读取启动项，请重新进入设置。';
+    }
+    for (const button of buttons) button.onclick = async () => {
+      if (saving || button.getAttribute('aria-pressed') === 'true') return;
+      saving = true;
+      ++revision;
+      buttons.forEach(b => { b.disabled = true; });
+      try { await api.setSetting(key, button.dataset.mode); }
+      catch { /* api 已提示错误，重新核对原值 */ }
+      finally { saving = false; await refresh(); }
+    };
+    return refresh;
+  }
+
+  let refreshLaunch, refreshMinimize;
+  function init() {
+    initGroups();
+    refreshLaunch = desktopPreference('launch-seg', 'ui.launch', v => v, {
+      off: '登录 Windows 后不自动启动，手动打开时显示主窗口。',
+      window: '当前用户登录 Windows 后自动显示主窗口。',
+      tray: '登录 Windows 后在后台运行，点托盘图标即可打开。',
+      unavailable: '隔离体验和开发环境不会修改 Windows 启动项。',
+      conflict: '同名启动项属于其他安装，请先核对 Windows 启动应用。'
+    });
+    refreshMinimize = desktopPreference('minimize-seg', 'ui.minimize_to_tray',
+      v => ['0','false'].includes(String(v).trim().toLowerCase()) ? '0' : '1');
+    // 新板块颜色预设
+    const dots = U.$('board-new-colors');
+    PRESET_COLORS.forEach((c, i) => {
+      const d = document.createElement('button');
+      d.type='button';
+      d.title=COLOR_NAMES[i];
+      d.setAttribute('aria-label',COLOR_NAMES[i]);
+      d.setAttribute('aria-pressed',String(i===0));
+      d.className = 'color-dot' + (i === 0 ? ' on' : '');
+      d.style.background = c;
+      d.onclick = () => {
+        newColor = c;
+        dots.querySelectorAll('.color-dot').forEach(x=>{
+          x.classList.toggle('on',x===d);
+          x.setAttribute('aria-pressed',String(x===d));
+        });
+      };
+      dots.appendChild(d);
+    });
+    U.$('board-new-add').onclick = async () => {
+      const input = U.$('board-new-name');
+      const raw = input.value;
+      const name = raw.trim();
+      if (!name) { U.toast('请先填写板块名称');input.focus();return }
+      const add=U.$('board-new-add');
+      if (add.disabled) return;
+      const rev = App.draftRevision ? App.draftRevision(input) : 0;
+      add.disabled=true;
+      try { await api.createBoard(name, newColor); }
+      catch {return}
+      finally {add.disabled=false}
+      if (input.value === raw) {
+        input.value = '';
+        if (App.commitDraft) App.commitDraft(input, rev);
+      }
+      U.toast('已添加板块「'+name+'」');
+      await render();
+      if (App.state.view==='settings') input.focus({preventScroll:true});
+    };
+    U.$('board-new-name').onkeydown = (e) => {
+      if (U.isImeComposing(e)) return; // R10
+      if (e.key === 'Enter') U.$('board-new-add').click();
+    };
+
+    U.$('overdue-hour').onchange = async (e) => {
+      const v = Number(e.target.value);
+      const rev = App.draftRevision ? App.draftRevision(e.target) : 0;
+      if (!e.target.value || !Number.isInteger(v) || v<0 || v>23) {
+        U.toast('请输入 0 到 23 的整数');
+        if (App.commitDraft) App.commitDraft(e.target,rev);
+        await render();
+        return;
+      }
+      await api.setSetting('overdue_hour', String(v));
+      if (e.target.value === String(v) && App.commitDraft) App.commitDraft(e.target, rev); // 期间又改：保留新修订
+      U.toast('已保存');
+    };
+
+    U.$('export-dir-set').onclick = async () => {
+      const cur = await api.getExportDir();
+      const v = await Dialog.prompt('导出目录', 'Markdown 导出根目录', cur, { okText: '保存' });
+      if (!v) return;
+      await api.setExportDir(v);
+      U.toast('已保存');
+      render();
+    };
+
+    U.$('migration-retry').onclick = () => loadMigrationReport();
+    U.$('skill-recover').onclick = recoverSkillTransactions;
+    U.$('skill-ref-proposal').onclick = ensureReferenceProposal;
+    mountSkillReview();
+    mountBackupRestore();
+
+    U.$('seed-demo-btn').onclick = async () => {
+      const button=U.$('seed-demo-btn');
+      if (button.disabled) return;
+      button.disabled=true;
+      try {
+        if (!await Dialog.confirm({
+          title:'添加示例数据？',
+          message:'《星屑旅人》的任务、记录和里程碑会写入当前工作台，也会出现在你的报告里。',
+          okText:'确认添加',
+        })) return;
+        const n = await api.seedDemo();
+        U.toast(`已添加 ${n} 条示例数据`);
+        await App.refreshCurrentView();
+      } catch { /* api 已提供反馈 */ }
+      finally { button.disabled=false; }
+    };
+
+    U.$('export-now-btn').onclick = async () => {
+      const paths = await api.exportToday();
+      U.toast('已导出 ' + paths.length + ' 个文件');
+    };
+
+    U.$('export-all-btn').onclick = async () => {
+      if (!backupRestore) { U.toast('备份恢复组件未加载'); return; }
+      await backupRestore.create('json');
+    };
+
+    // C7 滚动备份：开关（backup.enabled 缺省开）+ 立即备份（不读开关，显式触发）
+    U.$('backup-toggle').onclick = async () => {
+      const btn = U.$('backup-toggle');
+      const on = !btn.classList.contains('on');
+      await api.setSetting('backup.enabled', on ? '1' : '0');
+      U.toast(on ? '启动备份已开启' : '启动备份已关闭');
+      render();
+    };
+
+    U.$('backup-now-btn').onclick = async () => {
+      if (!backupRestore) { U.toast('备份恢复组件未加载'); return; }
+      await backupRestore.create('full');
+    };
+  }
+
+  async function render() {
+    const seq=++renderRevision;
+    void refreshLaunch();
+    void refreshMinimize();
+    await App.refreshBoards();
+    if (seq!==renderRevision) return;
+    // 板块未完成数 = 后端统计（todo/doing，含排期与 backlog，排除 done/deleted）。
+    // 前端只展示，不在这里拼口径；命令失败时整页仍可渲染，只是不显示计数。
+    let openCounts = new Map();
+    try {
+      const rows = await api.listBoardOpenCounts();
+      openCounts = new Map((rows || []).map((r) => [r.board_id, r.count]));
+    } catch { /* 已由 api 层提示；不阻塞其余设置 */ }
+
+    if (seq!==renderRevision) return;
+    // 所有板块操作都可直接用键盘找到。
+    const el = U.$('settings-boards');
+    el.innerHTML = App.state.boards.length ? '' : '<div class="empty">还没有板块</div>';
+    App.state.boards.forEach((b,index) => {
+      const row = document.createElement('div');
+      row.className = 'b-line';
+      row.dataset.boardId=b.id;
+      if (b.archived) row.classList.add('archived');
+      const openN = openCounts.has(b.id) ? openCounts.get(b.id) : null;
+      row.innerHTML = `<i class="dot lg" style="background-color:${U.esc(b.color)}"></i>
+        <span class="nm">${U.esc(b.name)}</span>
+        ${b.archived ? '<span class="tag">已归档</span>' : ''}
+        ${openN === null ? '' : `<span class="tag" data-open-count="${openN}">未完成 ${openN}</span>`}
+        <span class="ops">
+          <button class="btn sm" data-act="up" title="上移" ${index===0?'disabled':''}>↑</button>
+          <button class="btn sm" data-act="down" title="下移" ${index===App.state.boards.length-1?'disabled':''}>↓</button>
+          <button class="btn sm" data-act="rename">改名</button>
+          <button class="btn sm" data-act="color">换色</button>
+          <button class="btn sm" data-act="archive">${b.archived ? '取消归档' : '归档'}</button>
+          <button class="btn sm danger" data-act="delete">删除</button>
+        </span>`;
+      row.querySelectorAll('.ops .btn').forEach((btn) => {
+        const act = btn.dataset.act;
+        btn.setAttribute('aria-label',(btn.title || btn.textContent)+' '+b.name);
+        btn.onclick = async () => {
+          if (act === 'rename') {
+            const v = await Dialog.prompt('板块改名', '板块名称', b.name);
+            if (!v?.trim() || v.trim()===b.name) return;
+            await api.updateBoard(b.id, v.trim(), null);
+          } else if (act === 'color') {
+            const v = await Dialog.prompt('板块换色', '颜色', b.color, { hint: '格式 #rrggbb，如 #5b8def' });
+            if (!v || v===b.color) return;
+            if (!/^#[0-9a-f]{6}$/i.test(v.trim())) {U.toast('颜色应为六位色值，如 #327665');return}
+            await api.updateBoard(b.id, null, v.trim());
+          } else if (act === 'archive') {
+            await api.archiveBoard(b.id, !b.archived);
+          } else if (act === 'up' || act === 'down') {
+            const ids = App.state.boards.map((x) => x.id);
+            const i = ids.indexOf(b.id);
+            if (i<0) return;
+            const j = act === 'up' ? i - 1 : i + 1;
+            if (j < 0 || j >= ids.length) return;
+            [ids[i], ids[j]] = [ids[j], ids[i]];
+            await api.reorderBoards(ids);
+          } else if (act === 'delete') {
+            const okDel = await Dialog.confirm({
+              title: '删除板块',
+              message: `确定删除板块「${b.name}」？（板块下还有待办或里程碑时会被拒绝，建议先归档）`,
+              okText: '删除',
+              danger: true,
+            });
+            if (!okDel) return;
+            await api.deleteBoard(b.id);
+          }
+          await render();
+          if (App.state.view!=='settings') return;
+          const current=[...el.querySelectorAll('.b-line')].find(r=>r.dataset.boardId===b.id);
+          const next=current?.querySelector('[data-act="'+act+'"]:not(:disabled)')||current?.querySelector('button:not(:disabled)')||U.$('board-new-name');
+          next?.focus?.({preventScroll:true});
+        };
+      });
+      el.appendChild(row);
+    });
+
+    // 偏好
+    const [hour,dir,backup]=await Promise.all([api.getSetting('overdue_hour'),api.getExportDir(),api.getSetting('backup.enabled')]);
+    if (seq!==renderRevision) return;
+    U.$('overdue-hour').value = hour || '21';
+    U.$('export-dir-val').textContent = dir;
+    // 历史日期迁移报告：只读，失败可重试；不阻塞其余设置渲染
+    loadMigrationReport();
+
+    // 备份开关（缺省开；"0"/"false" 为关）
+    const backupOn = !['0','false'].includes(backup);
+    U.$('backup-toggle').setAttribute('aria-pressed',String(backupOn));
+    U.$('backup-toggle').classList.toggle('on', backupOn);
+    U.$('backup-toggle').textContent = backupOn ? '已开启' : '已关闭';
+    if (App.restoreDrafts) App.restoreDrafts('settings');
+  }
+
+  function beginBoard() {
+    document.querySelector('#view-settings [data-preference="general"]').click();
+    U.$('board-new-name').focus();
+  }
+  return { init, render, beginBoard };
+})();

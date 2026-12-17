@@ -1,0 +1,80 @@
+// 日用、隔离验收和 NSIS 共用路径映射。Rust 会把诊断位置编入 EXE，即使开启 strip。
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const app = dirname(dirname(fileURLToPath(import.meta.url)));
+const flags = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ||
+  process.env.RUSTFLAGS?.split(/\s+/).filter(Boolean) || [];
+const privateRoots = [];
+for (const [path, alias] of [
+  [homedir(), '/home/build'],
+  [process.env.CARGO_HOME, '/cargo'],
+  [process.env.RUSTUP_HOME, '/rustup'],
+  [resolve(app, '..'), '/workbench'],
+]) {
+  if (!path) continue;
+  const root = resolve(path);
+  flags.push('--remap-path-prefix=' + root + '=' + alias);
+  for (const spelling of [root, root.replaceAll('\\', '/'), root.replaceAll('\\', '\\\\')]) {
+    privateRoots.push(Buffer.from(spelling), Buffer.from(spelling, 'utf16le'));
+  }
+}
+function verifyFile(path) {
+  assert.ok(lstatSync(path).isFile() && realpathSync.native(path).toLowerCase() === resolve(path).toLowerCase(),
+    '不允许符号链接或重解析路径：' + basename(path));
+  const bytes = readFileSync(path);
+  assert.ok(privateRoots.every(root => !bytes.includes(root)), '发现本机构建路径，请勿发布 ' + basename(path));
+  return bytes;
+}
+
+// 前端按目录嵌入 EXE，压缩后再搜索文件名和文本可能漏报。
+function verifyFrontend(dir) {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    assert.ok(!entry.isSymbolicLink() && !entry.name.startsWith('.'), '禁止嵌入隐藏文件或链接 ' + entry.name);
+    if (entry.isDirectory()) {
+      assert.ok(!['node_modules', 'pi-runtime', 'target'].includes(entry.name.toLowerCase()));
+      verifyFrontend(path);
+    } else {
+      assert.match(entry.name, /\.(?:html|css|js|svg|png|webp|jpg|jpeg|ico|woff2?)$/i,
+        '请先确认前端资源允许随程序分发 ' + entry.name);
+      verifyFile(path);
+    }
+  }
+}
+
+const cli = join(app, 'node_modules', '@tauri-apps', 'cli', 'tauri.js');
+// 无参数保持验收隔离。--daily 和 --installer 均为正式程序。
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length && !['--daily', '--installer'].includes(args[0]))) {
+  throw Error('只支持 --daily、--installer 或无参数');
+}
+const installer = args[0] === '--installer';
+const review = !args.length;
+const features = review ? ['--features', 'desktop-review'] : [];
+const bundle = installer ? ['--bundles', 'nsis'] : ['--no-bundle'];
+const config = JSON.parse(readFileSync(join(app, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+verifyFrontend(resolve(app, 'src-tauri', config.build.frontendDist));
+const result = spawnSync(process.execPath, [cli, 'build', ...bundle, ...features, '--', '--locked'], {
+  cwd: app, stdio: 'inherit', windowsHide: true,
+  env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') },
+});
+if (result.error) throw result.error;
+if (result.status !== 0) {
+  process.exitCode = result.status ?? 1;
+} else {
+  const target = process.env.CARGO_TARGET_DIR ? resolve(app, process.env.CARGO_TARGET_DIR) : join(app, 'src-tauri', 'target');
+  const release = join(target, 'release');
+  const bytes = verifyFile(join(release, 'workbench.exe'));
+  assert.ok(bytes.includes('WORKBENCH_ISOLATION_V1'), '缺少工作台隔离能力标记');
+  assert.equal(bytes.includes('WORKBENCH_REVIEW_V1'), review, '验收构建与正式构建不符');
+  if (installer) {
+    const arch = process.arch === 'ia32' ? 'x86' : process.arch;
+    verifyFile(join(release, 'bundle', 'nsis', config.productName + '_' + config.version + '_' + arch + '-setup.exe'));
+  }
+  console.log('已核对前端资源、构建类型和产物中的本机路径。');
+}

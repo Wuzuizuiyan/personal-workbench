@@ -1,0 +1,27 @@
+.find-overlay {
+  margin: min(12vh,120px) auto auto; width: min(680px,88vw); max-height: 78vh;
+  color:var(--t1); background:var(--surface); border:1px solid var(--line); padding:0;
+  border-radius:16px; box-shadow:var(--shadow-3);
+}
+.find-overlay[open] { display:flex; flex-direction:column; }
+.find-overlay::backdrop { background:rgba(17,30,25,.29); backdrop-filter:blur(3px); }
+.find-overlay svg { height:18px; width:18px; flex:none; color:var(--t3); }
+.find-h,.find-overlay footer,.find-categories { display:flex; align-items:center; gap:10px; padding:12px 18px; }
+.find-h { border-bottom:1px solid var(--line2); }
+.find-h svg { width:22px; height:22px; color:var(--accent); }
+.find-h #find-query { flex:1; border:0; margin:0; background:transparent; box-shadow:none; font-size:16px; outline:none; height:36px; padding:0; }
+.find-h button { font:12px var(--font-mono); color:var(--t3); }
+.find-overlay footer { font-size:12px; justify-content:space-between; color:var(--t3); background:var(--surface2); border-top:1px solid var(--line2); }
+.find-categories { padding-bottom:4px; gap:6px; }
+.find-categories[hidden] { display:none; }
+.find-categories button { font-size:13px; padding:4px 9px; color:var(--t2); border-radius:6px; }
+.find-categories button[aria-pressed=true],.find-categories button:hover { color:var(--accent); background:var(--wash); }
+#find-items { min-height:86px; overflow-y:auto; padding:4px 10px 10px; overscroll-behavior:contain; }
+#find-items h3 { margin:12px 12px 5px; font-size:12px; color:var(--t3); font-weight:500; }
+#find-items [role=option] { display:flex; align-items:center; gap:12px; cursor:pointer; padding:12px; border-radius:9px; }
+#find-items [aria-selected=true] { color:var(--accent); background:var(--wash); }
+#find-items [aria-selected=true] svg { color:var(--accent); }
+#find-items b,#find-items small { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#find-items b { font-weight:500; flex:1; }
+#find-items small { max-width:36%; color:var(--t2); font-size:12px; }
+#find-items svg:last-child { width:15px; }

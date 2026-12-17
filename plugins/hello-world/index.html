@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<!-- 插件内容 = 自包含 HTML（v1 口径：宿主 CSP script-src 'self' 沿承到本 iframe 文档，
+     插件脚本不执行；样式可用内联 <style>，宿主 CSP 放行 'unsafe-inline'）。
+     本页在 sandbox iframe（不透明源）中渲染：访问不到宿主 DOM / window.__TAURI__ / 本地存储。 -->
+<style>
+  body { margin: 0; padding: 48px 56px; background: #f7f4ee; color: #2b2926;
+         font-family: system-ui, "Segoe UI", "Microsoft YaHei", sans-serif; line-height: 1.7; }
+  h1 { font-family: Georgia, "Songti SC", serif; font-size: 30px; margin: 0 0 6px; }
+  .sub { color: #69665e; font-size: 13px; margin-bottom: 28px; }
+  .card { background: #fff; border: 1px solid #e5e0d6; border-radius: 10px; padding: 20px 24px; max-width: 560px; }
+  .card h2 { font-size: 14px; margin: 0 0 10px; }
+  .card ul { margin: 0; padding-left: 20px; font-size: 13px; color: #57534a; }
+  .card li { margin: 4px 0; }
+  code { background: #efe9df; border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+  .ok { display: inline-block; margin-top: 18px; padding: 6px 14px; border-radius: 999px;
+        background: #e7f2e8; color: #2e7d43; font-size: 13px; }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1c2422; color: #f4f0e8; }
+    .card { background: #242e2a; border-color: #3e4d46; }
+    .sub,.card ul { color: #c3ccc5; }
+    code,.ok { background: #33483e; color: #c3f0d5; }
+  }
+</style>
+</head>
+<body>
+  <h1>Hello, 工作台</h1>
+  <div class="sub">hello-world · v0.1.0 · 本地插件示例</div>
+  <div class="card">
+    <h2>制作自己的插件</h2>
+    <ul>
+      <li>返回「插件」，打开插件目录，将 <code>hello-world</code> 复制为新目录。</li>
+      <li>在副本的 <code>manifest.json</code> 中修改标识和标题。</li>
+      <li>用 HTML 和 CSS 编辑 <code>index.html</code>。插件页面独立展示，无法读取工作台数据。</li>
+      <li>回到工作台，点击「重新加载」，从插件列表打开你的新页面。</li>
+    </ul>
+  </div>
+  <span class="ok">示例已加载 ✓</span>
+</body>
+</html>

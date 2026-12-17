@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "工作台主窗口、通知、托盘、外部链接和启动错误提示",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:event:default",
+    "core:tray:default",
+    "notification:default",
+    "shell:allow-open",
+    "dialog:allow-message"
+  ]
+}
