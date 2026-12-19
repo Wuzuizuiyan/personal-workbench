@@ -1,4 +1,5 @@
 // 日用、隔离验收和 NSIS 共用路径映射。Rust 会把诊断位置编入 EXE，即使开启 strip。
+import { verifyInputs, verifyExe, verifyInstaller } from './release-guard.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
@@ -58,6 +59,7 @@ const review = !args.length;
 const features = review ? ['--features', 'desktop-review'] : [];
 const bundle = installer ? ['--bundles', 'nsis'] : ['--no-bundle'];
 const config = JSON.parse(readFileSync(join(app, 'src-tauri', 'tauri.conf.json'), 'utf8'));
+verifyInputs();
 verifyFrontend(resolve(app, 'src-tauri', config.build.frontendDist));
 const result = spawnSync(process.execPath, [cli, 'build', ...bundle, ...features, '--', '--locked'], {
   cwd: app, stdio: 'inherit', windowsHide: true,
@@ -70,11 +72,15 @@ if (result.status !== 0) {
   const target = process.env.CARGO_TARGET_DIR ? resolve(app, process.env.CARGO_TARGET_DIR) : join(app, 'src-tauri', 'target');
   const release = join(target, 'release');
   const bytes = verifyFile(join(release, 'workbench.exe'));
+  verifyInputs();
+  verifyExe(bytes, review);
   assert.ok(bytes.includes('WORKBENCH_ISOLATION_V1'), '缺少工作台隔离能力标记');
   assert.equal(bytes.includes('WORKBENCH_REVIEW_V1'), review, '验收构建与正式构建不符');
   if (installer) {
     const arch = process.arch === 'ia32' ? 'x86' : process.arch;
-    verifyFile(join(release, 'bundle', 'nsis', config.productName + '_' + config.version + '_' + arch + '-setup.exe'));
+    const setup = join(release, 'bundle', 'nsis', config.productName + '_' + config.version + '_' + arch + '-setup.exe');
+    verifyFile(setup);
+    console.log('安装包已解包核验，SHA-256', verifyInstaller(setup, join(release, 'workbench.exe')));
   }
   console.log('已核对前端资源、构建类型和产物中的本机路径。');
 }

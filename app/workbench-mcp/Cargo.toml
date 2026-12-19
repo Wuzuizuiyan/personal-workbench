@@ -1,0 +1,20 @@
+[package]
+name = "workbench-mcp"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+publish = false
+description = "Shared workbench MCP tool and resource contracts"
+
+[dependencies]
+workbench-core = { path = "../workbench-core" }
+anyhow = "1"
+percent-encoding = "2"
+rmcp = { version = "=3.5.1", features = ["server", "macros"] }
+rmcp-macros = "=3.5.1"
+rusqlite = "0.32"
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+rusqlite = { version = "0.32", features = ["trace"] }

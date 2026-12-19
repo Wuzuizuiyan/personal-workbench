@@ -1,55 +1,54 @@
-/* 应用骨架：全局状态 / 视图路由 / 主题 / 启动 */
+/* 应用外壳负责导航、持久化和 DOM。页面数据与异步请求由独立模型管理。 */
 window.App = (() => {
-  const state = {
-    view: 'pano',
-    calYear: new Date().getFullYear(),
-    calMonth: new Date().getMonth(),
-    selected: U.todayStr(),
-    decisionStatus: 'pending',
-    decisionBoard: null,
-    decisionSearch: '',
-    decisionId: null,
-    poolMode: 'time',
-    poolBoard: null,
-    poolSearch: '',
-    reportType: 'week',   // week | month | quarter | year
-    reportKey: null,
-    boardId: null,        // 板块详情当前板块
-    boards: [],           // 板块缓存（含归档）
-    projectId: null,      // 项目视图下钻中的项目（null = 项目网格）
-    currentProjectId: null, // 项目过滤（null = 全部），仅供 灵感池 / 待决定 / 看板 / 项目使用
-    projects: [],         // 项目缓存（含归档）
-    panoDays: 7,          // 全景事件流窗口（C4：7/30/90，持久化 pano_stream_days）
-    panoMode: 'flow',     // 工作历程（故事流默认，持久化 pano_mode = flow | gantt | macro）
-    pluginId: null,       // 插件宿主视图当前插件（P2 加载器；plugins 清单中的 id）
-    plugins: [],          // 已发现插件缓存（list_plugins，清单非法的不进此列）
-  };
+  const workspace = window.createWorkspace({ today: U.todayStr(), parseDate: U.parseDate });
+  const { pages } = workspace;
+  const directory = window.createCatalog(api);
+  const catalog = directory.data;
 
   const TITLES = { pano: '全景', calendar: '日历', day: '日视图', pool: '灵感池', report: '报告', board: '看板', project: '项目', decisions: '待决定', settings: '设置' };
-  // 项目过滤下拉仅在这些视图显示（calendar / day / report 本期不消费；pano 的悬而未决区块
-  // 与时间条已消费过滤但下拉不在此显示，过滤生效时分别由行内小字 / 时间条图例标注）
+  // 这些页面使用顶栏项目筛选。全景、日历、日视图和报告独立于当前筛选。
   const PROJECT_VIEWS = ['pool', 'board', 'project', 'decisions'];
 
+  // undefined means the saved selection has not been read yet. A manual
+  // selection (even "all") cancels its restoration before the first good read.
+  let startupProject;
   async function refreshBoards() {
-    state.boards = await api.listBoards(true);
-    return state.boards;
+    await directory.refresh('boards');
+    return catalog.boards;
   }
-  const boardOf = (id) => state.boards.find((b) => b.id === id) || null;
+  const boardOf = (id) => catalog.boards.find((b) => b.id === id) || null;
   const boardColor = (id) => (boardOf(id) || {}).color || 'var(--t3)';
   // 注意：返回值已做 HTML 转义，仅供 innerHTML 场景使用（板块名可用户自定义，防注入）
   const boardName = (id) => U.esc((boardOf(id) || {}).name || (id ? '未知板块' : '未分板块'));
 
   async function refreshProjects() {
-    state.projects = await api.listProjects(true);
-    // 当前选中项目被归档/删除时回落到「全部」
-    if (state.currentProjectId && !state.projects.some((p) => p.id === state.currentProjectId && !p.archived)) {
-      await setCurrentProject(null, { rerender: false });
+    if (await directory.refresh('projects')) applyProjects(false);
+    return catalog.projects;
+  }
+
+  async function refreshCatalog(stillCurrent = () => true) {
+    // 目录读取期间的切页、切筛选和页内重绘都优先于这个批次。
+    const sameScope = workspace.guard(true);
+    const accept = () => sameScope() && stillCurrent();
+    if (!await directory.refresh('all', accept) || !accept()) return false;
+    applyProjects(true);
+    return true;
+  }
+
+  function applyProjects(restore) {
+    if (restore && startupProject) {
+      const id = startupProject;
+      startupProject = null;
+      if (catalog.projects.some(p => p.id === id && !p.archived)) changeFilter(id, false);
+    }
+    const filter = workspace.route.filter;
+    if (filter && !catalog.projects.some(p => p.id === filter && !p.archived)) {
+      changeFilter(null, true);
     }
     renderProjectSwitcher();
-    renderShortcuts();
-    return state.projects;
+    if (started) renderShortcuts();
   }
-  const projectOf = (id) => state.projects.find((p) => p.id === id) || null;
+  const projectOf = (id) => catalog.projects.find((p) => p.id === id) || null;
   const projectColor = (id) => (projectOf(id) || {}).color || 'var(--t3)';
   const projectName = (id) => U.esc((projectOf(id) || {}).name || (id ? '未知项目' : '无项目'));
   // 归档项目的条目默认隐藏（数据保留）；选中具体项目时不额外隐藏（过滤即只看该项目）
@@ -57,31 +56,31 @@ window.App = (() => {
   // 待决定项可见性约定（决定列表 / 侧栏红点 / 全景悬而未决共用这一份）：项目过滤交给
   // 后端同参取数，「全部」下的归档项目隐藏在此收口——防三处各自拼条件再次口径分裂
   const visibleDecisions = (list) =>
-    (list || []).filter((d) => state.currentProjectId || !isProjectHidden(d.project_id));
+    (list || []).filter((d) => workspace.route.filter || !isProjectHidden(d.project_id));
 
   // 顶栏项目切换下拉：「全部」+ 未归档项目
   function renderProjectSwitcher() {
     const sel = U.$('proj-switch');
     if (!sel) return;
-    const cur = state.currentProjectId || '';
-    sel.innerHTML = `<option value="">全部项目</option>` + state.projects
+    const cur = workspace.route.filter || '';
+    sel.innerHTML = `<option value="">全部项目</option>` + catalog.projects
       .filter((p) => !p.archived || cur === p.id)
       .map((p) => `<option value="${U.esc(p.id)}">${U.esc(p.name)}</option>`)
       .join('');
     sel.value = cur;
   }
 
-  // 项目过滤提示条：三个消费视图头部各有一个静态容器（index.html，class + data-view
+  // 项目过滤提示条：四个消费视图头部各有一个静态容器（index.html，class + data-view
   // 寻址），显隐与内容统一在此维护——过滤生效且当前视图消费过滤时显示，「× 清除」= setCurrentProject(null)。
   // 项目名走 projectName（返回值已 HTML 转义，仅供 innerHTML）。
   function renderFilterBanner() {
     document.querySelectorAll('.filter-banner').forEach((el) => {
-      const on = !!state.currentProjectId && el.dataset.view === state.view;
+      const on = !!workspace.route.filter && el.dataset.view === workspace.route.view;
       el.style.display = on ? '' : 'none';
       if (!on) return;
-      el.innerHTML = `<span>项目过滤：<b>${projectName(state.currentProjectId)}</b></span>
+      el.innerHTML = `<span>项目过滤：<b>${projectName(workspace.route.filter)}</b></span>
         <button class="fb-clear" title="清除项目过滤 · 恢复全部项目">× 清除</button>`;
-      el.querySelector('.fb-clear').onclick = () => state.view === 'project' ? openProject(null) : setCurrentProject(null);
+      el.querySelector('.fb-clear').onclick = () => workspace.route.view === 'project' ? openProject(null) : setCurrentProject(null);
     });
   }
 
@@ -95,7 +94,7 @@ window.App = (() => {
     if (host) host.querySelectorAll('.view-error').forEach((el) => el.remove());
   }
 
-  function renderViewError(v, err) {
+  function renderViewError(v, err, retry = () => runViewRender(v)) {
     const host = U.$('view-' + v);
     if (!host) return;
     clearViewError(v);
@@ -105,65 +104,65 @@ window.App = (() => {
     // 错误消息来自 api.js（Rust 侧文案），按数据转义后拼接
     box.innerHTML = `<span class="ve-msg">加载失败：${U.esc(raw || '未知错误')}</span>
       <button class="ve-retry" title="重新加载本视图">重试</button>`;
-    // 同一主链再跑一次：失败仍落到 renderViewError（重画错误块），不会回调自身 → 无递归
-    box.querySelector('.ve-retry').onclick = () => runViewRender(v);
+    box.querySelector('.ve-retry').onclick = retry;
     (host.querySelector('.page') || host).prepend(box);
   }
 
+  // 路由、外部刷新和页内操作共用一个代次。离开的页面不能抢占当前页的请求。
   async function runViewRender(v) {
+    if (v !== workspace.route.view) return false;
+    const current = pages[v].begin();
     clearViewError(v);
     try {
-      await Views[v].render();
+      const applied = await Views[v].render(current);
+      if (applied !== true || !current()) return false;
       restoreDrafts(v);
+      return true;
     } catch (err) {
-      console.error(`视图 ${v} 渲染失败`, err);
-      renderViewError(v, err);
+      if (current()) {
+        console.error(`视图 ${v} 渲染失败`, err);
+        renderViewError(v, err);
+      }
+      return false;
     }
+  }
+
+  function invalidateProjectViews() {
+    for (const view of PROJECT_VIEWS) Views[view]?.invalidateProject?.();
   }
 
   // 切换项目先更新界面。设置按操作顺序写入，慢写不能阻塞导航或覆盖下一次切换。
   let projectWrite = Promise.resolve();
   function persistProject() {
-    const value = state.currentProjectId || '';
+    const value = workspace.route.filter || '';
     projectWrite = projectWrite.then(() => api.setSetting('ui.current_project', value)).catch(() => {});
   }
-  async function setCurrentProject(id, opts = {}) {
-    const { persist = true, rerender = true } = opts;
-    const changed = state.currentProjectId !== (id || null);
-    state.currentProjectId = id || null;
-    if (changed) Views.decisions?.invalidateProject?.();
-    renderProjectSwitcher();
-    renderFilterBanner();
-    if (presented && state.view === presented.view && rerender) presented.currentProjectId = state.currentProjectId;
+  function changeFilter(id, persist, followDetail = false) {
+    const previous = workspace.route.filter;
+    workspace.setFilter(id || null, followDetail);
+    if (previous !== workspace.route.filter) invalidateProjectViews();
     if (persist) persistProject();
-    if (rerender && PROJECT_VIEWS.includes(state.view)) {
-      if (state.view === 'project' && state.projectId && state.projectId !== state.currentProjectId) {
-        state.projectId = state.currentProjectId; // 下钻页跟随全局切换
-      }
-      await runViewRender(state.view); // 与 switchView 同一主链兜底（失败渲染错误块而非抛给调用方）
-    }
-    updateDecBadge(); // 过滤口径跟随项目切换（红点与待决定列表同口径）
   }
 
+  async function setCurrentProject(id, { persist = true, rerender = true } = {}) {
+    startupProject = null;
+    changeFilter(id, persist, rerender);
+    renderProjectSwitcher();
+    renderFilterBanner();
+    renderShortcuts();
+    if (rerender && PROJECT_VIEWS.includes(workspace.route.view)) {
+      await runViewRender(workspace.route.view);
+    }
+    updateDecBadge();
+  }
 
-  // Per-view history excludes editor contents. Restore the exact project, filter and scroll offset.
+  // 历史只持有进入目的地之前的只读路由。草稿由各自编辑器管理。
   const trail = [];
-  const routeFields = ['view', 'calYear', 'calMonth', 'selected', 'poolMode', 'poolBoard',
-    'poolSearch', 'decisionStatus', 'decisionBoard', 'decisionSearch', 'decisionId',
-    'reportType', 'reportKey', 'boardId', 'projectId', 'currentProjectId', 'pluginId'];
   const scroller = () => document.querySelector('body > .main > .content');
-  let presented = null;
-  let navigation = 0;
+  let started = false;
   const overlayOpen = () => !!document.querySelector('.capture-overlay, .task-shade, .find-overlay, .dlg-overlay, dialog[open]');
-  const snapshot = () => Object.fromEntries(routeFields.map(k => [k, state[k]]));
   function remember() {
-    if (!presented) return;
-    // Callers may set destination fields before switching. Keep the previous page's own context.
-    const route = { ...presented };
-    const own = { calendar:['calYear','calMonth'], day:['selected'], report:['reportType','reportKey'],
-      decisions:['decisionStatus','decisionBoard','decisionSearch','decisionId'],
-      pool:['poolMode','poolBoard','poolSearch'], board:['boardId'] }[state.view] || [];
-    for (const k of own) route[k] = state[k];
+    const route = workspace.route;
     const target=document.activeElement;
     const origin=target?.closest?.('[data-origin]')?.dataset.origin;
     trail.push({ route, y:scroller()?.scrollTop || 0, target, origin });
@@ -180,45 +179,30 @@ window.App = (() => {
       back.setAttribute('aria-label', text);
     }
   }
-  async function goBack(fallback) {
+  function goBack(fallback) {
     if (overlayOpen()) return;
-    const prev = trail.pop();
-    if (!prev) return fallback ? switchView(fallback) : undefined;
-    const { route } = prev;
-    if (route.currentProjectId && (!projectOf(route.currentProjectId) || isProjectHidden(route.currentProjectId))) route.currentProjectId = null;
-    if (route.projectId && !projectOf(route.projectId)) route.projectId = null;
-    const changeFilter = route.currentProjectId !== state.currentProjectId;
-    const { view, ...fields } = route;
-    Object.assign(state, fields);
-    if (changeFilter) {
-      renderProjectSwitcher();
-      Views.decisions?.invalidateProject?.();
-      persistProject();
-    }
-    await switchView(view, {restore:prev});
+    const previous = trail.at(-1);
+    if (!previous) return fallback ? switchView(fallback) : undefined;
+    return navigate(previous.route.view, null, previous);
   }
-  async function openProject(id) {
-    if (window.TaskPanel?.isOpen() && !window.TaskPanel.close()) return;
-    if (id && !projectOf(id)) { U.toast('项目已不存在，请刷新'); return; }
-    if (state.view !== 'project' || state.projectId !== id) remember();
-    state.projectId = id || null;
-    await setCurrentProject(isProjectHidden(id) ? null : id, {rerender:false});
-    return switchView('project', {replace:true});
+
+  function openProject(id) {
+    if (id && !projectOf(id)) { U.toast('项目已不存在，请刷新'); return false; }
+    return navigate('project', { id: id || null, filter: isProjectHidden(id) ? null : id || null });
   }
-  function openDay(date) {
-    if (window.TaskPanel?.isOpen() && !window.TaskPanel.close()) return;
-    const d = U.parseDate(date);
-    if (state.view!=='day') remember();
-    state.selected = date;
-    state.calYear = d.getFullYear();
-    state.calMonth = d.getMonth();
-    return switchView('day', {replace:true});
-  }
+  const openDay = date => navigate('day', { date });
+  const openReport = (type, key) => navigate('report', { type, key });
+  const openBoard = (id, filter = workspace.route.filter) => navigate('board', { id, filter });
+  const openPlugin = id => navigate('plugin', { id });
+  const openDecisions = (filter, id, board) => navigate('decisions', { filter, id, board });
+  const openPool = (filter, board) => navigate('pool', { filter, board });
+  const switchView = view => navigate(view);
+
   function renderShortcuts() {
     const box = U.$('project-shortcuts');
     if (!box) return;
-    const items = state.projects.filter(p => !p.archived).slice(0, 4);
-    const active = state.view === 'project' && state.projectId;
+    const items = catalog.projects.filter(p => !p.archived).slice(0, 4);
+    const active = workspace.route.view === 'project' && workspace.route.project.id;
     const stamp = JSON.stringify([active, items.map(p => [p.id,p.color,p.name])]);
     if (stamp === box.dataset.stamp) return;
     box.dataset.stamp = stamp;
@@ -238,14 +222,11 @@ window.App = (() => {
       box.append(b);
     }
   }
+  const captureTarget = options => workspace.captureTarget(U.todayStr(), options);
   function openCapture() {
-    const projectId = state.view === 'project' ? state.projectId :
-      PROJECT_VIEWS.includes(state.view) ? state.currentProjectId : state.view === 'pano' ? state.lastTaskProject : null;
-    window.Capture.open({
-      date:state.view === 'day' ? state.selected : U.todayStr(),
-      projectId: projectId && projectOf(projectId) && !isProjectHidden(projectId) ? projectId : null,
-      boardId: state.view === 'board' ? state.boardId : state.view === 'decisions' ? state.decisionBoard : state.view === 'pool' ? state.poolBoard : null
-    });
+    const target = captureTarget({ resume: true });
+    if (!projectOf(target.projectId) || isProjectHidden(target.projectId)) target.projectId = null;
+    window.Capture.open(target);
   }
   function bindDesktop() {
     document.querySelectorAll('[data-ico]').forEach(el => { el.innerHTML = ICO[el.dataset.ico] || ''; });
@@ -262,12 +243,27 @@ window.App = (() => {
     });
   }
 
-  async function switchView(v, {restore=null, replace=false}={}) {
-    if (!Views[v]) return;
-    if (window.TaskPanel?.isOpen() && !window.TaskPanel.close()) return;
-    if (!restore && !replace && v !== state.view) remember();
-    const seq = ++navigation;
-    state.view = v;
+  async function navigate(v, target = null, restore = null) {
+    if (!Views[v] || !Object.hasOwn(pages, v)) return false;
+    if (window.TaskPanel?.isOpen() && !window.TaskPanel.close()) return false;
+    const from = workspace.route;
+    if (restore) {
+      trail.pop();
+      workspace.restore(restore.route, catalog);
+    } else {
+      if (started && (v !== from.view || (v === 'project' && target && from.project.id !== target.id))) remember();
+      workspace.enter(v, target);
+    }
+    started = true;
+    const current = workspace.guard();
+    if (restore || (target && Object.hasOwn(target, 'filter'))) startupProject = null;
+    if (from.filter !== workspace.route.filter) {
+      invalidateProjectViews();
+      persistProject();
+      renderProjectSwitcher();
+    } else if (v === 'project' && target) {
+      persistProject();
+    }
     const navKey = { day: 'calendar' }[v] || v;
     const surface = document.querySelector('body > .main');
     if (surface) surface.dataset.page = v;
@@ -283,10 +279,10 @@ window.App = (() => {
     U.$('view-' + v).classList.add('active');
     U.$('view-title').textContent =
       v === 'plugin'
-        ? ((state.plugins.find((p) => p.id === state.pluginId) || {}).title || '插件')
+        ? ((catalog.plugins.find((p) => p.id === workspace.route.plugin.id) || {}).title || '插件')
         : (TITLES[v] || v);
     U.$('view-sub').textContent =
-      v === 'calendar' ? `${state.calYear} 年 ${state.calMonth + 1} 月` : '';
+      v === 'calendar' ? `${workspace.route.calendar.year} 年 ${workspace.route.calendar.month + 1} 月` : '';
     // 9 个视图共用一个 .content 滚动容器（index.html:49，class 非 id）：切视图复位到顶部，
     // 否则从长视图切走会落在新视图的中段/底部
     document.querySelector('.content').scrollTop = 0;
@@ -294,11 +290,9 @@ window.App = (() => {
     if (sw) sw.style.display = PROJECT_VIEWS.includes(v) ? '' : 'none';
     renderFilterBanner();
     // render 主链兜底：失败不再抛给调用方（避免 unhandled rejection），改在视图内渲染持久错误块
-    presented = snapshot();
-    if (Views[v] && Views[v].render) await runViewRender(v);
-    if (seq !== navigation) return;
-    presented = snapshot();
-    if (restore) {
+    const applied = Views[v].render ? await runViewRender(v) : true;
+    if (!current()) return false;
+    if (restore && applied) {
       const scroll = scroller();
       if (scroll) scroll.scrollTop = restore.y;
       let target = restore.target;
@@ -313,23 +307,25 @@ window.App = (() => {
       else document.querySelector('.nav.on')?.focus({preventScroll:true});
     }
     updateDecBadge();
+    return applied;
   }
 
   let badgeRevision = 0;
   async function updateDecBadge() {
     const seq = ++badgeRevision;
+    const current = workspace.guard(true);
     try {
       // 角标与点击入口后的项目范围相同。全景、日历等全局页面不带上次的项目筛选。
-      const filter = PROJECT_VIEWS.includes(state.view) ? state.currentProjectId : null;
+      const filter = PROJECT_VIEWS.includes(workspace.route.view) ? workspace.route.filter : null;
       const decisions = await api.listDecisions('pending', filter);
-      if (seq !== badgeRevision) return;
+      if (seq !== badgeRevision || !current()) return;
       const pend = decisions.filter(d => !isProjectHidden(d.project_id));
       const n = pend.length;
       const badge = U.$('dec-badge');
       badge.style.display = n ? '' : 'none';
       badge.textContent = n;
     } catch {
-      if (seq === badgeRevision) U.$('dec-badge').style.display = 'none';
+      if (seq === badgeRevision && current()) U.$('dec-badge').style.display = 'none';
     }
   }
 
@@ -343,14 +339,13 @@ window.App = (() => {
 
   // 外部同步的唯一草稿事实源：用户 input/change 事件按「视图 + 业务作用域 + 稳定 id」记录最新修订。
   // 视图 render 完成后只回填仍未提交的最新修订；不保存 render 前快照，避免把 render 期间新输入或已提交值复活。
-  // 草稿归属：settings/board/pool 交中央；day/report 已有按日期/周期草稿，中央不碰；无 id 控件由视图自管。
-  const DRAFT_VIEWS = new Set(['settings', 'board', 'pool']);
+  // 草稿归属：settings/board 交中央；pool/day/report 已有按项目、日期或周期的草稿，中央不碰；无 id 控件由视图自管。
+  const DRAFT_VIEWS = new Set(['settings', 'board']);
   const drafts = new Map();
   let draftRevision = 0;
 
   function draftScope(view) {
-    if (view === 'board') return `${state.boardId || ''}|${state.currentProjectId || ''}`;
-    if (view === 'pool') return state.currentProjectId || '';
+    if (view === 'board') return `${workspace.route.board.id || ''}|${workspace.route.filter || ''}`;
     return '';
   }
 
@@ -365,7 +360,7 @@ window.App = (() => {
   }
 
   function recordDraft(el) {
-    const view = state.view;
+    const view = workspace.route.view;
     if (!DRAFT_VIEWS.has(view) || !el) return;
     if (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') return;
     if (el.type === 'password' || el.type === 'file' || el.dataset?.noDraft !== undefined) return;
@@ -431,17 +426,13 @@ window.App = (() => {
   function draftRevisionOf(el) {
     if (!el) return 0;
     if (el.dataset && el.dataset.draftRev) return Number(el.dataset.draftRev) || 0;
-    const key = draftKey(state.view, el);
+    const key = draftKey(workspace.route.view, el);
     return (key && drafts.get(key) && drafts.get(key).rev) || 0;
-  }
-
-  function clearDrafts(view, id, scope) {
-    for (const [key,d] of drafts) if (d.view === view && d.id === id && (scope === undefined || d.scope === scope)) drafts.delete(key);
   }
 
   function commitDraft(el, rev) {
     if (!el || !rev) return;
-    const key = (el.dataset && el.dataset.draftKeyResolved) || draftKey(state.view, el);
+    const key = (el.dataset && el.dataset.draftKeyResolved) || draftKey(workspace.route.view, el);
     const d = key && drafts.get(key);
     if (!d || d.rev !== rev) return; // 期间已有新输入：保留新修订
     drafts.delete(key);
@@ -452,23 +443,25 @@ window.App = (() => {
   }
 
   async function refreshCurrentView() {
-    if (!Views[state.view] || !Views[state.view].render) return true; // 无视图可刷，允许消费 revision
+    if (!Views[workspace.route.view] || !Views[workspace.route.view].render) return true; // 无视图可刷，允许消费 revision
     if (refreshing) {
       refreshPending = true; // 合并到当前刷新结束后的补刷；busy 调用不得消费 revision
       return false;
     }
     refreshing = true;
-    const view = state.view;
+    const view = workspace.route.view;
+    const current = workspace.guard(), beforeCatalog = pages[view].current();
     try {
-      await refreshBoards().catch(() => {});
-      await refreshProjects().catch(() => {});
-      if (state.view !== view) return false; // 期间已切视图：交给下一次刷新
+      if (!await refreshCatalog(beforeCatalog) || !current()) return false;
       renderFilterBanner();
-      await runViewRender(view); // runViewRender 内 render 后回填中央草稿最新修订
-      if (view === state.view) presented = snapshot();
+      if (!await runViewRender(view) || !current()) return false;
       window.TaskPanel?.refresh();
       updateDecBadge();
       return true;
+    } catch (err) {
+      // 目录请求本身也可能晚于翻月、切换筛选或保存后的重绘。
+      if (current() && beforeCatalog()) renderViewError(view, err, refreshCurrentView);
+      return false;
     } finally {
       refreshing = false;
       if (refreshPending) {
@@ -480,46 +473,31 @@ window.App = (() => {
 
   /* ---------- 外部变更同步（revision 轮询 + workbench:changed） ---------- */
   let revisionTimer = null;
-  let revisionBusy = false;
-  let revisionError = false;
-  let lastRevision = null;
+  const revisions = window.createRevisionTracker({
+    read: () => api.getChangeRevision(),
+    apply: refreshCurrentView,
+    hidden: () => document.hidden,
+    onError: failed => setSyncStatus(failed ? '同步失败 · 重试' : ''),
+  });
+  const pollRevision = () => revisions.poll();
+  const retryRevision = () => revisions.poll({retry:true});
 
   function setSyncStatus(text) {
     const el = U.$('sync-status');
     if (!el) return;
     el.style.display = text ? '' : 'none';
     el.textContent = text || '';
-    el.onclick = text ? () => { revisionError = false; setSyncStatus(''); pollRevision(); } : null;
-  }
-
-  async function pollRevision() {
-    if (document.hidden || revisionBusy || revisionError) return;
-    revisionBusy = true;
-    try {
-      const rev = await api.getChangeRevision();
-      if (lastRevision !== null && rev !== lastRevision) {
-        const applied = await refreshCurrentView();
-        if (!applied) return; // 实际未刷新：本 revision 未消费，下一轮重试/补刷
-      }
-      lastRevision = rev;
-      setSyncStatus('');
-    } catch {
-      // 失败只呈现一次可重试状态；避免每 2s 用 toast 刷屏
-      revisionError = true;
-      setSyncStatus('同步失败 · 重试');
-    } finally {
-      revisionBusy = false;
-    }
+    el.onclick = text ? retryRevision : null;
   }
 
   function startChangePolling() {
     if (revisionTimer) return;
     revisionTimer = setInterval(() => { pollRevision(); }, 2000);
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) { revisionError = false; pollRevision(); }
+      if (!document.hidden) retryRevision();
     });
     if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
-      window.__TAURI__.event.listen('workbench:changed', () => { revisionError = false; pollRevision(); });
+      window.__TAURI__.event.listen('workbench:changed', retryRevision);
     }
   }
 
@@ -533,37 +511,35 @@ window.App = (() => {
     '<path d="M10 3v3M14 3v3M7 6h10a2 2 0 0 1 2 2v3h-2.5a2.5 2.5 0 0 0 0 5H19v3a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-3h2.5a2.5 2.5 0 0 1 0-5H5V8a2 2 0 0 1 2-2z"/></svg>';
 
   function syncPluginNav() {
-    const active = state.pluginId || null;
+    const active = workspace.route.plugin.id || null;
     document.querySelectorAll('.nav[data-view="plugin"]').forEach((b) => {
       const id = b.dataset.pluginId || null;
-      const on = state.view === 'plugin' && id === active;
+      const on = workspace.route.view === 'plugin' && id === active;
       b.classList.toggle('on', on);
       b.setAttribute('aria-current', on ? 'page' : 'false');
     });
   }
 
   function syncPluginTitle() {
-    if (state.view !== 'plugin') return;
+    if (workspace.route.view !== 'plugin') return;
     const title = U.$('view-title');
     if (!title) return;
-    const p = state.plugins.find((x) => x.id === state.pluginId);
+    const p = catalog.plugins.find((x) => x.id === workspace.route.plugin.id);
     title.textContent = p ? p.title : '插件';
   }
 
-  async function loadPlugins() {
-    let list = [];
+  async function loadPlugins(accept) {
+    let errors;
     try {
-      list = await api.listPlugins();
-    } catch { return false; } // toast 已在 api 层；插件加载失败不影响主界面启动
-    state.plugins = list.filter((p) => !p.error);
-    if (state.pluginId && !state.plugins.some((p) => p.id === state.pluginId)) {
-      state.pluginId = null; // 重载后原选中插件消失：回到通用“未选择”页
-    }
-    list.filter((p) => p.error).forEach((p) => console.warn(`插件 ${p.id} 清单非法：${p.error}`));
+      errors = await directory.loadPlugins(accept);
+    } catch { return false; }
+    if (!errors) return false;
+    workspace.reconcilePlugins(catalog.plugins);
+    errors.forEach((p) => console.warn(`插件 ${p.id} 清单非法：${p.error}`));
     document.querySelectorAll('.sidebar .nav[data-plugin-id]').forEach((b) => b.remove());
     const spacer = document.querySelector('.sidebar .spacer');
     if (!spacer) return false;
-    for (const p of state.plugins) {
+    for (const p of catalog.plugins) {
       if (p.id === 'hello-world') continue; // 内置示例保留在插件页
       const btn = document.createElement('button');
       btn.className = 'nav';
@@ -572,10 +548,7 @@ window.App = (() => {
       btn.title = p.title;
       btn.setAttribute('aria-label', p.title);
       btn.innerHTML = PLUGIN_ICON + '<span>' + U.esc(p.title) + '</span>';
-      btn.onclick = () => {
-        state.pluginId = p.id;
-        switchView('plugin');
-      };
+      btn.onclick = () => openPlugin(p.id);
       spacer.before(btn);
     }
     syncPluginNav();
@@ -630,30 +603,35 @@ window.App = (() => {
 
   /* ---------- 启动 ---------- */
   async function boot() {
-    bindDesktop();
-    await refreshBoards();
+    const [, savedProject] = await Promise.all([
+      revisions.baseline(), api.getSetting('ui.current_project').catch(() => null),
+    ]);
+    if (startupProject === undefined) startupProject = savedProject || null;
+    try {
+      if (!await refreshCatalog()) revisions.invalidate();
+    } catch {
+      revisions.invalidate();
+    }
     // 主题持久化
     const [saved, style] = await Promise.all(['theme', 'ui.style'].map(k => api.getSetting(k).catch(() => null)));
     bindStyle(style);
     applyTheme(saved || 'auto', false);
 
-    // 项目缓存 + 全局项目过滤恢复（归档/已删除的项目回落到「全部」）
-    await refreshProjects().catch(() => {});
-    const savedProj = await api.getSetting('ui.current_project').catch(() => null);
-    if (savedProj && state.projects.some((p) => p.id === savedProj && !p.archived)) {
-      state.currentProjectId = savedProj;
-    }
-    renderProjectSwitcher();
-    U.$('proj-switch').onchange = (e) => state.view === 'project'
-      ? openProject(e.target.value || null) : setCurrentProject(e.target.value || null);
-
     // 全景事件流窗口恢复（C4；非法/缺失值回落默认 7）
     const savedDays = parseInt(await api.getSetting('pano_stream_days').catch(() => null), 10);
-    if ([7, 30, 90].includes(savedDays)) state.panoDays = savedDays;
+    pages.pano.setDays(savedDays);
 
     // 全景项目节奏模式恢复（三模式 flow|gantt|macro；非法/缺失值回落默认故事流）
     const savedPanoMode = await api.getSetting('pano_mode').catch(() => null);
-    if (savedPanoMode === 'flow' || savedPanoMode === 'gantt' || savedPanoMode === 'macro') state.panoMode = savedPanoMode;
+    pages.pano.setMode(savedPanoMode);
+
+    // 先初始化页面再开放导航。即使插件发现较慢，用户也能在此期间安全切页。
+    Object.values(Views).forEach(v => v.init?.());
+    bindDesktop();
+    renderProjectSwitcher();
+    renderShortcuts();
+    U.$('proj-switch').onchange = (e) => workspace.route.view === 'project'
+      ? openProject(e.target.value || null) : setCurrentProject(e.target.value || null);
 
     U.$('theme-btn').onclick = () => {
       const [next] = THEME_CYCLE[document.documentElement.dataset.theme] || THEME_CYCLE.auto;
@@ -667,16 +645,13 @@ window.App = (() => {
       b.onclick = () => {
         const v = b.dataset.view;
         if (v === 'project') return openProject(null);
-        if (v === 'decisions') return Views.decisions.show(PROJECT_VIEWS.includes(state.view) ? state.currentProjectId : null);
+        if (v === 'decisions') return Views.decisions.show(PROJECT_VIEWS.includes(workspace.route.view) ? workspace.route.filter : null);
         return switchView(v);
       };
     });
     const pluginEntry = U.$('plugin-nav');
     if (pluginEntry) {
-      pluginEntry.onclick = () => {
-        state.pluginId = null; // 通用插件页：不隐式选择首个插件
-        switchView('plugin');
-      };
+      pluginEntry.onclick = () => openPlugin(null);
     }
 
     // 插件发现（P2）：动态侧栏按钮在通用导航绑定之后追加（按钮自带 onclick，见 loadPlugins 注）
@@ -687,8 +662,7 @@ window.App = (() => {
       else U.toast('收到日程提醒，请先完成当前编辑');
     });
 
-    Object.values(Views).forEach((v) => v.init && v.init());
-    await switchView('pano');
+    if (!started && !await switchView('pano')) revisions.invalidate();
     startChangePolling();
     // 启动即取一次 revision 基线；失败走可见重试状态
     pollRevision();
@@ -696,12 +670,30 @@ window.App = (() => {
 
   document.addEventListener('DOMContentLoaded', boot);
 
-  return { state, switchView, goBack, openDay, openProject, clearDrafts, refreshCurrentView, reloadPlugins: loadPlugins,
-    refreshBoards, boardOf, boardColor, boardName, updateDecBadge,
+  // 页面仅在注册时取得自己的写接口。跨页读取只暴露只读快照和失效判断。
+  const readers = new Map(Object.entries(pages).map(([name, model]) => [name, Object.freeze({
+    get data() { return model.data; },
+    active: model.active,
+    current: model.current,
+  })]));
+  const app = Object.freeze({
+    registerView(name, create) {
+      if (!readers.has(name) || Object.hasOwn(Views, name)) throw new Error('未知或重复注册的页面 ' + name);
+      Views[name] = create(pages[name], app);
+    },
+    readPage: name => readers.get(name),
+    get view() { return workspace.route.view; },
+    get projectFilter() { return workspace.route.filter; },
+    catalog, captureTarget, rememberTaskProject: workspace.rememberTaskProject,
+    switchView, goBack, openDay, openProject, openReport, openBoard, openPlugin, openDecisions, openPool,
+    refreshCurrentView, reloadPlugins: loadPlugins,
+    renderView: runViewRender, refreshBoards, boardOf, boardColor, boardName, updateDecBadge,
     refreshProjects, projectOf, projectColor, projectName, isProjectHidden, visibleDecisions,
-    setCurrentProject, renderProjectSwitcher,
+    setCurrentProject,
     pollRevision, startChangePolling,
     restoreDrafts, draftRevision: draftRevisionOf, commitDraft,
     // render 链路错误块：视图自己兜底 render 主链时复用同一块样式与清除口径
-    renderViewError, clearViewError };
+    renderViewError, clearViewError,
+  });
+  return app;
 })();

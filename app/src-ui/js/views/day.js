@@ -1,10 +1,9 @@
 /* 日视图：当日待办（勾选/增删）+ 随手记 + 日报双层（A 实时聚合 / B 只追加）
    结构与类名照 design/ui/日视图-day.html：A 层指标网格 / 三卡折叠带计数 / 输入行常驻 / 已完成收起带计数。 */
-Views.day = (() => {
+window.App.registerView('day', (model, App) => {
   // 已完成子区展开态（模块级，重渲染保留；默认收起——主列表只留未完成，折叠态最多预览 3 条）
   let dayDoneExpanded = false;
   // R3 同类链路：请求代次 + 成功呈现日期——快速切日后晚到的旧 bundle 不得覆盖新日期
-  let renderSeq = 0;
   let presentedDay = null;
   // 输入草稿：只存本次运行、按呈现日期分键；待办 / 随手记 / 日报追加各一份。
   // 提交 / 切日都不能静默清掉用户新输入；首次绑定保留加载期间已输入的文本。
@@ -94,7 +93,7 @@ Views.day = (() => {
 
     U.$('back-to-cal').onclick = () => App.switchView('calendar');
     function shift(n) {
-      const d=U.parseDate(App.state.selected);
+      const d=U.parseDate(model.data.date);
       d.setDate(d.getDate()+n);
       App.openDay(U.fmtDate(d));
     }
@@ -113,7 +112,7 @@ Views.day = (() => {
       }
       if (e.key !== 'Enter' || !e.target.value.trim()) return;
       if (submittingTodo) return; // 去重：提交在途时不再发第二条
-      // 保存绑定实际呈现日期；未成功呈现时绝不回落到 App.state.selected
+      // 保存绑定实际呈现日期；未成功呈现时绝不回落到目标日期
       const day = presentedDay;
       if (!day) { U.toast('日视图尚未加载完成'); return; }
       const el = e.target;
@@ -131,7 +130,7 @@ Views.day = (() => {
       }
       if (DRAFTS.todo.get(submittedKey) === raw) DRAFTS.todo.delete(submittedKey);
       if (draftDay === submittedKey && el.value === raw) el.value = '';
-      render();
+      App.renderView('day');
     };
 
     U.$('note-input').onkeydown = async (e) => {
@@ -157,7 +156,7 @@ Views.day = (() => {
       }
       if (DRAFTS.note.get(submittedKey) === raw) DRAFTS.note.delete(submittedKey);
       if (draftDay === submittedKey && el.value === raw) el.value = '';
-      render();
+      App.renderView('day');
     };
 
     const addSection = async () => {
@@ -187,7 +186,7 @@ Views.day = (() => {
       }
       if (DRAFTS.report.get(submittedKey) === raw) DRAFTS.report.delete(submittedKey);
       if (draftDay === submittedKey && ta.value === raw) ta.value = '';
-      render();
+      App.renderView('day');
     };
     U.$('report-b-add').onclick = addSection;
     U.$('report-b-input').onkeydown = (e) => {
@@ -234,21 +233,22 @@ Views.day = (() => {
       <button class="day-task" title="${U.esc(t.title)}"><span class="t">${U.esc(t.title)}</span>${meta ? `<span class="meta">${meta}</span>` : ''}</button>
       ${t.due_date === dateStr && !t.done ? '<span class="pill danger">当天截止</span>' : ''}
       ${!archived && t.done ? '<button class="btn sm done-stamp">修改完成时间</button>':''}`;
+    row.dataset.todoId = t.id;
     row.querySelector('.day-task').onclick = () => TaskPanel.open(t);
     const check = row.querySelector('.cb');
+    const refreshTask = () => App.renderView('day');
     check.onclick = async () => {
       if (check.disabled) return;
       check.disabled=true;
       try {
-        const current=await api.getTodo(t.id);
-        if (current.status!==t.status || current.updated_at!==t.updated_at) {
-          U.toast('任务已变更，请核对后重试');
-        } else {
-          await api.completeTodo(t.id,!t.done);
+        const {applied}=await api.completeTodo(t,!t.done);
+        if (applied) {
           U.toast(t.done?'已重新打开任务':'任务已完成',{actions:[{label:'查看任务',onClick:()=>TaskPanel.open(t.id)}]});
+        } else {
+          U.toast('任务已是目标状态，已载入最新内容');
         }
-        await render();
-      } catch { check.disabled=false; }
+      } catch { /* api 已提示，仍刷新过期行 */ }
+      finally { await refreshTask(); check.disabled=false; }
     };
     if (!archived && t.done) row.querySelector('.done-stamp').onclick = async () => {
       const value = await Dialog.form({
@@ -256,12 +256,9 @@ Views.day = (() => {
         fields:[{key:'done_at',label:'完成时间',value:t.done_at||'',placeholder:'YYYY-MM-DD HH:MM:SS'}]
       });
       if (!value?.done_at || value.done_at===t.done_at) return;
-      try {
-        const current=await api.getTodo(t.id);
-        if (!current.done || current.done_at!==t.done_at) U.toast('完成记录已变更，请核对后重试');
-        else await api.completeTodo(t.id,true,value.done_at);
-        await render();
-      } catch { /* 接口已提示 */ }
+      try { await api.completeTodo(t,true,value.done_at); }
+      catch { /* api 已提示，仍刷新过期行 */ }
+      finally { await refreshTask(); }
     };
     return row;
   }
@@ -293,17 +290,16 @@ Views.day = (() => {
     if (other.length>2) lead.append(' · 查看全部');
   }
 
-  async function render() {
-    const dateStr = App.state.selected;
-    const seq = ++renderSeq;
+  async function render(isCurrent = model.begin()) {
+    const dateStr = model.data.date;
     // 两路取数先完成再动 DOM（旧代码写了一半才 await decisions，切日时旧响应会覆盖新日期）
     const [bundle, allDecisions, focus] = await Promise.all([
       api.getDayBundle(dateStr),
       api.listDecisions(null).catch(() => null),
       api.getWorkFocus(dateStr,1,false),
     ]);
-    if (seq !== renderSeq) return; // 已有更新的日期请求
-    if (App.state.selected !== dateStr) return; // 切日防御
+    if (!isCurrent()) return false; // 已有更新的日期请求
+    if (model.data.date !== dateStr) return false; // 切日防御
     presentedDay = dateStr;
     // 切日显示时恢复该日草稿；首次绑定保留加载期间已输入文本
     syncDrafts(dateStr);
@@ -320,7 +316,7 @@ Views.day = (() => {
     const nb = U.$('note-board');
     const prevBoard = nb.value;
     nb.innerHTML = '<option value="">未分板块</option>' +
-      App.state.boards.filter((b) => !b.archived)
+      App.catalog.boards.filter((b) => !b.archived)
         .map((b) => `<option value="${U.esc(b.id)}">${U.esc(b.name)}</option>`).join('');
     if (prevBoard && [...nb.options].some((o) => o.value === prevBoard)) nb.value = prevBoard;
 
@@ -374,6 +370,7 @@ Views.day = (() => {
     // ---- 随手记卡（稿）：行 = 时间 / 正文 / 板块 pill / 悬停操作区；卡头 tag = 条数 ----
     const notes = bundle.notes;
     U.$('day-note-count').textContent = String(notes.length);
+    const sameVisit = model.guard();
     const noteEl = U.$('day-notes');
     // 全量 decisions 按 source_note_id 建 Set（数据量小；后端另有幂等硬闸）
     const links = allDecisions && new Map(allDecisions.filter(d=>d.source_note_id).map(d=>[d.source_note_id,d]));
@@ -388,21 +385,30 @@ Views.day = (() => {
       row.innerHTML = `<span class="tm">${U.timeOf(n.created_at)}</span>
         <button class="tx">${U.esc(n.content)}${where?`<small>${where}</small>`:''}</button>
         <div class="ops"><button class="btn sm">${action}</button><button class="btn sm" title="删除" aria-label="删除随手记" ${archived?'disabled':''}>×</button></div>`;
-      const show=()=>Capture.note(n,links?(linked||null):undefined);
+      const current = () => sameVisit() && model.active() && row.isConnected !== false;
+      const show=()=>current() && Capture.note(n,links?(linked||null):undefined);
       row.querySelector('.tx').onclick=show;
       const convert=row.querySelector('.ops .btn');
       convert.onclick=async()=>{
+        if (!current()) return;
         if (linked) return Capture.decision(linked);
         if (!links || archived) return show();
         if (convert.disabled) return;
         convert.disabled=true;
-        try { await Capture.converted(await api.noteToDecision(n.id)); }
+        try {
+          const decision = await api.noteToDecision(n.id);
+          if (sameVisit() && model.active()) await Capture.converted(decision);
+        } catch { /* 接口已提示，可重试 */ }
         finally { convert.disabled=false; }
       };
-      row.querySelector('.ops .btn:last-child').onclick = async () => {
-        await api.deleteQuickNote(n.id);
-        U.toast('已删除随手记', { actions: [{ label: '撤销', onClick: async () => { await api.restoreQuickNote(n.id); render(); } }] });
-        render();
+      const remove = row.querySelector('.ops .btn:last-child');
+      remove.onclick = async () => {
+        if (!current() || remove.disabled || archived) return;
+        remove.disabled = true;
+        try { await api.deleteQuickNote(n.id); }
+        catch { remove.disabled = false; return; }
+        U.toast('已删除随手记', { actions: [{ label: '撤销', onClick: async () => { await api.restoreQuickNote(n.id); App.renderView('day'); } }] });
+        App.renderView('day');
       };
       noteEl.appendChild(row);
     });
@@ -434,7 +440,8 @@ Views.day = (() => {
       ? b.map((s) => `<div class="b-item"><div class="bm"><span>${U.esc(s.created_at)}</span><span>${s.source === 'ai' ? 'AI' : '手写'}</span></div><div class="b-text">${U.esc(s.content)}</div></div>`).join('')
       : '写下今天的发现，方便下次回看。';
     U.$('report-b').querySelectorAll('.b-text').forEach((el) => U.clamp(el, { lines: 4 }));
+    return true;
   }
 
   return { init, render };
-})();
+});

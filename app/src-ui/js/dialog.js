@@ -4,6 +4,7 @@ window.Dialog = (() => {
    * 表单对话框
    * @param {{title:string, fields:Array<{key,label,value?,placeholder?,type?,options?,required?,hint?,min?,max?}>, okText?, danger?, message?}} opts
    *        opts.onReady(overlay)：挂载后回调，供调用方做条件显隐/动态校验
+   *        opts.onSubmit(values, changes)：可选异步写入，分别传全量与修改项。调用方提示错误并抛出，失败时保留表单。
    * @returns {Promise<Object<string,string>|null>} 确认=各字段值；取消/关闭=null
    */
   function form(opts) {
@@ -44,9 +45,14 @@ window.Dialog = (() => {
       // 挂载后回调（可选）：条件显隐、动态校验等由调用方接管（内置字段结构不变）
       if (typeof opts.onReady === 'function') opts.onReady(overlay);
 
-      let finished=false;
+      // 以控件的实际初值为准，避免换行、颜色和空白规范化被误判为用户修改。
+      const initial = new Map();
+      if (opts.onSubmit) {
+        overlay.querySelectorAll('[data-key]').forEach(el => initial.set(el.dataset.key, el.value.trim()));
+      }
+      let finished = false, submitting = false;
       const close = (val) => {
-        if (finished) return;
+        if (finished || submitting) return;
         finished=true;
         overlay.remove();
         document.removeEventListener('keydown',onKey);
@@ -92,8 +98,35 @@ window.Dialog = (() => {
       };
       document.addEventListener('keydown', onKey);
       overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) close(null); });
-      overlay.querySelector('[data-act="cancel"]').onclick = () => close(null);
-      overlay.querySelector('[data-act="ok"]').onclick = () => { const v = collect(); if (v) close(v); };
+      const cancel = overlay.querySelector('[data-act="cancel"]');
+      const ok = overlay.querySelector('[data-act="ok"]');
+      cancel.onclick = () => close(null);
+      ok.onclick = async () => {
+        if (finished || submitting) return;
+        const values = collect();
+        if (!values) return;
+        if (opts.onSubmit) {
+          submitting = true;
+          // 只恢复原先启用的控件，保留 onReady 设定的只读条件。
+          const enabled = [ok, cancel, ...overlay.querySelectorAll('[data-key]')].filter(el => !el.disabled);
+          enabled.forEach(el => { el.disabled = true; });
+          overlay.setAttribute('aria-busy', 'true');
+          try {
+            const changes = Object.fromEntries(
+              Object.entries(values).filter(([key, value]) => initial.get(key) !== value)
+            );
+            await opts.onSubmit(values, changes);
+          } catch {
+            // api.js 已展示写入错误。保留原节点、字段值和键盘处理，允许修改后重试。
+            return;
+          } finally {
+            submitting = false;
+            enabled.forEach(el => { el.disabled = false; });
+            overlay.setAttribute('aria-busy', 'false');
+          }
+        }
+        close(values);
+      };
       const first = overlay.querySelector('input[data-key], textarea[data-key], select[data-key]') ||
         overlay.querySelector('[data-act="cancel"]');
       first?.focus?.();

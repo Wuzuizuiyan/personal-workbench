@@ -1,10 +1,11 @@
-//! Skill 体系：目录扫描 + 头部引用块元信息解析 + 索引/概览渲染 + 首启种子。
+//! Skill 体系：目录扫描 + 头部引用块元信息解析 + 索引/概览渲染 + 可选模板。
 //! 存储决策＝Markdown 文件而非库表：数量级为个位数到十位数，目录扫描即索引，不建表不迁移。
 //! Slice 1（只读面）之上，2026-10-21 收尾批补齐：`delivery`（统一送达）、`proposal`
 //! （todo.note 严格 JSON 提案/预览）、`store`（GUI 批准后的 journal 事务落盘）、`target`
 //! （路径/链接/scope 审核）、`sha256`（`sha2 = "=0.10.9"` 小封装）。
-//! 除「首启种子补齐」与「GUI 批准后的修订事务」外不写盘——MCP/Pi 无直达 skill 文件的写通道。
+//! 除「GUI 批准后的修订事务」外不写盘——MCP/Pi 无直达 skill 文件的写通道。
 
+#[cfg(test)]
 use crate::db;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -15,28 +16,63 @@ pub mod sha256;
 pub mod store;
 pub mod target;
 
-/// 五份适用于空白空间的公开示例。只补齐缺少的文件，不覆盖个人已有内容。
-const SEEDS: &[(&str, &str)] = &[
-    ("讨论存档", include_str!("../../../templates/讨论存档.md")),
+/// 内置帮助只在设置中展示。流程模板必须先生成待审提案，不在启动时写入用户目录。
+pub const HELP: &[(&str, &str)] = &[
     (
-        "任务创建规范",
-        include_str!("../../../templates/任务创建规范.md"),
+        "工作台速览",
+        include_str!("../../../templates/工作台速览.md"),
     ),
     (
         "工作台接口参考",
         include_str!("../../../templates/工作台接口参考.md"),
     ),
+];
+pub const TEMPLATES: &[(&str, &str)] = &[
+    ("讨论存档", include_str!("../../../templates/讨论存档.md")),
     (
-        "工作台速览",
-        include_str!("../../../templates/工作台速览.md"),
+        "任务创建规范",
+        include_str!("../../../templates/任务创建规范.md"),
     ),
     ("自我迭代", include_str!("../../../templates/自我迭代.md")),
 ];
 
+pub fn propose_template(conn: &Connection, name: &str) -> anyhow::Result<String> {
+    let (_, content) = TEMPLATES
+        .iter()
+        .find(|(key, _)| *key == name)
+        .ok_or_else(|| super::validation("请选择内置流程模板"))?;
+    let file = format!("{name}.md");
+    let target = target::validate_target(conn, &file)?;
+    let meta = target::validate_content(&target, content)?;
+    if target::snapshot(&target)?.text.is_some() {
+        return Err(super::validation("本机已有同名文件，请打开目录查看或编辑"));
+    }
+    let tx = conn.unchecked_transaction()?;
+    if proposal::list(&tx)?.iter().any(|item| item.target == file) {
+        return Err(super::validation("已有同名待审提案，请先在下方查看"));
+    }
+    let p =
+        proposal::build_for_target(&tx, &meta.version, &file, content, "从内置模板添加可选流程")?;
+    // 防止检查和生成提案之间出现用户自己的文件。批准时仍由 store 复核基线。
+    if p.base_sha256 != target::ABSENT_SHA {
+        return Err(super::validation("目标已存在，请重新检查本机文件"));
+    }
+    let todo = super::todos::create(
+        &crate::db::context(&tx),
+        &super::todos::NewTodo {
+            title: format!("添加流程模板 · {name}"),
+            note: Some(proposal::build_note(&p)?),
+            ..Default::default()
+        },
+    )?;
+    tx.commit()?;
+    Ok(todo.id)
+}
+
 /// 默认根（C6 / 2026-10-21 隔离）：统一数据根 `db::data_root`——`WORKBENCH_DATA_DIR`
-/// 在首启前设置即可把 skill 种子隔离到临时目录（不先污染真实文档目录再改 settings）；
+/// 在首启前设置即可把 Skill 文件隔离到临时目录（不先污染真实文档目录再改 settings）；
 /// 未设置时 = 平台文档目录，不可得时回退 db 同级目录（不按进程 CWD 解析，MCP 进程被
-/// agent 拉起时 CWD 是 agent 自己的工作目录，种子可能写进用户别的仓库）。
+/// agent 拉起时 CWD 是 agent 自己的工作目录，写入目标必须限定在用户指定的目录）。
 fn default_root() -> PathBuf {
     crate::db::data_root()
 }
@@ -140,7 +176,7 @@ fn parse_meta(stem: &str, path: &Path, src: &str) -> SkillMeta {
 
 /// 目录扫描 = 索引（不建表）：顶层非隐藏 `*.md` 即 skill。
 /// `.history\`（历史版）与 `projects\{项目名}\`（项目级）为子目录，本期不进全局索引（§3）。
-/// 目录不存在（未种子 / 用户未用）不是错误——返回空索引。
+/// 目录不存在（用户未添加流程）不是错误——返回空索引。
 pub fn index(conn: &Connection) -> anyhow::Result<Vec<SkillMeta>> {
     let root = skills_root(conn);
     if !root.is_dir() {
@@ -246,148 +282,8 @@ pub fn render_skill(conn: &Connection, name: &str) -> anyhow::Result<String> {
     Ok(get(conn, name)?.1)
 }
 
-/// `workbench://status` 渲染：概览——当前项目 / 进行中任务 / 今日日历 / 最近 7 天事件流摘要。
-/// 数据来自 projects、todos::focus、report::get_day、event_stream 和 todos::list_due_on。
-pub fn render_status(conn: &Connection) -> anyhow::Result<String> {
-    let today = db::today();
-    let mut md = format!(
-        "# 工作台概览\n\n> 生成时间：{} · skill 索引：`workbench://skills`\n\n",
-        db::now_ts()
-    );
-
-    // 当前项目（不含已归档）
-    let projects = super::projects::list(conn, false)?;
-    md.push_str(&format!("## 当前项目（{}）\n\n", projects.len()));
-    if projects.is_empty() {
-        md.push_str("- （无进行中的项目）\n");
-    }
-    for p in &projects {
-        let desc = p.description.lines().next().unwrap_or("").trim();
-        md.push_str(&format!(
-            "- {}{}\n",
-            p.name,
-            if desc.is_empty() {
-                String::new()
-            } else {
-                format!(" — {desc}")
-            }
-        ));
-    }
-
-    // 同首页「接着上次做」，包含未排期的进行中待办，排除归档项目。历史助理队列不代表正在工作。
-    let active = super::todos::focus::read(conn, Some(&today), Some(1), Some(false), None)?.doing;
-    md.push_str(&format!("\n## 进行中任务（{}）\n\n", active.len()));
-    if active.is_empty() {
-        md.push_str("- （无进行中任务）\n");
-    }
-    for t in active {
-        let project = t.project_id.as_ref()
-            .and_then(|id| projects.iter().find(|p| &p.id == id))
-            .map(|p| p.name.as_str())
-            .unwrap_or("未分项目");
-        md.push_str(&format!(
-            "- {} · {} · `{}`\n",
-            t.title.replace(['\r', '\n'], " "),
-            project.replace(['\r', '\n'], " "),
-            t.id
-        ));
-    }
-
-    // 今日日历摘要：复用 report::get_day（与日历 resource 同一读函数）与 todos::list_due_on（今日 DDL 口径）
-    let day = super::report::get_day(conn, &today)?;
-    let done = day.todos.iter().filter(|t| t.done).count();
-    let ddl = super::todos::list_due_on(conn, &today)?;
-    md.push_str(&format!("\n## 今日（{today}）\n\n"));
-    md.push_str(&format!("- 待办：完成 {done} / {}\n", day.todos.len()));
-    md.push_str(&format!(
-        "- 今日 DDL：{}\n",
-        if ddl.is_empty() {
-            "无".to_string()
-        } else {
-            format!(
-                "{} 项未完成 — {}",
-                ddl.len(),
-                ddl.iter()
-                    .map(|t| t.title.as_str())
-                    .collect::<Vec<_>>()
-                    .join(" / ")
-            )
-        }
-    ));
-    md.push_str(&format!("- 随手记：{} 条\n", day.notes.len()));
-    md.push_str(&format!("- 日报 B 层：{} 条\n", day.report.layer_b.len()));
-
-    // 最近事件流摘要：按日计数（复用 event_stream::events，口径与全景一致）
-    const STREAM_DAYS: i64 = 7;
-    let stream = super::event_stream::events(conn, STREAM_DAYS)?;
-    let kinds = [
-        ("done_todo", "完成待办"),
-        ("note", "随手记"),
-        ("milestone", "里程碑"),
-        ("decision", "决定"),
-        ("ai_report", "AI 日报"),
-        ("ddl", "DDL 提示"),
-    ];
-    md.push_str(&format!("\n## 最近 {STREAM_DAYS} 天事件流\n\n"));
-    let mut any = false;
-    for g in &stream {
-        let parts: Vec<String> = kinds
-            .iter()
-            .filter_map(|(k, label)| {
-                let n = g.events.iter().filter(|e| e.kind == *k).count();
-                (n > 0).then(|| format!("{label} {n}"))
-            })
-            .collect();
-        if parts.is_empty() {
-            continue;
-        }
-        any = true;
-        md.push_str(&format!("- {}：{}\n", g.date, parts.join(" · ")));
-    }
-    if !any {
-        md.push_str(&format!("- （最近 {STREAM_DAYS} 天无事件）\n"));
-    }
-    Ok(md)
-}
-
-/// 首启种子（§3：预置落到该目录，对齐 db::seed 默认板块种子模式）：逐文件「补齐缺失」——
-/// 缺哪个种子文件就写哪个，不再先判「目录是否为空」（C2：判空门 + 逐文件 create_new 的组合
-/// 会在并发首启与写失败时留下半截种子且永不补齐）。
-/// **永不覆盖用户已有文件**：`create_new` 命中 AlreadyExists 视为已有，跳过；
-/// 其他写错误记 stderr 并继续其余种子，写坏的半截文件删除以便下次补齐。返回本次写入数。
-pub fn ensure_seeded(conn: &Connection) -> anyhow::Result<usize> {
-    let root = skills_root(conn);
-    if root.exists() {
-        target::check_root(&root)?;
-    }
-    std::fs::create_dir_all(&root)?;
-    target::check_root(&root)?;
-    let mut written = 0usize;
-    for (stem, content) in SEEDS {
-        let path = root.join(format!("{stem}.md"));
-        match std::fs::OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&path)
-        {
-            Ok(mut f) => {
-                use std::io::Write;
-                if let Err(e) = f.write_all(content.as_bytes()) {
-                    eprintln!("[skills] 种子写入失败 {}: {e}", path.display());
-                    drop(f);
-                    let _ = std::fs::remove_file(&path); // 半截文件删掉，下次首启重新补齐
-                    continue;
-                }
-                written += 1;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                eprintln!("[skills] 种子文件创建失败 {}: {e}", path.display());
-                continue;
-            }
-        }
-    }
-    Ok(written)
+pub fn render_status(c: &rusqlite::Connection) -> anyhow::Result<String> {
+    super::overview::render_status(&crate::db::context(c))
 }
 
 #[cfg(test)]
@@ -512,40 +408,36 @@ mod tests {
         assert!(md.contains("| 讨论存档 | 流程类 | global | v1.0 | active | on-demand |"));
     }
 
-    /// 首启种子（C2「补齐缺失」语义）：缺目录写入预置 5 个；已有文件不覆盖、缺哪个补哪个；
-    /// 用户改过的文件永不被覆盖
     #[test]
-    fn seed_fills_missing_and_never_overwrites() {
-        // 缺目录 → 写入 5 个
-        let (conn, tmp) = setup();
-        assert_eq!(ensure_seeded(&conn).unwrap(), SEEDS.len());
-        for (stem, _) in SEEDS {
-            assert!(tmp.path().join(format!("{stem}.md")).exists());
+    fn templates_require_approval_and_respect_user_files() {
+        let (conn, dir) = setup();
+        let root = dir.path().join("new-skills");
+        conn.execute(
+            "UPDATE settings SET value = ?1 WHERE key='skills.dir'",
+            [root.to_str().unwrap()],
+        )
+        .unwrap();
+        assert!(index(&conn).unwrap().is_empty());
+        for invalid in ["../讨论存档", "工作台速览", "任务创建规范.md", "不存在"]
+        {
+            assert!(propose_template(&conn, invalid).is_err());
         }
-        // 全齐 → 幂等，写 0 个
-        assert_eq!(ensure_seeded(&conn).unwrap(), 0);
-        // 用户改过的文件不被覆盖
-        std::fs::write(tmp.path().join("讨论存档.md"), "用户改过的内容").unwrap();
-        assert_eq!(ensure_seeded(&conn).unwrap(), 0);
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join("讨论存档.md")).unwrap(),
-            "用户改过的内容"
-        );
-        // 只缺一个 → 只补一个（旧「目录判空」语义下这一半永远补不回来）
-        std::fs::remove_file(tmp.path().join("自我迭代.md")).unwrap();
-        assert_eq!(ensure_seeded(&conn).unwrap(), 1);
-        assert!(tmp.path().join("自我迭代.md").exists());
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join("讨论存档.md")).unwrap(),
-            "用户改过的内容"
-        );
-
-        // 只剩子目录（.history / projects）而无任一 skill 文件 → 视为空目录，补齐 5 个
-        let (conn2, tmp2) = setup();
-        std::fs::create_dir_all(tmp2.path().join(".history/讨论存档")).unwrap();
-        std::fs::create_dir_all(tmp2.path().join("projects/星屑旅人")).unwrap();
-        assert_eq!(ensure_seeded(&conn2).unwrap(), SEEDS.len());
-        assert_eq!(ensure_seeded(&conn2).unwrap(), 0);
+        for (name, content) in TEMPLATES {
+            let path = root.join(format!("{name}.md"));
+            assert!(content.contains("> inject: on-demand"));
+            let id = propose_template(&conn, name).unwrap();
+            assert!(!path.exists());
+            assert!(propose_template(&conn, name).is_err());
+            let preview = proposal::preview(&conn, &id).unwrap();
+            assert!(preview.can_apply, "{:?}", preview.conflicts);
+            store::apply(&conn, &id, &preview.fingerprint).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), *content);
+            std::fs::write(&path, "用户自定义").unwrap();
+            assert!(propose_template(&conn, name).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "用户自定义");
+            std::fs::remove_file(&path).unwrap();
+            assert!(index(&conn).unwrap().is_empty());
+        }
     }
 
     /// C1：目录里一个非 UTF-8 的 .md 只跳过自身——索引 / 全文 / 概览不整张挂掉
@@ -564,8 +456,6 @@ mod tests {
         assert_eq!(list[0].stem, "讨论存档");
         assert!(render_index(&conn).unwrap().contains("共 1 个"));
         assert!(get(&conn, "讨论存档").is_ok());
-        // 种子补齐同样不因坏文件而停摆（坏文件不占种子名）
-        assert_eq!(ensure_seeded(&conn).unwrap(), SEEDS.len() - 1);
     }
 
     /// C6：相对 skills.dir 按默认根（文档目录）解析而非进程 CWD——MCP 进程被 agent
@@ -606,9 +496,10 @@ mod tests {
     #[test]
     fn render_status_covers_four_sections() {
         let conn = crate::db::test_conn();
+        let ctx = crate::db::context(&conn);
         let today = db::today();
         let p =
-            super::super::projects::create(&conn, "星屑旅人", "#c2843a", Some("独立游戏")).unwrap();
+            super::super::projects::create(&ctx, "星屑旅人", "#c2843a", Some("独立游戏")).unwrap();
         let agent = super::super::agents::create_legacy_for_test(
             &conn,
             &super::super::agents::NewAgent {
@@ -620,7 +511,7 @@ mod tests {
         )
         .unwrap();
         let t = super::super::todos::create(
-            &conn,
+            &ctx,
             &super::super::todos::NewTodo {
                 title: "存档系统".into(),
                 project_id: Some(p.id.clone()),
@@ -629,9 +520,9 @@ mod tests {
             },
         )
         .unwrap();
-        super::super::todos::set_done(&conn, &t.id, true, None).unwrap();
+        super::super::todos::set_done(&ctx, &t.id, true, None).unwrap();
         let due = super::super::todos::create(
-            &conn,
+            &ctx,
             &super::super::todos::NewTodo {
                 title: "今天到期的事".into(),
                 start_date: Some(today.clone()),
@@ -652,7 +543,7 @@ mod tests {
         .unwrap();
 
         let ongoing = super::super::todos::create(
-            &conn,
+            &ctx,
             &super::super::todos::NewTodo {
                 title: "核对战斗反馈".into(),
                 project_id: Some(p.id.clone()),
@@ -660,7 +551,7 @@ mod tests {
             },
         )
         .unwrap();
-        super::super::todos::set_status(&conn, &ongoing.id, "doing").unwrap();
+        super::super::todos::set_status(&ctx, &ongoing.id, "doing").unwrap();
         let md = render_status(&conn).unwrap();
         assert!(md.contains("## 当前项目（1）"));
         assert!(md.contains("星屑旅人 — 独立游戏"));

@@ -582,7 +582,7 @@ mod tests {
         )
         .unwrap();
         let todo = crate::domain::todos::create(
-            &conn,
+            &crate::db::context(&conn),
             &crate::domain::todos::NewTodo { title: "t".into(), ..Default::default() },
         )
         .unwrap();
@@ -734,8 +734,9 @@ mod tests {
     #[test]
     fn cancel_running_for_todo_marks_and_returns_ids() {
         let (conn, agent_id, todo_id) = setup();
+        let ctx = crate::db::context(&conn);
         let other_todo = crate::domain::todos::create(
-            &conn,
+            &ctx,
             &crate::domain::todos::NewTodo { title: "other".into(), ..Default::default() },
         )
         .unwrap();
@@ -744,7 +745,7 @@ mod tests {
         // R2：同待办活动任务最多一条——另一条活动任务必须挂到别的待办
         let other = enqueue(&conn, &new_task(&agent_id, Some(&other_todo.id), "o")).unwrap();
         let done_todo = crate::domain::todos::create(
-            &conn,
+            &ctx,
             &crate::domain::todos::NewTodo { title: "done".into(), ..Default::default() },
         )
         .unwrap();
@@ -863,7 +864,7 @@ mod tests {
     fn list_filters_by_status_and_todo() {
         let (conn, agent_id, todo_id) = setup();
         let t2 = crate::domain::todos::create(
-            &conn,
+            &crate::db::context(&conn),
             &crate::domain::todos::NewTodo { title: "t2".into(), ..Default::default() },
         )
         .unwrap();

@@ -960,13 +960,13 @@ fn pending_hosts() -> &'static Mutex<HashMap<String, Arc<Host>>> {
 
 static GLOBAL_STOP: std::sync::OnceLock<Arc<AtomicBool>> = std::sync::OnceLock::new();
 static GLOBAL_JOIN: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
-static GLOBAL_OWNER: Mutex<Option<crate::pi::maintenance::KernelLock>> = Mutex::new(None);
+static GLOBAL_OWNER: Mutex<Option<crate::db::maintenance::KernelLock>> = Mutex::new(None);
 
 /// GUI setup：先取得跨进程唯一 scheduler owner 锁，只有 owner 才做启动收敛并启动 worker。
 /// 非 owner GUI 仍可读写/审批，但不能启动第二个模型 worker。
 pub fn start_global(db_path: PathBuf) -> bool {
-    let owner = match crate::pi::maintenance::acquire_owner_lock(
-        &crate::pi::maintenance::scheduler_lock_path(&db_path),
+    let owner = match crate::db::maintenance::acquire_owner_lock(
+        &crate::db::maintenance::scheduler_lock_path(&db_path),
         "gui-scheduler",
         "pi-scheduler",
     ) {
@@ -1331,7 +1331,7 @@ mod tests {
 
         // 6) 业务任务与 chat 共用同一许可；任务完成后撤销执行会话授权
         let task_todo = todos::create(
-            &conn,
+            &crate::db::context(&conn),
             &todos::NewTodo {
                 title: "业务任务".into(),
                 ..Default::default()
@@ -1442,16 +1442,16 @@ mod tests {
 
         // 9) 凭据变化必须递增 revision（不把 key 存 DB），其他窗口轮询能感知。
         let a6 = pi_agent(&conn, "Pi-Cred");
-        let rev0 = crate::pi::revision::current(&conn).unwrap();
+        let rev0 = crate::db::revision::current(&conn).unwrap();
         crate::pi::manager::global()
             .set_credential(&conn, &a6, "sk-test-not-real")
             .unwrap();
-        let rev1 = crate::pi::revision::current(&conn).unwrap();
+        let rev1 = crate::db::revision::current(&conn).unwrap();
         assert!(rev1 > rev0, "set_credential 必须递增 revision");
         crate::pi::manager::global()
             .clear_credential(&conn, &a6)
             .unwrap();
-        assert!(crate::pi::revision::current(&conn).unwrap() > rev1);
+        assert!(crate::db::revision::current(&conn).unwrap() > rev1);
         let stored: Option<String> = conn
             .query_row(
                 "SELECT value FROM settings WHERE key LIKE '%sk-test-not-real%'",

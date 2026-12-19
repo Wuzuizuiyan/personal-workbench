@@ -133,17 +133,17 @@ window.Capture = (() => {
       }
       el.value = selected || '';
     };
-    populate(get('project'), App.state.projects, projectId, '未分项目');
-    populate(get('board'), App.state.boards, boardId, '未分板块');
+    populate(get('project'), App.catalog.projects, projectId, '未分项目');
+    populate(get('board'), App.catalog.boards, boardId, '未分板块');
   }
 
   function validScope(get, error) {
     const project = get('project'), board = get('board');
-    if (project.value && !App.state.projects.some((p) => p.id === project.value && !p.archived)) {
+    if (project.value && !App.catalog.projects.some((p) => p.id === project.value && !p.archived)) {
       error('项目已归档或移除，请重新选择所属项目。', project);
       return false;
     }
-    if (board.value && !App.state.boards.some((b) => b.id === board.value && !b.archived)) {
+    if (board.value && !App.catalog.boards.some((b) => b.id === board.value && !b.archived)) {
       error('板块已归档或移除，请重新选择所属板块。', board);
       return false;
     }
@@ -153,13 +153,11 @@ window.Capture = (() => {
   // 归属下拉只改变本条的去处。切换正文须明确使用草稿菜单，因此改到已有草稿的
   // 项目，也不会覆盖写了一半的另一条。每次打开按日期和项目找上次未完成的草稿。
   function open(options = {}) {
-    const { view, selected, currentProjectId, projectId, poolBoard, boardId } = App.state;
+    const defaults = App.captureTarget();
     const scope = {
-      date: options.date || (view === 'day' ? selected : U.todayStr()),
-      projectId: options.projectId !== undefined ? options.projectId :
-        (view === 'project' ? projectId || currentProjectId : ['pool', 'board', 'decisions'].includes(view) ? currentProjectId : null),
-      boardId: options.boardId !== undefined ? options.boardId :
-        (view === 'board' ? boardId : view === 'decisions' ? App.state.decisionBoard : view === 'pool' ? poolBoard : null),
+      date: options.date || defaults.date,
+      projectId: options.projectId !== undefined ? options.projectId : defaults.projectId,
+      boardId: options.boardId !== undefined ? options.boardId : defaults.boardId,
     };
     const saved = Array.from(noteDrafts).reverse().find((d) => d.date === scope.date &&
       d.projectId === scope.projectId && (!scope.boardId || d.boardId === scope.boardId));
@@ -238,9 +236,9 @@ window.Capture = (() => {
     });
   }
 
-  function createDecision() {
+  function createDecision(target = App.captureTarget()) {
     // 按打开表单时的筛选范围找回草稿，表单内改过的归属单独保留。
-    const { currentProjectId, decisionBoard } = App.state;
+    const { projectId: currentProjectId, boardId: decisionBoard } = target;
     const key = JSON.stringify([currentProjectId, decisionBoard]);
     const draft = decisionDrafts.get(key);
     editor({
@@ -288,8 +286,8 @@ window.Capture = (() => {
         return async () => {
           U.toast('已创建待决定 · ' + short(projectLabel(d.project_id)));
           // 全部范围内新建不收窄列表。若显式改了归属，保持结果可见。
-          const project = App.state.currentProjectId ? d.project_id : null;
-          const board = App.state.decisionBoard ? d.board_id : null;
+          const project = currentProjectId ? d.project_id : null;
+          const board = decisionBoard ? d.board_id : null;
           await Views.decisions.show(project, d.id, board);
         };
       },

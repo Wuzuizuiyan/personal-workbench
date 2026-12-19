@@ -1,10 +1,11 @@
 //! Tauri Commands（内部 API，插件预留注册点）：薄壳——参数校验在领域层，
 //! 这里只做连接管理、错误转 String、写后联动 Markdown 导出。
 
+pub mod materials;
 
 use crate::db;
 use crate::domain::*;
-use crate::export::markdown;
+use crate::export::markdown::{self, Change as ReportChange};
 use crate::log_line;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
@@ -14,48 +15,31 @@ pub struct AppState {
     pub db_path: PathBuf,
 }
 
+/// Only the main desktop window can enroll a device or review a private draft.
+#[tauri::command]
+pub async fn workspace_sync(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    crate::desktop::require_main_window(&window)?;
+    let path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::sync::control(&path, request).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|_| "同步操作异常中断，请核对状态".to_owned())?
+}
+
 fn conn(state: &State<AppState>) -> Result<db::GuardedConnection, String> {
     db::connect(&state.db_path).map_err(|e| e.to_string())
 }
 
-/// 写操作后联动导出（防抖的简化版：数据量小，同步导出代价可忽略；失败只记日志不阻断）
-fn export_after(state: &State<AppState>, dates: &[String]) {
-    let Ok(c) = db::connect(&state.db_path) else { return };
-    // 去重与逐日链路在 export::markdown::export_after_dates（与 MCP 侧共用一份）
-    for (d, e) in markdown::export_after_dates(&c, dates) {
-        // GUI 进程 release 无控制台，联动导出失败收口 workbench.log 不阻断
-        log_line(&format!("[export] 联动导出失败 ({d}): {e:#}"));
-    }
-}
-
-/// 待办写操作的统一导出入口（R7）：变更前后有效日期 + 今天；异常旧值只留日志，
-/// 绝不把无法解析的字符串传给导出链（否则 today/其他有效周期会被短路）。
-fn export_todo_change(
-    state: &State<AppState>,
-    before: Option<&model::Todo>,
-    after: Option<&model::Todo>,
-) {
-    let plan = todos::export_dates(before, after);
-    for raw in &plan.skipped {
-        log_line(&format!("[export] 跳过无法解析的日期（原值保留）：{raw}"));
-    }
-    export_after(state, &plan.dates);
+fn refresh_reports(conn: &Connection, change: ReportChange<'_>) {
+    markdown::refresh(conn, change, |message| log_line(&format!("[export] {message}")));
 }
 
 // ==================== 板块 ====================
-
-/// 看板只切换待办状态。即使旧记录保留指派关系，也不产生派发或取消副作用。
-fn change_todo_status(
-    conn: &Connection,
-    id: &str,
-    status: &str,
-) -> anyhow::Result<(model::Todo, model::Todo)> {
-    crate::domain::with_immediate_tx(conn, |tx| {
-        let before = todos::get(tx, id)?;
-        let after = todos::set_status(tx, id, status)?;
-        Ok((before, after))
-    })
-}
 
 #[tauri::command]
 pub fn list_boards(state: State<AppState>, include_archived: Option<bool>) -> Result<Vec<model::Board>, String> {
@@ -78,7 +62,7 @@ pub fn list_board_open_counts(
 
 #[tauri::command]
 pub fn create_board(state: State<AppState>, name: String, color: String) -> Result<model::Board, String> {
-    boards::create(&*conn(&state)?, &name, &color).map_err(|e| e.to_string())
+    boards::create(&conn(&state)?.context(), &name, &color).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -88,17 +72,17 @@ pub fn update_board(
     name: Option<String>,
     color: Option<String>,
 ) -> Result<model::Board, String> {
-    boards::update(&*conn(&state)?, &id, name.as_deref(), color.as_deref()).map_err(|e| e.to_string())
+    boards::update(&conn(&state)?.context(), &id, name.as_deref(), color.as_deref()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn archive_board(state: State<AppState>, id: String, archived: bool) -> Result<model::Board, String> {
-    boards::set_archived(&*conn(&state)?, &id, archived).map_err(|e| e.to_string())
+    boards::set_archived(&conn(&state)?.context(), &id, archived).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn delete_board(state: State<AppState>, id: String) -> Result<(), String> {
-    boards::delete(&*conn(&state)?, &id).map_err(|e| e.to_string())
+    boards::delete(&conn(&state)?.context(), &id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -107,12 +91,12 @@ pub fn set_board_manual_progress(
     id: String,
     pct: Option<i64>,
 ) -> Result<model::Board, String> {
-    boards::set_manual_progress(&*conn(&state)?, &id, pct).map_err(|e| e.to_string())
+    boards::set_manual_progress(&conn(&state)?.context(), &id, pct).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn reorder_boards(state: State<AppState>, ids: Vec<String>) -> Result<(), String> {
-    boards::reorder(&*conn(&state)?, &ids).map_err(|e| e.to_string())
+    boards::reorder(&conn(&state)?.context(), &ids).map_err(|e| e.to_string())
 }
 
 // ==================== 待办 ====================
@@ -130,7 +114,7 @@ pub fn get_work_focus(
     include_overdue: Option<bool>,
     project_id: Option<String>,
 ) -> Result<todos::focus::WorkFocus, String> {
-    todos::focus::read(&*conn(&state)?, date.as_deref(), days, include_overdue, project_id.as_deref())
+    todos::focus::read(&conn(&state)?.context(), date.as_deref(), days, include_overdue, project_id.as_deref())
         .map_err(|e| e.to_string())
 }
 
@@ -139,9 +123,9 @@ pub fn list_todos_by_date(state: State<AppState>, date: String) -> Result<Vec<mo
     todos::list_by_date(&*conn(&state)?, &date).map_err(|e| e.to_string())
 }
 
-/// 某日待办（日视图口径，）：`start_date = date` 或（start 为空时）`due_date = date`。
+/// 某日待办（日视图口径）：`start_date = date` 或（start 为空时）`due_date = date`。
 /// 全景「最近几天」区块的 未做/要做(今天) 消费；与 `list_todos_by_date`（start-only 排期口径）
-/// 有意并存、互不替换（两口径并存原则同 B2 拍板）。
+/// 有意并存、互不替换。
 #[tauri::command]
 pub fn list_todos_for_day(state: State<AppState>, date: String) -> Result<Vec<model::Todo>, String> {
     todos::list_for_day(&*conn(&state)?, &date).map_err(|e| e.to_string())
@@ -211,8 +195,8 @@ pub fn list_todos_page(
 #[tauri::command]
 pub fn create_todo(state: State<AppState>, input: todos::NewTodo) -> Result<model::Todo, String> {
     let c = conn(&state)?;
-    let t = todos::create(&c, &input).map_err(|e| e.to_string())?;
-    export_todo_change(&state, None, Some(&t));
+    let t = todos::create(&c.context(), &input).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Todo { before: None, after: Some(&t) });
     Ok(t)
 }
 
@@ -221,23 +205,36 @@ pub fn update_todo(
     state: State<AppState>,
     id: String,
     patch: model::TodoPatch,
-    expected: Option<model::Todo>,
+    expected: model::Todo,
 ) -> Result<model::Todo, String> {
     let c = conn(&state)?;
     // R7：变更前后的 start/due/done_at 全量收集（改期覆盖旧/新日、周、月）
-    let (before, t) = todos::update_checked(&c, &id, &patch, expected.as_ref())
+    let (before, t) = todos::update_checked(&c.context(), &id, &patch, Some(&expected))
         .map_err(|e| e.to_string())?;
-    export_todo_change(&state, Some(&before), Some(&t));
+    refresh_reports(&c, ReportChange::Todo { before: Some(&before), after: Some(&t) });
     Ok(t)
 }
 
-#[tauri::command]
-pub fn toggle_todo(state: State<AppState>, id: String) -> Result<model::Todo, String> {
-    let c = conn(&state)?;
-    let before = todos::get(&c, &id).ok();
-    let t = todos::toggle(&c, &id).map_err(|e| e.to_string())?;
-    export_todo_change(&state, before.as_ref(), Some(&t));
-    Ok(t)
+#[derive(serde::Serialize)]
+pub struct TodoTransition {
+    task: model::Todo,
+    applied: bool,
+}
+
+fn change_todo_status(
+    state: &State<AppState>,
+    id: &str,
+    expected: &model::Todo,
+    change: todos::StatusChange<'_>,
+) -> Result<TodoTransition, String> {
+    let c = conn(state)?;
+    let (before, task) = todos::transition_checked(&c.context(), id, expected, change)
+        .map_err(|e| e.to_string())?;
+    let applied = before != task;
+    if applied {
+        refresh_reports(&c, ReportChange::Todo { before: Some(&before), after: Some(&task) });
+    }
+    Ok(TodoTransition { task, applied })
 }
 
 #[tauri::command]
@@ -245,34 +242,27 @@ pub fn set_todo_status(
     state: State<AppState>,
     id: String,
     status: String,
-) -> Result<model::Todo, String> {
-    let c = conn(&state)?;
-    let (before, t) = change_todo_status(&c, &id, &status).map_err(|e| e.to_string())?;
-    // done_at 变化影响前后日期链路，统一按开始/截止/完成前后集合刷新
-    export_todo_change(&state, Some(&before), Some(&t));
-    Ok(t)
+    expected: model::Todo,
+) -> Result<TodoTransition, String> {
+    change_todo_status(&state, &id, &expected, todos::StatusChange::Column(&status))
 }
 
-/// 看板列内排序（C8 / V3.1 S5）：前端把列内拖拽落点展开成该列新顺序全量 ids，
-/// 单事务整列重编 sort_order（0,1,2…）；跨列拖拽的落位（目标列尾）在 set_todo_status 内。
-/// 只写 sort_order，不影响报告 A 层聚合口径 → 不联动导出（与 reorder_boards 同口径）。
+/// Sort a visible subset using the positions observed by the board.
 #[tauri::command]
 pub fn reorder_todos(
     state: State<AppState>,
     status: String,
     board_id: Option<String>,
-    ids: Vec<String>,
+    order: Vec<todos::TodoPosition>,
 ) -> Result<(), String> {
-    todos::reorder(&*conn(&state)?, &status, board_id.as_deref(), &ids).map_err(|e| e.to_string())
+    todos::reorder(&conn(&state)?.context(), &status, board_id.as_deref(), &order).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn delete_todo(state: State<AppState>, id: String) -> Result<(), String> {
+pub fn delete_todo(state: State<AppState>, id: String, expected: model::Todo) -> Result<(), String> {
     let c = conn(&state)?;
-    let before = todos::get(&c, &id).ok();
-    todos::delete(&c, &id).map_err(|e| e.to_string())?;
-    // 删除后不再有 after：用被删行变更前的 start/due/done_at + 今天刷新（旧日期不漏）
-    export_todo_change(&state, before.as_ref(), None);
+    let before = todos::delete_checked(&c.context(), &id, Some(&expected)).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Todo { before: Some(&before), after: None });
     Ok(())
 }
 
@@ -280,27 +270,26 @@ pub fn delete_todo(state: State<AppState>, id: String) -> Result<(), String> {
 #[tauri::command]
 pub fn restore_todo(state: State<AppState>, id: String) -> Result<model::Todo, String> {
     let c = conn(&state)?;
-    let t = todos::restore(&c, &id).map_err(|e| e.to_string())?;
-    export_todo_change(&state, None, Some(&t));
+    let t = todos::restore(&c.context(), &id).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Todo { before: None, after: Some(&t) });
     Ok(t)
 }
 
-/// 定向完成/取消（C2）：支持回填完成时间 done_at（仅过去时刻，校验在领域层 parse_done_at）。
-/// 与 toggle_todo 互补——toggle 是翻转语义，本命令是显式设定 + 补录，供「已完成待办编辑完成时间」入口使用
+/// 桌面勾选、取消和补录共用显式目标。重复提交不重写完成时间或重复导出。
 #[tauri::command]
 pub fn complete_todo(
     state: State<AppState>,
     id: String,
-    done: Option<bool>,
+    done: bool,
     done_at: Option<String>,
-) -> Result<model::Todo, String> {
-    let c = conn(&state)?;
-    let before = todos::get(&c, &id).ok();
-    let t = todos::set_done(&c, &id, done.unwrap_or(true), done_at.as_deref())
-        .map_err(|e| e.to_string())?;
-    // 完成撤销 / 改完成日：变更前后 done_at 与 start/due 一起刷新
-    export_todo_change(&state, before.as_ref(), Some(&t));
-    Ok(t)
+    expected: model::Todo,
+) -> Result<TodoTransition, String> {
+    change_todo_status(
+        &state,
+        &id,
+        &expected,
+        todos::StatusChange::Completion { done, at: done_at.as_deref() },
+    )
 }
 
 #[tauri::command]
@@ -328,15 +317,27 @@ pub fn schedule_todo(
     state: State<AppState>,
     id: String,
     date: Option<String>,
+    expected: model::Todo,
 ) -> Result<model::Todo, String> {
     let c = conn(&state)?;
-    let before = todos::get(&c, &id).ok();
-    let t = todos::schedule(&c, &id, date.as_deref()).map_err(|e| e.to_string())?;
-    export_todo_change(&state, before.as_ref(), Some(&t));
+    let (before, t) = todos::schedule_checked(&c.context(), &id, date.as_deref(), Some(&expected))
+        .map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Todo { before: Some(&before), after: Some(&t) });
     Ok(t)
 }
 
 // ==================== 随手记 ====================
+
+#[tauri::command]
+pub fn list_calendar_note_dates(
+    state: State<AppState>,
+    from: String,
+    to: String,
+    project_id: Option<String>,
+) -> Result<Vec<String>, String> {
+    quick_notes::calendar_dates(&*conn(&state)?, &from, &to, project_id.as_deref())
+        .map_err(|e| e.to_string())
+}
 
 #[tauri::command]
 pub fn list_notes_by_date(
@@ -357,9 +358,9 @@ pub fn add_quick_note(
     project_id: Option<String>,
 ) -> Result<model::QuickNote, String> {
     let c = conn(&state)?;
-    let n = quick_notes::create_in_project(&c, &date, &content, board_id.as_deref(), project_id.as_deref())
+    let n = quick_notes::create_in_project(&c.context(), &date, &content, board_id.as_deref(), project_id.as_deref())
         .map_err(|e| e.to_string())?;
-    export_after(&state, &[n.date.clone()]);
+    refresh_reports(&c, ReportChange::Date(&n.date));
     Ok(n)
 }
 
@@ -370,17 +371,16 @@ pub fn update_quick_note(
     content: String,
 ) -> Result<model::QuickNote, String> {
     let c = conn(&state)?;
-    let n = quick_notes::update_content(&c, &id, &content).map_err(|e| e.to_string())?;
-    export_after(&state, &[n.date.clone()]);
+    let n = quick_notes::update_content(&c.context(), &id, &content).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Date(&n.date));
     Ok(n)
 }
 
 #[tauri::command]
 pub fn delete_quick_note(state: State<AppState>, id: String) -> Result<(), String> {
     let c = conn(&state)?;
-    let date = quick_notes::get(&c, &id).ok().map(|n| n.date);
-    quick_notes::delete(&c, &id).map_err(|e| e.to_string())?;
-    export_after(&state, &[date.unwrap_or_else(db::today)]);
+    let note = quick_notes::delete_returning(&c.context(), &id).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Date(&note.date));
     Ok(())
 }
 
@@ -388,8 +388,8 @@ pub fn delete_quick_note(state: State<AppState>, id: String) -> Result<(), Strin
 #[tauri::command]
 pub fn restore_quick_note(state: State<AppState>, id: String) -> Result<model::QuickNote, String> {
     let c = conn(&state)?;
-    let n = quick_notes::restore(&c, &id).map_err(|e| e.to_string())?;
-    export_after(&state, &[n.date.clone()]);
+    let n = quick_notes::restore(&c.context(), &id).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Date(&n.date));
     Ok(n)
 }
 
@@ -451,12 +451,12 @@ pub fn create_decision(
     input: decisions::NewDecision,
 ) -> Result<model::Decision, String> {
     // V7 来源契约：GUI 新建缺省 manual（MCP 面通过 decisions::create 缺省 unknown）
-    decisions::create_from_gui(&*conn(&state)?, &input).map_err(|e| e.to_string())
+    decisions::create_from_gui(&conn(&state)?.context(), &input).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn note_to_decision(state: State<AppState>, note_id: String) -> Result<model::Decision, String> {
-    decisions::from_note(&*conn(&state)?, &note_id).map_err(|e| e.to_string())
+    decisions::from_note(&conn(&state)?.context(), &note_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -469,11 +469,11 @@ pub fn resolve_decision(
 ) -> Result<decisions::ResolvedDecision, String> {
     let c = conn(&state)?;
     let d = decisions::resolve_with_todo_title(
-        &c, &id, &resolution, spawn_todo.unwrap_or(false), todo_title.as_deref(),
+        &c.context(), &id, &resolution, spawn_todo.unwrap_or(false), todo_title.as_deref(),
     )
     .map_err(|e| e.to_string())?;
     if let Some(date) = &d.decision.decided_date {
-        export_after(&state, &[date.clone()]);
+        refresh_reports(&c, ReportChange::Date(date));
     }
     Ok(d)
 }
@@ -485,9 +485,9 @@ pub fn drop_decision(
     reason: String,
 ) -> Result<model::Decision, String> {
     let c = conn(&state)?;
-    let d = decisions::drop_decision(&c, &id, &reason).map_err(|e| e.to_string())?;
+    let d = decisions::drop_decision(&c.context(), &id, &reason).map_err(|e| e.to_string())?;
     if let Some(date) = &d.decided_date {
-        export_after(&state, &[date.clone()]);
+        refresh_reports(&c, ReportChange::Date(date));
     }
     Ok(d)
 }
@@ -507,7 +507,7 @@ pub fn create_milestone(
     state: State<AppState>,
     input: milestones::NewMilestone,
 ) -> Result<model::Milestone, String> {
-    milestones::create(&*conn(&state)?, &input).map_err(|e| e.to_string())
+    milestones::create(&conn(&state)?.context(), &input).map_err(|e| e.to_string())
 }
 
 /// 更新里程碑：标题 / 目标日 / 阶段（`phase` 省略 = 不改、空串 = 清除——同 `target_date` 哨兵，
@@ -521,7 +521,7 @@ pub fn update_milestone(
     phase: Option<Option<String>>,
 ) -> Result<model::Milestone, String> {
     milestones::update(
-        &*conn(&state)?,
+        &conn(&state)?.context(),
         &id,
         title.as_deref(),
         target_date.as_ref().map(|o| o.as_deref()),
@@ -537,28 +537,26 @@ pub fn complete_milestone(
     done: bool,
 ) -> Result<model::Milestone, String> {
     let c = conn(&state)?;
-    // 取消达成会清 done_date，先取旧值以便重导原达成日的报告文件（与 update_todo 改期同口径）
-    let old_date = milestones::get(&c, &id).ok().and_then(|m| m.done_date);
-    let m = milestones::set_done(&c, &id, done).map_err(|e| e.to_string())?;
-    export_after(
-        &state,
-        &[
-            m.done_date.clone().unwrap_or_default(),
-            old_date.unwrap_or_default(),
-        ],
-    );
+    let (before, m) = milestones::set_done_with_previous(&c.context(), &id, done).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Milestone { before: Some(&before), after: Some(&m) });
     Ok(m)
 }
 
 #[tauri::command]
 pub fn delete_milestone(state: State<AppState>, id: String) -> Result<(), String> {
-    milestones::delete(&*conn(&state)?, &id).map_err(|e| e.to_string())
+    let c = conn(&state)?;
+    let m = milestones::delete_returning(&c.context(), &id).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Milestone { before: Some(&m), after: None });
+    Ok(())
 }
 
 /// 撤销删除（C1）：翻回 deleted 位
 #[tauri::command]
 pub fn restore_milestone(state: State<AppState>, id: String) -> Result<model::Milestone, String> {
-    milestones::restore(&*conn(&state)?, &id).map_err(|e| e.to_string())
+    let c = conn(&state)?;
+    let m = milestones::restore(&c.context(), &id).map_err(|e| e.to_string())?;
+    refresh_reports(&c, ReportChange::Milestone { before: None, after: Some(&m) });
+    Ok(m)
 }
 
 // ==================== 报告 ====================
@@ -592,24 +590,15 @@ pub fn append_report_section(
         .map_err(|e| e.to_string())
 }
 
-/// 命令主体（可测）：B 层追写 + 联动导出。**全周期**联动
-/// ——对齐 MCP `write_report_section`：day 刷新该日日/周/月三文件链路，其余周期按
-/// period_key 直接导出本周期文件（周/月/季/年落各自子目录）；失败只记日志不阻断。
+/// 桌面与 MCP 的报告分节共用同一导出策略，失败记录日志。
 fn append_report_section_impl(
     conn: &Connection,
     period_type: &str,
     period_key: &str,
     content: &str,
 ) -> anyhow::Result<model::ReportSection> {
-    let s = report::append_section(conn, period_type, period_key, content, "human")?;
-    if period_type == period::DAY {
-        // 日报 B 层写入 → 刷新该日导出链路（日/周/月三文件）
-        for (d, e) in markdown::export_after_dates(conn, &[period_key.to_string()]) {
-            log_line(&format!("[export] 联动导出失败 ({d}): {e:#}"));
-        }
-    } else if let Err(e) = markdown::export_period(conn, period_type, period_key) {
-        log_line(&format!("[export] 联动导出失败 ({period_type}/{period_key}): {e:#}"));
-    }
+    let s = report::append_section(&db::context(conn), period_type, period_key, content, "human")?;
+    refresh_reports(conn, ReportChange::Section(period_type, period_key));
     Ok(s)
 }
 
@@ -622,7 +611,7 @@ pub fn get_day_bundle(state: State<AppState>, date: String) -> Result<model::Day
 
 #[tauri::command]
 pub fn get_event_stream(state: State<AppState>, days: Option<i64>) -> Result<Vec<model::DayEvents>, String> {
-    event_stream::events(&*conn(&state)?, days.unwrap_or(7)).map_err(|e| e.to_string())
+    event_stream::events(&conn(&state)?.context(), days.unwrap_or(7)).map_err(|e| e.to_string())
 }
 
 /// 全景摘要；`project_id` 生效时「悬而未决」只含该项目——与待决定列表 / 红点、
@@ -632,7 +621,7 @@ pub fn get_pano_summary(
     state: State<AppState>,
     project_id: Option<String>,
 ) -> Result<model::PanoSummary, String> {
-    event_stream::pano_summary(&*conn(&state)?, project_id.as_deref()).map_err(|e| e.to_string())
+    event_stream::pano_summary(&conn(&state)?.context(), project_id.as_deref()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -640,19 +629,19 @@ pub fn get_pano_gantt(
     state: State<AppState>,
     project_id: Option<String>,
 ) -> Result<model::PanoGantt, String> {
-    event_stream::pano_gantt(&*conn(&state)?, project_id.as_deref()).map_err(|e| e.to_string())
+    event_stream::pano_gantt(&conn(&state)?.context(), project_id.as_deref()).map_err(|e| e.to_string())
 }
 
 /// 全景宏观里程碑（第三模式 `macro`，D2 S1）：方向（板块）泳道 × 里程碑节点；无参——
-/// 窗口策略内置（默认 12 月档），**不消费项目过滤**（全量口径，Q5 拍板 (a)）。
+/// 窗口策略内置（默认 12 月档），**不消费项目过滤**（全量口径）。
 #[tauri::command]
 pub fn get_pano_macro(state: State<AppState>) -> Result<model::PanoMacro, String> {
-    event_stream::pano_macro(&*conn(&state)?).map_err(|e| e.to_string())
+    event_stream::pano_macro(&conn(&state)?.context()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn get_upcoming(state: State<AppState>, days: Option<i64>) -> Result<Vec<model::Todo>, String> {
-    todos::list_upcoming(&*conn(&state)?, days.unwrap_or(7)).map_err(|e| e.to_string())
+    todos::list_upcoming(&conn(&state)?.context(), days.unwrap_or(7)).map_err(|e| e.to_string())
 }
 
 // ==================== 导出 / 设置 ====================
@@ -675,14 +664,14 @@ pub fn export_today(state: State<AppState>) -> Result<Vec<String>, String> {
     Ok(paths.iter().map(|p| p.to_string_lossy().to_string()).collect())
 }
 
-/// 全量 JSON 导出（评审2 产品 #8）：全部业务表（含软删除行）落一个带时间戳的 JSON 到导出目录/json/，
+/// 全量 JSON 导出：全部业务表（含软删除行）落一个带时间戳的 JSON 到导出目录/json/，
 /// 返回文件路径；设置页「导出全部数据」按钮入口
 #[tauri::command]
 pub async fn export_all_json(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     let db_path = state.db_path.clone();
     let joined = tauri::async_runtime::spawn_blocking(move || {
         crate::export::json::export_all_snapshot(&db_path, None)
@@ -719,7 +708,7 @@ pub fn set_setting(state: State<AppState>, key: String, value: String) -> Result
         return crate::startup::set_mode(&value).map_err(|e| e.to_string());
     }
     let c = conn(&state)?;
-    // 写面收口（评审 低#6）：键白名单 + 校验器在 domain/settings.rs 注册表
+    // 写面收口：键白名单 + 校验器在 domain/settings.rs 注册表
     settings::set(&c, &key, &value).map_err(|e| e.to_string())
 }
 
@@ -744,7 +733,7 @@ pub async fn backup_now(
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     let db_path = state.db_path.clone();
     let joined = tauri::async_runtime::spawn_blocking(move || {
         let dir = db::backup::backup_dir(&db_path);
@@ -787,7 +776,7 @@ pub fn create_project(
     color: String,
     description: Option<String>,
 ) -> Result<model::Project, String> {
-    projects::create(&*conn(&state)?, &name, &color, description.as_deref()).map_err(|e| e.to_string())
+    projects::create(&conn(&state)?.context(), &name, &color, description.as_deref()).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -797,135 +786,32 @@ pub fn update_project(
     name: Option<String>,
     color: Option<String>,
     description: Option<String>,
+    expected: model::Project,
 ) -> Result<model::Project, String> {
-    projects::update(&*conn(&state)?, &id, name.as_deref(), color.as_deref(), description.as_deref())
-        .map_err(|e| e.to_string())
+    projects::update_checked(
+        &conn(&state)?.context(),
+        &id,
+        name.as_deref(),
+        color.as_deref(),
+        description.as_deref(),
+        Some(&expected),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn archive_project(state: State<AppState>, id: String, archived: bool) -> Result<model::Project, String> {
-    projects::set_archived(&*conn(&state)?, &id, archived).map_err(|e| e.to_string())
+    projects::set_archived(&conn(&state)?.context(), &id, archived).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn delete_project(state: State<AppState>, id: String) -> Result<(), String> {
-    projects::delete(&*conn(&state)?, &id).map_err(|e| e.to_string())
+    projects::delete(&conn(&state)?.context(), &id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn reorder_projects(state: State<AppState>, ids: Vec<String>) -> Result<(), String> {
-    projects::reorder(&*conn(&state)?, &ids).map_err(|e| e.to_string())
-}
-
-// ==================== 链接文件夹 / 链接 ====================
-
-#[tauri::command]
-pub fn list_link_folders(
-    state: State<AppState>,
-    project_id: String,
-) -> Result<Vec<model::LinkFolder>, String> {
-    links::list_folders(&*conn(&state)?, &project_id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn create_link_folder(
-    state: State<AppState>,
-    project_id: String,
-    name: String,
-    parent_id: Option<String>,
-) -> Result<model::LinkFolder, String> {
-    links::create_folder(&*conn(&state)?, &project_id, &name, parent_id.as_deref())
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn update_link_folder(
-    state: State<AppState>,
-    id: String,
-    name: Option<String>,
-) -> Result<model::LinkFolder, String> {
-    links::update_folder(&*conn(&state)?, &id, name.as_deref()).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn delete_link_folder(state: State<AppState>, id: String) -> Result<(), String> {
-    links::delete_folder(&*conn(&state)?, &id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn list_links(state: State<AppState>, folder_id: String) -> Result<Vec<model::Link>, String> {
-    links::list_links(&*conn(&state)?, &folder_id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn create_link(
-    state: State<AppState>,
-    folder_id: String,
-    title: String,
-    url: String,
-    note: Option<String>,
-) -> Result<model::Link, String> {
-    links::create_link(&*conn(&state)?, &folder_id, &title, &url, note.as_deref())
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn update_link(
-    state: State<AppState>,
-    id: String,
-    title: Option<String>,
-    url: Option<String>,
-    note: Option<String>,
-) -> Result<model::Link, String> {
-    links::update_link(&*conn(&state)?, &id, title.as_deref(), url.as_deref(), note.as_deref())
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn delete_link(state: State<AppState>, id: String) -> Result<(), String> {
-    links::delete_link(&*conn(&state)?, &id).map_err(|e| e.to_string())
-}
-
-/// 撤销删除（C1）：翻回 deleted 位
-#[tauri::command]
-pub fn restore_link(state: State<AppState>, id: String) -> Result<model::Link, String> {
-    links::restore(&*conn(&state)?, &id).map_err(|e| e.to_string())
-}
-
-/// 系统默认程序打开链接（不开 webview、不内嵌预览）；URL 后端现取
-/// （Shell::open 官方标记 deprecated 指向 plugin-opener；本期按 v2-plan 约定用 shell，不引新插件）。
-/// http/https 走系统浏览器；file:// 优先转裸路径打开（Windows 下 URI 形式对中文/空格不可靠），
-/// 失败再试原样 URI——存储侧 scheme 白名单（http/https/file）已在 domain 层收口。
-#[tauri::command]
-#[allow(deprecated)]
-pub fn open_link(
-    app: tauri::AppHandle,
-    state: State<AppState>,
-    id: String,
-) -> Result<(), String> {
-    let url = {
-        let c = conn(&state)?;
-        links::get_url(&c, &id).map_err(|e| e.to_string())?
-    };
-    let shell = tauri_plugin_shell::ShellExt::shell(&app);
-    if let Some(path) = file_url_to_path(&url) {
-        if shell.open(path, None).is_err() {
-            shell.open(url, None).map_err(|e| e.to_string())?;
-        }
-    } else {
-        shell.open(url, None).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-/// file:// URL → Windows 裸路径："file:///C:/a" → "C:/a"（剥第三斜杠仅当其后是盘符）；
-/// "file://D:/a" → "D:/a"；非 file:// 返回 None。
-fn file_url_to_path(url: &str) -> Option<&str> {
-    let rest = url.strip_prefix("file://")?;
-    match rest.strip_prefix('/') {
-        Some(s) if s.len() >= 2 && s.as_bytes()[1] == b':' => Some(s),
-        _ => Some(rest),
-    }
+    projects::reorder(&conn(&state)?.context(), &ids).map_err(|e| e.to_string())
 }
 
 // 仅供迁移兼容性测试准备旧派发记录。生产 GUI 不创建、执行或取消这些历史请求。
@@ -1029,7 +915,7 @@ fn shell_path_without_verbatim(raw: &str) -> Result<String, String> {
 }
 
 #[cfg(windows)]
-fn shell_open_path(path: &Path) -> Result<String, String> {
+pub(crate) fn shell_open_path(path: &Path) -> Result<String, String> {
     if !path.is_dir() {
         return Err(format!("插件目录不存在或不是目录：{}", path.display()));
     }
@@ -1064,7 +950,7 @@ fn shell_open_path(path: &Path) -> Result<String, String> {
 }
 
 #[cfg(not(windows))]
-fn shell_open_path(path: &Path) -> Result<String, String> {
+pub(crate) fn shell_open_path(path: &Path) -> Result<String, String> {
     if !path.is_dir() {
         return Err(format!("插件目录不存在或不是目录：{}", path.display()));
     }
@@ -1096,9 +982,10 @@ mod tests {
 
     fn setup() -> (Connection, String, String) {
         let conn = db::test_conn();
-        let board = boards::create(&conn, "开发", "#5b8def").unwrap();
+        let ctx = db::context(&conn);
+        let board = boards::create(&ctx, "开发", "#5b8def").unwrap();
         // 项目行是固件（dispatch_prompt 测试经 projects::list 重新取回，见该用例），句柄本身不用
-        let _project = projects::create(&conn, "星屑旅人", "#e8833a", None).unwrap();
+        let _project = projects::create(&ctx, "星屑旅人", "#e8833a", None).unwrap();
         let agent = agents::create(
             &conn,
             &NewAgent {
@@ -1122,7 +1009,7 @@ mod tests {
 
     fn new_todo(conn: &Connection, board_id: &str, project_id: Option<&str>) -> model::Todo {
         todos::create(
-            conn,
+            &db::context(conn),
             &todos::NewTodo {
                 title: "修复存档 bug".into(),
                 note: Some("读档时道具数量翻倍".into()),
@@ -1218,7 +1105,9 @@ mod tests {
         let t = new_todo(&conn, &board_id, None);
         todos::assign_agent(&conn, &t.id, Some(&agent_id)).unwrap();
         for state in ["doing", "todo", "doing", "done"] {
-            let (_, changed) = change_todo_status(&conn, &t.id, state).unwrap();
+            let (_, changed) = todos::transition_checked(
+                &db::context(&conn), &t.id, &todos::get(&conn, &t.id).unwrap(), todos::StatusChange::Column(state),
+            ).unwrap();
             assert_eq!(changed.status, state);
             assert_eq!(changed.assigned_agent_id.as_deref(), Some(agent_id.as_str()));
         }
@@ -1232,22 +1121,14 @@ mod tests {
         todos::assign_agent(&conn, &t.id, Some(&agent_id)).unwrap();
         let legacy = dispatch_task_impl(&conn, &t.id).unwrap();
         for state in ["doing", "todo", "done"] {
-            change_todo_status(&conn, &t.id, state).unwrap();
+            todos::transition_checked(
+                &db::context(&conn), &t.id, &todos::get(&conn, &t.id).unwrap(), todos::StatusChange::Column(state),
+            ).unwrap();
             let tasks = agent_tasks::list(&conn, None, Some(&t.id)).unwrap();
             assert_eq!(tasks.len(), 1);
             assert_eq!(tasks[0].id, legacy.id);
             assert_eq!(tasks[0].status, "awaiting_approval");
         }
-    }
-
-    #[test]
-    fn file_url_to_path_strips() {
-        assert_eq!(file_url_to_path("file:///C:/work/a.pdf"), Some("C:/work/a.pdf"));
-        assert_eq!(file_url_to_path("file:///D:/文档/a b.html"), Some("D:/文档/a b.html"));
-        assert_eq!(file_url_to_path("file://D:/work/a.pdf"), Some("D:/work/a.pdf"));
-        assert_eq!(file_url_to_path("file://server/share/x"), Some("server/share/x")); // UNC 形态原样
-        assert_eq!(file_url_to_path("https://a.io"), None);
-        assert_eq!(file_url_to_path("file://"), Some("")); // 空路径（domain 层已拒，这里只保映射正确）
     }
 
     /// GUI append_report_section 全周期联动导出（对齐 MCP

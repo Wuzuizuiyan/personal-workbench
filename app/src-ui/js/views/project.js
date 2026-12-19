@@ -1,5 +1,5 @@
 /* 项目总览和项目详情。最近完成只看 done_at，拖拽排序或改期不会制造新的完成记录。 */
-Views.project = (() => {
+window.App.registerView('project', (model, App) => {
   const PRESET_COLORS = ['#5b8def', '#e8833a', '#5dbb6a', '#a678e3', '#d6697f', '#3aa6a0', '#c9a227', '#8a8f98'];
   const COLOR_NAMES = ['蓝', '橙', '绿', '紫', '粉', '青', '金', '灰'];
   const DONE_WINDOW_DAYS = 14;
@@ -8,7 +8,6 @@ Views.project = (() => {
   const collapsedFolders = new Set();
   const expandedDone = new Set();
   const expandedNotes = new Set();
-  let revision = 0;
   let newColor = PRESET_COLORS[1];
   let showNewProject;
   let newProject;
@@ -17,8 +16,9 @@ Views.project = (() => {
   let noteFold;
 
   // 加载过程允许切换项目。相同项目的外部刷新也必须以后发请求为准。
-  const current = (rev, id) => rev === revision && App.state.projectId === id;
-  const refresh = () => App.state.view === 'project' && App.refreshCurrentView();
+  const matchesProject = (isCurrent, id) =>
+    isCurrent() && model.active() && model.data.id === id;
+  const refresh = () => model.active() && App.refreshCurrentView();
   const day = (date) => date.slice(0, 4) === U.todayStr().slice(0, 4) ? U.dayLabel(date) : date;
   const byRecent = (a, b) => (b.done_at || '').localeCompare(a.done_at || '');
   const byDeadline = (a, b) => (a.due_date || '9999-12-31').localeCompare(b.due_date || '9999-12-31');
@@ -79,7 +79,7 @@ Views.project = (() => {
         if (focused) showNewProject.focus();
       }
       await refresh();
-      if (App.state.view === 'project' && !App.state.projectId) {
+      if (model.active() && !model.data.id) {
         U.toast('项目已创建', { actions: [{ label: '进入项目', onClick: () => App.openProject(project.id) }] });
       }
     });
@@ -94,17 +94,17 @@ Views.project = (() => {
 
     U.$('proj-back').onclick = () => App.openProject(null);
     action(U.$('folder-add-btn'), async () => {
-      const id = App.state.projectId;
+      const id = model.data.id;
       const v = await Dialog.prompt('新建文件夹', '文件夹名称', '', { required: true, okText: '创建' });
       if (!id || !v) return;
       await api.createLinkFolder(id, v);
       await refresh();
     });
     U.$('proj-todo-add-btn').onclick = () => window.TaskPanel.create({
-      projectId: App.state.projectId, boardId: null, startDate: null,
+      projectId: model.data.id, boardId: null, startDate: null,
     });
     U.$('proj-note-add-btn').onclick = () => window.Capture.open({
-      projectId: App.state.projectId, boardId: null, date: U.todayStr(),
+      projectId: model.data.id, boardId: null, date: U.todayStr(),
     });
 
     taskFold = U.collapsible(U.$('proj-todo-h'), U.$('proj-todos'), { key: 'proj-todo' });
@@ -121,9 +121,8 @@ Views.project = (() => {
     showNewProject.classList.toggle('primary', !open);
   }
 
-  async function render() {
-    const rev = ++revision;
-    const pid = App.state.projectId;
+  async function render(isCurrent = model.begin()) {
+    const pid = model.data.id;
     const detail = U.$('proj-detail');
     const grid = U.$('proj-grid-wrap');
     U.$('view-project').classList.toggle('pj-detail-active', !!pid);
@@ -136,20 +135,23 @@ Views.project = (() => {
     }
     try {
       const projects = await api.listProjects(true);
-      if (!current(rev, pid)) return;
+      if (!matchesProject(isCurrent, pid)) return false;
       const p = projects.find((x) => x.id === pid);
-      if (p) return await renderDetail(p, rev);
+      if (p) return await renderDetail(p, isCurrent);
       if (pid) {
-        App.state.projectId = null;
-        await App.setCurrentProject(null, { rerender: false });
-        if (!current(rev, null)) return;
+        model.clearMissing(pid);
+        if (model.filter === pid) {
+          await App.setCurrentProject(null, { rerender: false });
+        }
+        if (!matchesProject(isCurrent, null)) return false;
         grid.style.display = '';
         detail.style.display = 'none';
         U.$('view-project').classList.remove('pj-detail-active');
       }
-      await renderGrid(projects, rev);
+      return await renderGrid(projects, isCurrent);
     } catch (error) {
-      if (revision === rev) throw error;
+      if (isCurrent() && model.active()) throw error;
+      return false;
     }
   }
 
@@ -163,15 +165,17 @@ Views.project = (() => {
           { key: 'color', label: '颜色', type: 'color', value: p.color },
           { key: 'description', label: '描述', type: 'textarea', rows: 3, value: p.description },
         ],
+        onSubmit: (_values, changes) => api.updateProject(p, changes),
       });
       if (!v) return;
-      await api.updateProject(p.id, v.name, v.color, v.description);
       await refresh();
     });
     action(node.querySelector('[data-act="archive"]'), async () => {
-      const archived = !p.archived;
+      const isCurrent = model.current(), archived = !p.archived;
       await api.archiveProject(p.id, archived);
-      if (App.state.projectId === p.id) await App.setCurrentProject(archived ? null : p.id, { rerender: false });
+      if (matchesProject(isCurrent, p.id) && model.filter === (archived ? p.id : null)) {
+        await App.setCurrentProject(archived ? null : p.id, { rerender: false });
+      }
       await refresh();
     });
     const del = node.querySelector('[data-act="delete"]');
@@ -254,13 +258,14 @@ Views.project = (() => {
     return card;
   }
 
-  async function renderGrid(projects, rev) {
-    const [todos, folderLists] = await Promise.all([
+  async function renderGrid(projects, isCurrent) {
+    const [todos, materials] = await Promise.all([
       api.listTodosRange('0001-01-01', '9999-12-31', null, true),
-      Promise.all(projects.map((p) => api.listLinkFolders(p.id)
-        .then((fs) => fs.filter((f) => !f.parent_id)).catch(() => []))),
+      api.getProjectMaterials().catch(() => null),
     ]);
-    if (!current(rev, null)) return;
+    if (!matchesProject(isCurrent, null)) return false;
+    const roots = new Map(projects.map((p) => [p.id, []]));
+    materials?.folders.forEach((folder) => roots.get(folder.project_id)?.push(folder));
     const tasksByProject = new Map(projects.map((p) => [p.id, []]));
     todos.forEach((t) => tasksByProject.get(t.project_id)?.push(t));
     const active = projects.filter((p) => !p.archived);
@@ -275,10 +280,12 @@ Views.project = (() => {
     const archive = U.$('proj-arch-grid');
     grid.innerHTML = '';
     archive.innerHTML = '';
-    projects.forEach((p, i) => (p.archived ? archive : grid).appendChild(
-      projCard(p, folderLists[i], tasksByProject.get(p.id))));
+    projects.forEach((p) => (p.archived ? archive : grid).appendChild(
+      projCard(p, roots.get(p.id), tasksByProject.get(p.id))));
     U.$('proj-arch-head').style.display = archive.childElementCount ? '' : 'none';
     if (!grid.childElementCount) grid.innerHTML = '<div class="empty">创建一个项目，把任务、随手记和资料放在一起。</div>';
+    // 资料暂时不可用时先显示任务，保留待刷新的版本。
+    return materials !== null;
   }
 
   function linkRow(l, archived) {
@@ -290,7 +297,18 @@ Views.project = (() => {
         ${l.note ? `<span class="note">${U.esc(l.note)}</span>` : ''}</div>
       ${archived ? '' : `<div class="ops"><button class="btn sm" data-act="edit">编辑</button>
         <button class="btn sm" data-act="del">删除</button></div>`}`;
-    action(row.querySelector('.t'), () => api.openLink(l.id));
+    if (l.text_only) {
+      const label=document.createElement('span');
+      label.textContent=l.title+' · 其他设备的路径';
+      row.querySelector('.t').replaceWith(label);
+      const url=row.querySelector('.u');
+      url.style.userSelect='text';
+      const copy=document.createElement('button');
+      copy.className='btn sm';
+      copy.textContent='复制路径';
+      action(copy,async()=>{await navigator.clipboard.writeText(l.url); U.toast('路径已复制');});
+      url.after(copy);
+    } else action(row.querySelector('.t'), () => api.openLink(l.id));
     if (archived) return row;
     action(row.querySelector('[data-act="edit"]'), async () => {
       const v = await Dialog.form({
@@ -300,9 +318,9 @@ Views.project = (() => {
           { key: 'url', label: '链接地址', value: l.url, required: true, placeholder: 'https://…' },
           { key: 'note', label: '备注', value: l.note },
         ],
+        onSubmit: (_values, changes) => api.updateLink(l, changes),
       });
       if (!v) return;
-      await api.updateLink(l.id, v.title, v.url, v.note);
       await refresh();
     });
     action(row.querySelector('[data-act="del"]'), async () => {
@@ -359,9 +377,9 @@ Views.project = (() => {
           { key: 'url', label: '链接地址', required: true, placeholder: 'https://… 或 file:///C:/…' },
           { key: 'note', label: '备注' },
         ],
+        onSubmit: values => api.createLink(f.id, values.title, values.url, values.note || null),
       });
       if (!v) return;
-      await api.createLink(f.id, v.title, v.url, v.note || null);
       collapsedFolders.delete(f.id);
       await refresh();
     });
@@ -389,10 +407,11 @@ Views.project = (() => {
     return node;
   }
 
-  function renderFolders(p, folders, linksByFolder) {
+  function renderFolders(p, { folders, links }) {
     const list = U.$('folder-list');
     list.innerHTML = folders.length ? '' : '<div class="empty">还没有资料文件夹</div>';
-    const byId = new Map(folders.map((f, i) => [f.id, linksByFolder[i]]));
+    const byId = new Map(folders.map((f) => [f.id, []]));
+    links.forEach((link) => byId.get(link.folder_id)?.push(link));
     const kids = new Map();
     folders.forEach((f) => {
       const key = byId.has(f.parent_id) ? f.parent_id : null;
@@ -429,8 +448,8 @@ Views.project = (() => {
       <button class="pj-open-task">${caption}</button>`;
     row.querySelector('.pj-open-task').onclick = () => window.TaskPanel.open(t);
     action(row.querySelector('.cb'), async () => {
-      await api.toggleTodo(t.id);
-      await refresh();
+      try { await api.completeTodo(t, !t.done); }
+      finally { await refresh(); }
     });
     return row;
   }
@@ -510,15 +529,15 @@ Views.project = (() => {
     }
   }
 
-  async function renderDetail(p, rev) {
+  async function renderDetail(p, isCurrent) {
     const id = p.id;
-    const [todos, notes, decisions, tree] = await Promise.all([
+    const [todos, notes, decisions, materials] = await Promise.all([
       api.listTodosRange('0001-01-01', '9999-12-31', null, true, id),
       api.searchNotes(null, null, null, null, id),
       api.listDecisions(null, id),
-      api.listLinkFolders(id).then(async (fs) => [fs, await Promise.all(fs.map((f) => api.listLinks(f.id)))]),
+      api.getProjectMaterials(id),
     ]);
-    if (!current(rev, id)) return;
+    if (!matchesProject(isCurrent, id)) return false;
     const detail = U.$('proj-detail');
     const entering = detail.dataset.projectId !== id;
     detail.dataset.projectId = id;
@@ -532,18 +551,15 @@ Views.project = (() => {
       <button class="btn" data-act="edit">编辑</button>` : ''}
       <button class="btn" data-act="archive">${p.archived ? '取消归档' : '归档'}</button>`;
     if (!p.archived) {
-      actions.querySelector('[data-act="board"]').onclick = async () => {
-        App.state.boardId = null;
-        await App.setCurrentProject(id, { rerender: false });
-        await App.switchView('board');
-      };
+      actions.querySelector('[data-act="board"]').onclick = () => App.openBoard(null, id);
     }
     editActions(actions, p);
     ['proj-todo-add-btn', 'proj-note-add-btn', 'folder-add-btn'].forEach((key) => { U.$(key).hidden = p.archived; });
     if (entering) { taskFold.set(false); noteFold.set(false); }
     renderTasks(p, todos);
     renderRecords(p, notes, decisions);
-    renderFolders(p, ...tree);
+    renderFolders(p, materials);
+    return true;
   }
 
   function beginCreate() {
@@ -551,4 +567,4 @@ Views.project = (() => {
     U.$('proj-new-name').focus();
   }
   return { init, render, beginCreate };
-})();
+});

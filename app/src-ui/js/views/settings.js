@@ -2,13 +2,12 @@
    页体结构（.phead / .sec + .sec-h / .set-row 定义列表 / .card-f）由 index.html 提供
    （照 design/ui/设置-settings.html）；本文件只产 render 的动态片段——板块行照稿用 .b-line
    （色点 + 名称 + .tag 状态 + .ops 显式操作）。完整备份/恢复由 BackupRestore 挂载到设置页。 */
-Views.settings = (() => {
+window.App.registerView('settings', (model, App) => {
   const PRESET_COLORS = ['#5b8def', '#e8833a', '#5dbb6a', '#a678e3', '#d6697f', '#3aa6a0', '#c9a227', '#8a8f98'];
   let newColor = PRESET_COLORS[0];
-  let migrationSeq = 0;
+  const migrationReads = model.requests();
   let skillMounted = false;
   let backupRestore = null;
-  let renderRevision = 0;
   const COLOR_NAMES = ['蓝色','橙色','绿色','紫色','玫红色','青色','金色','灰色'];
   function initGroups() {
     const tabs=[...document.querySelectorAll('#view-settings [data-preference]')];
@@ -18,7 +17,9 @@ Views.settings = (() => {
         for (const b of tabs) b.setAttribute('aria-pressed',String(b===tab));
         for (const p of panels) p.hidden=p.dataset.group!==tab.dataset.preference;
         if (tab.dataset.preference==='legacy') loadMigrationReport();
-        if (tab.dataset.preference==='skills') mountSkillReview();
+        if (tab.dataset.preference==='sync') WorkbenchSync.show();
+        else WorkbenchSync.hide();
+        if (tab.dataset.preference==='skills') { mountSkillReview(); loadSkillLibrary(); }
         const scroll=document.querySelector('body > .main > .content');
         if (scroll) scroll.scrollTop=0;
       };
@@ -79,6 +80,57 @@ Views.settings = (() => {
     if (!el) return;
     el.textContent = text || '';
     el.style.color = isError ? 'var(--danger)' : '';
+  }
+
+  let loadingLibrary = false;
+  async function loadSkillLibrary() {
+    const host = U.$('skill-library');
+    if (loadingLibrary || host.childElementCount) return;
+    loadingLibrary = true;
+    const status = U.$('skill-library-status');
+    try {
+      const { help, templates } = await api.skillCatalog();
+      const fragment = document.createDocumentFragment();
+      for (const [group, items] of [['帮助', help], ['可选模板', templates]]) {
+        for (const [name, text] of items) {
+          const detail = document.createElement('details');
+          const summary = document.createElement('summary');
+          const label = document.createElement('span');
+          label.textContent = group;
+          summary.append(label, name);
+          const body = document.createElement('pre');
+          body.textContent = text.slice(text.indexOf('## 用途')).replace(/^## /gm, '').replaceAll(String.fromCharCode(96), '');
+          detail.append(summary, body);
+          if (items === templates) {
+            const button = document.createElement('button');
+            button.className = 'btn sm';
+            button.textContent = '生成待审提案';
+            button.onclick = async () => {
+              button.disabled = true;
+              try {
+                await api.proposeSkillTemplate(name);
+                status.textContent = '已生成「' + name + '」提案。请在下方预览，确认后再批准。';
+                detail.open = false;
+                summary.focus();
+              } catch (err) {
+                status.textContent = err.message || String(err);
+              } finally {
+                button.disabled = false;
+                if (skillMounted) await window.SkillReview.render();
+              }
+            };
+            detail.append(button);
+          }
+          fragment.append(detail);
+        }
+      }
+      host.replaceChildren(fragment);
+      status.textContent = '';
+    } catch (err) {
+      status.textContent = '无法加载模板，请重新进入此页。' + (err.message || String(err));
+    } finally {
+      loadingLibrary = false;
+    }
   }
 
   async function mountSkillReview() {
@@ -144,7 +196,7 @@ Views.settings = (() => {
   }
 
   async function loadMigrationReport() {
-    const seq = ++migrationSeq;
+    const current = migrationReads.begin();
     const el = U.$('migration-report');
     if (!el) return;
     el.innerHTML = '<div class="empty">加载中…</div>';
@@ -152,7 +204,7 @@ Views.settings = (() => {
     try {
       rep = await api.getMigrationReport();
     } catch (err) {
-      if (seq !== migrationSeq) return;
+      if (!current()) return;
       const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
       el.innerHTML = '';
       const box = document.createElement('div');
@@ -163,7 +215,7 @@ Views.settings = (() => {
       el.appendChild(box);
       return;
     }
-    if (seq !== migrationSeq) return;
+    if (!current()) return;
     const normalized = rep && Array.isArray(rep.normalized) ? rep.normalized : [];
     const issues = rep && Array.isArray(rep.issues) ? rep.issues : [];
     el.innerHTML = '';
@@ -239,6 +291,7 @@ Views.settings = (() => {
   let refreshLaunch, refreshMinimize;
   function init() {
     initGroups();
+    WorkbenchSync.init();
     refreshLaunch = desktopPreference('launch-seg', 'ui.launch', v => v, {
       off: '登录 Windows 后不自动启动，手动打开时显示主窗口。',
       window: '当前用户登录 Windows 后自动显示主窗口。',
@@ -284,8 +337,8 @@ Views.settings = (() => {
         if (App.commitDraft) App.commitDraft(input, rev);
       }
       U.toast('已添加板块「'+name+'」');
-      await render();
-      if (App.state.view==='settings') input.focus({preventScroll:true});
+      await App.renderView('settings');
+      if (model.active()) input.focus({preventScroll:true});
     };
     U.$('board-new-name').onkeydown = (e) => {
       if (U.isImeComposing(e)) return; // R10
@@ -298,7 +351,7 @@ Views.settings = (() => {
       if (!e.target.value || !Number.isInteger(v) || v<0 || v>23) {
         U.toast('请输入 0 到 23 的整数');
         if (App.commitDraft) App.commitDraft(e.target,rev);
-        await render();
+        await App.renderView('settings');
         return;
       }
       await api.setSetting('overdue_hour', String(v));
@@ -312,10 +365,14 @@ Views.settings = (() => {
       if (!v) return;
       await api.setExportDir(v);
       U.toast('已保存');
-      render();
+      App.renderView('settings');
     };
 
     U.$('migration-retry').onclick = () => loadMigrationReport();
+    U.$('skill-open-dir').onclick = async () => {
+      try { await api.openSkillsDir(); }
+      catch (err) { setSkillStatus(err.message || String(err), true); }
+    };
     U.$('skill-recover').onclick = recoverSkillTransactions;
     U.$('skill-ref-proposal').onclick = ensureReferenceProposal;
     mountSkillReview();
@@ -354,7 +411,7 @@ Views.settings = (() => {
       const on = !btn.classList.contains('on');
       await api.setSetting('backup.enabled', on ? '1' : '0');
       U.toast(on ? '启动备份已开启' : '启动备份已关闭');
-      render();
+      App.renderView('settings');
     };
 
     U.$('backup-now-btn').onclick = async () => {
@@ -363,12 +420,11 @@ Views.settings = (() => {
     };
   }
 
-  async function render() {
-    const seq=++renderRevision;
+  async function render(isCurrent = model.begin()) {
     void refreshLaunch();
     void refreshMinimize();
     await App.refreshBoards();
-    if (seq!==renderRevision) return;
+    if (!isCurrent()) return false;
     // 板块未完成数 = 后端统计（todo/doing，含排期与 backlog，排除 done/deleted）。
     // 前端只展示，不在这里拼口径；命令失败时整页仍可渲染，只是不显示计数。
     let openCounts = new Map();
@@ -377,11 +433,11 @@ Views.settings = (() => {
       openCounts = new Map((rows || []).map((r) => [r.board_id, r.count]));
     } catch { /* 已由 api 层提示；不阻塞其余设置 */ }
 
-    if (seq!==renderRevision) return;
+    if (!isCurrent()) return false;
     // 所有板块操作都可直接用键盘找到。
     const el = U.$('settings-boards');
-    el.innerHTML = App.state.boards.length ? '' : '<div class="empty">还没有板块</div>';
-    App.state.boards.forEach((b,index) => {
+    el.innerHTML = App.catalog.boards.length ? '' : '<div class="empty">还没有板块</div>';
+    App.catalog.boards.forEach((b,index) => {
       const row = document.createElement('div');
       row.className = 'b-line';
       row.dataset.boardId=b.id;
@@ -393,7 +449,7 @@ Views.settings = (() => {
         ${openN === null ? '' : `<span class="tag" data-open-count="${openN}">未完成 ${openN}</span>`}
         <span class="ops">
           <button class="btn sm" data-act="up" title="上移" ${index===0?'disabled':''}>↑</button>
-          <button class="btn sm" data-act="down" title="下移" ${index===App.state.boards.length-1?'disabled':''}>↓</button>
+          <button class="btn sm" data-act="down" title="下移" ${index===App.catalog.boards.length-1?'disabled':''}>↓</button>
           <button class="btn sm" data-act="rename">改名</button>
           <button class="btn sm" data-act="color">换色</button>
           <button class="btn sm" data-act="archive">${b.archived ? '取消归档' : '归档'}</button>
@@ -415,7 +471,7 @@ Views.settings = (() => {
           } else if (act === 'archive') {
             await api.archiveBoard(b.id, !b.archived);
           } else if (act === 'up' || act === 'down') {
-            const ids = App.state.boards.map((x) => x.id);
+            const ids = App.catalog.boards.map((x) => x.id);
             const i = ids.indexOf(b.id);
             if (i<0) return;
             const j = act === 'up' ? i - 1 : i + 1;
@@ -432,8 +488,8 @@ Views.settings = (() => {
             if (!okDel) return;
             await api.deleteBoard(b.id);
           }
-          await render();
-          if (App.state.view!=='settings') return;
+          await App.renderView('settings');
+          if (!model.active()) return;
           const current=[...el.querySelectorAll('.b-line')].find(r=>r.dataset.boardId===b.id);
           const next=current?.querySelector('[data-act="'+act+'"]:not(:disabled)')||current?.querySelector('button:not(:disabled)')||U.$('board-new-name');
           next?.focus?.({preventScroll:true});
@@ -444,7 +500,7 @@ Views.settings = (() => {
 
     // 偏好
     const [hour,dir,backup]=await Promise.all([api.getSetting('overdue_hour'),api.getExportDir(),api.getSetting('backup.enabled')]);
-    if (seq!==renderRevision) return;
+    if (!isCurrent()) return false;
     U.$('overdue-hour').value = hour || '21';
     U.$('export-dir-val').textContent = dir;
     // 历史日期迁移报告：只读，失败可重试；不阻塞其余设置渲染
@@ -456,6 +512,7 @@ Views.settings = (() => {
     U.$('backup-toggle').classList.toggle('on', backupOn);
     U.$('backup-toggle').textContent = backupOn ? '已开启' : '已关闭';
     if (App.restoreDrafts) App.restoreDrafts('settings');
+    return true;
   }
 
   function beginBoard() {
@@ -463,4 +520,4 @@ Views.settings = (() => {
     U.$('board-new-name').focus();
   }
   return { init, render, beginBoard };
-})();
+});

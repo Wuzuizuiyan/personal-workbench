@@ -5540,7 +5540,7 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "workbench"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -5568,6 +5568,35 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winreg",
+ "workbench-core",
+ "workbench-mcp",
+]
+
+[[package]]
+name = "workbench-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "rusqlite",
+ "schemars 1.2.2",
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "workbench-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "percent-encoding",
+ "rmcp",
+ "rmcp-macros",
+ "rusqlite",
+ "schemars 1.2.2",
+ "serde",
+ "workbench-core",
 ]
 
 [[package]]

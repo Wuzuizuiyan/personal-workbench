@@ -92,7 +92,7 @@ fn real_v7_backup_then_v9_restore_existing_content() {
     let c = db::raw_connect(&path).unwrap();
     db::migrate::run(&c).unwrap();
     let ver: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-    assert_eq!(ver, 9);
+    assert_eq!(ver, i64::from(crate::db::migrate::LATEST_VERSION));
     drop(c);
     let r = backup::restore_backup(
         &path,

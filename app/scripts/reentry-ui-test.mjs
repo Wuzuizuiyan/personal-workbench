@@ -70,7 +70,7 @@ function installMock({mode, today, twinTitle}) {
   const settings = {theme:stress?'dark':'light','ui.launch':'off'};
   const milestone={id:'trial',title:'首轮试玩',target:day(5),state:'planned',phase:'初测',done:false};
   const calls=[], unknown=[];
-  window.model = {calls, tasks, notes, projects, boards, decisions, settings, unknown};
+  window.model = {calls, tasks, notes, projects, boards, decisions, settings, unknown, revision:1};
   const find = id => tasks.find(t=>t.id===id);
   const scope = (list, a) => list.filter(t=>(!a.projectId || t.project_id===a.projectId) &&
     (!a.boardId || t.board_id===a.boardId) && (!a.status || t.status===a.status) &&
@@ -95,7 +95,39 @@ function installMock({mode, today, twinTitle}) {
       case 'list_boards': case 'list_boards_progress': return boards;
       case 'get_setting': return settings[a.key] ?? null;
       case 'set_setting': settings[a.key]=a.value; return true;
-      case 'get_change_revision': return 1;
+      case 'get_change_revision': return model.revision;
+      case 'workspace_sync': {
+        const m=window.model,req=a.request;
+        const s=m.sync ||= {phase:'local',conflicts:0};
+        if(req.action==='status')return s;
+        if(req.action==='pair'||req.action==='preview'){
+          if(req.action==='pair')Object.assign(s,{phase:'preview',device:'sample-device',name:req.name,
+            workspace:'sample-workspace',address:req.address,cursor:0,pending:0});
+          return {workspace:s.workspace,preview:'sample-preview',outgoing:3,incoming:2,same:1,conflicts:1,
+            local:{counts:{todos:3,links:1,projects:1},total:5,file_links:1,deleted:1},
+            remote:{counts:{todos:2,quick_notes:2},total:4,file_links:0,deleted:0},
+            file_paths:['本机 · file:///C:/document.md'],details:[{direction:'需核对',kind:'todos',label:'<img src=x>'}]};
+        }
+        if(req.action==='confirm'){
+          if(req.preview!=='sample-preview')throw new Error('预览已变');
+          Object.assign(s,{phase:'ready',cursor:15,conflicts:1,last:today+' 16:16:16'});
+        }
+        if(req.action==='conflicts' && m.items)return {items:m.items};
+        if(req.action==='conflicts')return {items:[{
+          id:'example',kind:'todos',token:'conflict',reason:'两端同时修改',
+          local:{title:'本机草稿',note:long},base:{title:'旧任务',note:'旧备注'},remote:{title:'服务器修改',note:'新备注'}
+        }]};
+        if(req.action==='resolve'){
+          if(m.items)m.items=m.items.filter(item=>item.token!==req.token);
+          s.conflicts=m.items?.length||0;
+          m.chosen=req;
+        }
+        if(req.action==='pause')s.phase='paused';
+        if(req.action==='resume')s.phase='ready';
+        if(req.action==='verify')return {verified:true,summary:{total:7}};
+        if(req.action==='detach'){m.sync={phase:'local',conflicts:0};return m.sync;}
+        return s;
+      }
       case 'get_export_dir': return '';
       case 'get_migration_report': return { normalized:[], issues:[] };
       case 'list_board_open_counts': return [];
@@ -109,10 +141,13 @@ function installMock({mode, today, twinTitle}) {
         return projects.at(-1);
       }
       case 'list_projects': return projects.filter(p=>a.includeArchived || !p.archived);
+      case 'get_project_materials': return {folders: [], links: []};
       case 'list_link_folders': case 'list_plugins':
       case 'list_skill_proposals': return [];
       case 'get_pano_summary': return {boards,today_notes:notes.filter(n=>n.date===today).length,pending_decisions:decisions.filter(d=>d.status==='pending')};
-      case 'get_work_focus': return focus(a);
+      case 'get_work_focus':
+        if(mode==='boot-race' && !model.bumped){model.bumped=true;model.revision++;}
+        return focus(a);
       case 'get_upcoming': return tasks.filter(t=>!t.done && [t.start_date,t.due_date].some(d=>d>today && d<=day(a.days)));
       case 'get_event_stream': return notes.length ? [{date:today,events:[
         {kind:'note',text:notes[0].content,board_id:'dev'},
@@ -138,6 +173,8 @@ function installMock({mode, today, twinTitle}) {
         if (window.model.holdSearch===a.keyword) await new Promise(resolve=>{window.model.resumeSearch=resolve;});
         return page(scope(tasks,a));
       case 'search_notes': return scope(notes,a).filter(n=>(!a.from || n.date>=a.from) && (!a.to || n.date<=a.to));
+      case 'list_calendar_note_dates': return [...new Set(scope(notes,a)
+        .filter(n=>n.date>=a.from && n.date<=a.to).map(n=>n.date))];
       case 'list_calendar_todos': return tasks.filter(t=>start(t)>=a.from && start(t)<=a.to);
       case 'list_backlog': return tasks.filter(t=>!t.start_date);
       case 'get_backlog_count': if (model.noBacklog) throw new Error('模拟待办读取失败'); return tasks.filter(t=>!t.start_date).length;
@@ -154,9 +191,17 @@ function installMock({mode, today, twinTitle}) {
         return Object.assign(t,a.input);
       }
       case 'update_todo': return Object.assign(find(a.id),a.patch);
-      case 'set_todo_status':
-        return Object.assign(find(a.id),{status:a.status,done:a.status==='done',
-          done_at:a.status==='done'?today+' 16:00:00':null,updated_at:today+' 16:00:00'});
+      case 'complete_todo':
+      case 'set_todo_status': {
+        const t=find(a.id);
+        if (a.expected?.id!==t.id) throw Error('缺少任务快照');
+        const status=name==='complete_todo' ? (a.done?'done':'todo') : a.status;
+        if (status===t.status && !a.doneAt) return {task:t,applied:false};
+        if (a.expected.status!==t.status) throw Error('任务已被更新');
+        Object.assign(t,{status,done:status==='done',
+          done_at:status==='done'?(a.doneAt || today+' 16:00:00'):null,updated_at:today+' 16:00:00'});
+        return {task:t,applied:true};
+      }
       case 'add_quick_note':
         notes.push({id:'note-'+notes.length,date:a.date,content:a.content,board_id:a.boardId,
           project_id:a.projectId,created_at:today+' 16:00:00'});
@@ -235,6 +280,95 @@ async function check(name, mode, run, width=1180,height=800) {
 }
 
 try {
+  await check('首屏读取过程中发生外部写入时补刷最新内容','boot-race',async ({page})=>{
+    await page.waitForFunction(()=>model.calls.filter(([k])=>k==='get_work_focus').length>=2);
+    const order=await page.evaluate(()=>model.calls.map(([k])=>k));
+    assert.ok(order.indexOf('get_change_revision')<order.indexOf('get_work_focus'));
+  });
+
+  await check('视图、板块或项目读取失败时同一版本会再次刷新','dense',async ({page})=>{
+    const counts=await page.evaluate(async()=>{
+      const results=[], original=Views.pano.render, log=console.error;
+      const planned=new Error('temporary-view-test');
+      console.error=(...args)=>{if(!args.includes(planned))log(...args);};
+      try {
+        let renders=0;
+        for(const part of ['view','listBoards','listProjects']){
+          const before=renders;
+          const originalRead=api[part];
+          let failed=false;
+          const once=()=>{ if(!failed){failed=true;throw planned;} };
+          if(originalRead)api[part]=async (...args)=>{once();return originalRead(...args);};
+          Views.pano.render=async()=>{if(part==='view')once();renders++;return true;};
+          model.revision++;
+          await App.pollRevision();
+          const acknowledgedEarly=!document.querySelector('#view-pano .view-error');
+          await App.pollRevision();
+          await App.pollRevision();
+          results.push([failed,acknowledgedEarly,renders-before,!!document.querySelector('#view-pano .view-error')]);
+          if(originalRead)api[part]=originalRead;
+        }
+      }finally{Views.pano.render=original;console.error=log;}
+      return results;
+    });
+    assert.deepEqual(counts,Array.from({length:3},()=>[true,false,1,false]));
+  });
+
+  await check('灵感池切换项目立即撤下旧操作，慢请求与失败均不能恢复旧行','dense',async ({page,el})=>{
+    await page.evaluate(async()=>{
+      model.notes.push({...model.notes[0],id:'demo-note',content:'另一个项目',project_id:'demo'});
+      await Views.pool.show('notes','port');
+      model.oldDelete=document.querySelector('#pool-list [data-act=del]');
+      model.delayOnce=(name,a)=>name==='search_notes' && a.projectId==='demo';
+      model.slow=App.setCurrentProject('demo');
+    });
+    await page.waitForFunction(()=>!!model.resumeRequest);
+    assert.equal(await el('#pool-list [data-act=del]').count(),0);
+    const result=await page.evaluate(async()=>{
+      await App.setCurrentProject('port');
+      model.resumeRequest();
+      await model.slow;
+      model.oldDelete.click();
+      const valid=!!document.querySelector('#pool-list [data-record-id=wake]');
+      const original=api.searchNotes, log=console.error, planned=new Error('temporary-pool-test');
+      console.error=(...args)=>{if(!args.includes(planned))log(...args);};
+      api.searchNotes=async()=>{throw planned;};
+      try{await App.setCurrentProject('demo');}
+      finally{api.searchNotes=original;console.error=log;}
+      return [valid,model.calls.filter(([k])=>k==='delete_quick_note').length];
+    });
+    assert.deepEqual(result,[true,0]);
+    assert.equal(await el('#pool-list [data-act=del]').count(),0);
+    await el('#view-pool .view-error').waitFor();
+    await el('#view-pool .ve-retry').click();
+    await el('#pool-list [data-record-id=demo-note]').waitFor();
+  });
+
+  await check('右键按任务 ID 定位、键盘可用、边缘不越界且可编辑文本','dense',async ({page,el,key,panel,snap})=>{
+    const menu=el('.wb-context');
+    const task=el('[data-fn="due:twin-a"]');
+    await task.click({button:'right'});
+    await menu.waitFor();
+    await snap('context-task');
+    await menu.getByText('查看任务').click();
+    await panel('twin-a');
+    await key('Escape');
+    await task.press('Shift+F10');
+    assert.equal(await page.evaluate(()=>document.activeElement.textContent),'查看任务');
+    await key('ArrowDown');
+    assert.equal(await page.evaluate(()=>document.activeElement.textContent),'编辑任务');
+    await key('Escape');
+    assert.equal(await menu.count(),0);
+    await page.mouse.click(1178,798,{button:'right'});
+    const r=await menu.boundingBox();
+    assert.ok(r.x+r.width<=1180 && r.y+r.height<=800);
+    await key('Escape');
+    await page.evaluate(()=>{const x=document.createElement('textarea');x.id='editmenu'; x.value='测试文字'; x.style.cssText='position:fixed;left:8px;top:8px;z-index:99999';document.body.append(x);});
+    await el('#editmenu').click({button:'right'});
+    await menu.getByText('全选').click();
+    assert.equal(await el('#editmenu').evaluate(x=>x.selectionEnd-x.selectionStart),4);
+    assert.equal(await menu.count(),0);
+  });
   await check('视觉风格独立于亮暗主题，切换保留焦点、筛选与任务归属','dense',async ({page,el,snap,click,key})=>{
     const style = () => el('html').getAttribute('data-style');
     const theme = () => el('html').getAttribute('data-theme');
@@ -267,6 +401,106 @@ try {
     await click('.focus-resume .primary');
     assert.equal(await el('.tp-title').innerText(),'手柄震动反馈');
     await key('Escape');
+  });
+
+  await check('处理冲突 A 后保留 B 的手动合并文字，版本变化时只供核对','empty',async ({page,el,click})=>{
+    const act=name=>'#replica-panel [data-sync='+name+']';
+    const item=i=>el('#replica-review [data-review-index="'+i+'"]');
+    await page.evaluate(()=>{
+      const row=id=>({kind:'todos',id,token:'v1-'+id,reason:'两端同时修改',
+        local:{title:'本机-'+id,note:'原文'},remote:{title:'云端-'+id,note:'云端文本'},base:{title:id,note:'旧'}});
+      model.items=[row('a'),row('b')];
+      model.sync={phase:'ready',workspace:'one',device:'one',conflicts:2,pending:0,cursor:2};
+    });
+    await click('.nav[data-view=settings]');
+    await click('[data-preference=sync]');
+    await click(act('conflicts'));
+    await item(1).locator(':scope > summary').click();
+    await item(1).locator('summary').filter({hasText:'手动合并文字'}).click();
+    const title='未提交的合并文字 <img src=x>';
+    await item(1).locator('textarea[data-field=title]').fill(title);
+    await item(1).locator('textarea[data-field=note]').fill('');
+    await item(0).locator('[data-sync=remote]').click();
+    await click('.dlg-actions [data-act=ok]');
+    await item(1).waitFor({state:'detached'});
+    assert.equal(await item(0).locator('textarea[data-field=title]').inputValue(),title);
+    assert.equal(await item(0).locator('textarea[data-field=note]').inputValue(),'');
+    await page.evaluate(()=>{
+      model.items[0].token='v2-b';
+      model.items[0].remote.title='又有了修改';
+    });
+    await click(act('conflicts'));
+    await item(0).locator('.replica-previous').waitFor();
+    assert.equal(await item(0).locator('textarea[data-field=title]').inputValue(),'本机-b');
+    assert.ok((await item(0).locator('.replica-previous').textContent()).includes(title));
+    assert.equal(await el('#replica-review img').count(),0);
+    await item(0).locator('summary').filter({hasText:'手动合并文字'}).click();
+    await item(0).locator('textarea[data-field=title]').fill('已重新确认');
+    await item(0).locator('[data-sync=merge]').click();
+    await click('.dlg-actions [data-act=ok]');
+    await item(0).waitFor({state:'detached'});
+    const chosen=await page.evaluate(()=>model.chosen);
+    assert.equal(chosen.token,'v2-b');
+    assert.deepEqual(chosen.patch,{title:'已重新确认',note:'原文'});
+    assert.equal(await el('#replica-review textarea').count(),0);
+  });
+
+  await check('可选同步不泄露配对码，明确预览后才上传，冲突三方核对与解绑','empty',async ({page,el,click,snap})=>{
+    const act=name=>'#replica-panel [data-sync='+name+']';
+    await click('.nav[data-view=settings]');
+    await click('[data-preference=sync]');
+    await el('#replica-state').filter({hasText:'仅在本机保存'}).waitFor();
+    assert.equal(await el('#replica-badge').isVisible(),false);
+    assert.equal(await page.evaluate(()=>model.calls.some(([name,p])=>name==='workspace_sync' && p.request.action!=='status')),false);
+    await click(act('open'));
+    await el('#replica-name').fill('工作电脑');
+    await el('#replica-address').fill('https://workbench.example');
+    await el('#replica-ticket').fill('sample-enrollment');
+    await click('[data-preference=general]');
+    await click('[data-preference=sync]');
+    assert.equal(await el('#replica-ticket').inputValue(),'');
+    await el('#replica-ticket').fill('sample-enrollment');
+    await snap('sync-connect');
+    await click(act('pair'));
+    await el('.replica-table').waitFor();
+    assert.equal(await page.evaluate(()=>model.sync.phase),'preview');
+    const list=el('#replica-body summary').filter({hasText:'查看变动清单'});
+    await list.click();
+    await el('#replica-body li').filter({hasText:'<img src=x>'}).waitFor();
+    await list.click();
+    assert.equal(await el('#replica-panel img').count(),0);
+    assert.equal(await el('#replica-ticket').count(),0);
+    await snap('sync-preview');
+    await click(act('confirm'));
+    await click('.dlg-actions [data-act=cancel]');
+    assert.equal(await page.evaluate(()=>model.sync.phase),'preview');
+    await click(act('confirm'));
+    await click('.dlg-actions [data-act=ok]');
+    await el('#replica-badge').filter({hasText:'需核对'}).waitFor();
+    await click('.nav[data-view=pano]');
+    await click('#replica-badge');
+    await click(act('conflicts'));
+    await el('.replica-compare').waitFor();
+    await page.setViewportSize({width:900,height:600});
+    assert.equal(await el('#replica-review img').count(),0);
+    await snap('sync-compare');
+    await el('#replica-review summary').filter({hasText:'手动合并文字'}).click();
+    await el('#replica-review textarea[data-field=title]').fill('合并修改');
+    await click(act('merge'));
+    await click('.dlg-actions [data-act=ok]');
+    await el('#replica-badge').filter({hasText:'已同步'}).waitFor();
+    assert.equal(await page.evaluate(()=>model.chosen.patch.title),'合并修改');
+    assert.equal(await page.evaluate(()=>model.chosen.token),'conflict');
+    await click(act('pause'));
+    await el('#replica-state').filter({hasText:'已暂停'}).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+    await click(act('resume'));
+    await el('#replica-state').filter({hasText:'已同步'}).waitFor();
+    await snap('sync-ready');
+    await click(act('detach'));
+    await click('.dlg-actions [data-act=ok]');
+    await el('#replica-state').filter({hasText:'仅在本机保存'}).waitFor();
+    assert.equal(await el('#replica-badge').isVisible(),false);
   });
 
   await check('登录方式和最小化偏好互相独立，隔离时禁用启动项','empty',async ({page,el,click,snap})=>{
@@ -378,11 +612,11 @@ try {
     await el('.board-stat .restore-auto').focus();
     await key('Enter');
     await el('.board-stat .restore-auto').waitFor({state:'detached'});
-    assert.equal(await page.evaluate(()=>App.state.view),'pano');
+    assert.equal(await page.evaluate(()=>App.view),'pano');
     assert.equal(await page.evaluate(()=>model.calls.filter(([name])=>name==='set_board_manual_progress').length),1);
     await page.waitForFunction(()=>document.activeElement.dataset.fn==='board-open:dev');
     await key('Enter');
-    await page.waitForFunction(()=>App.state.view==='board' && App.state.boardId==='dev');
+    await page.waitForFunction(()=>App.view==='board' && App.readPage('board').data.id==='dev');
     await key('Alt+ArrowLeft');
     await page.waitForFunction(()=>document.activeElement.dataset.fn==='board-open:dev');
   });
@@ -488,7 +722,7 @@ try {
     assert.equal(await el('#proj-title').innerText(),'试航样片');
     await key('Alt+ArrowLeft');
     await el('#view-pano.active').waitFor();
-    await page.waitForFunction(e=>!e.isConnected && App.state.currentProjectId===null,original);
+    await page.waitForFunction(e=>!e.isConnected && App.projectFilter===null,original);
     assert.equal(await el('[data-fn="filter:todo"]').getAttribute('aria-pressed'),'true');
     assert.equal(await el('.ft-row').count(),17);
     assert.ok(Math.abs(await scroll()-before)<=1,'返回全景应保留原滚动位置');
@@ -577,7 +811,7 @@ try {
     await click('#cal-next');
     await page.waitForFunction(()=>document.querySelector('#cal-title').innerText==='2027 年 1 月');
     await click('[data-date="2027-01-01"] .date-open');
-    await page.waitForFunction(()=>App.state.selected==='2027-01-01');
+    await page.waitForFunction(()=>App.readPage('day').data.date==='2027-01-01');
     await key('Control+Shift+n');
     assert.equal(await el('.capture-overlay [data-key=date]').innerText(),'2027-01-01');
     await key('Escape');
@@ -766,7 +1000,7 @@ try {
     await el('#view-project.active .pj-task').first().waitFor();
     await click('.nav[data-view=pano]');
     await el('#view-pano.active .focus-resume').waitFor();
-    assert.equal(await page.evaluate(()=>App.state.currentProjectId),'port');
+    assert.equal(await page.evaluate(()=>App.projectFilter),'port');
     await page.evaluate(()=>{
       model.delayOnce=(name,a)=>name==='set_setting' && a.key==='ui.current_project' && a.value==='';
     });
@@ -778,7 +1012,7 @@ try {
       model.resumeRequest();
       await new Promise(requestAnimationFrame);
     });
-    assert.equal(await page.evaluate(()=>App.state.view),'calendar');
+    assert.equal(await page.evaluate(()=>App.view),'calendar');
     assert.equal(await el('.nav[data-view=calendar]').getAttribute('aria-current'),'page');
   });
 
@@ -922,7 +1156,7 @@ try {
     await closed();
     await key('Alt+ArrowLeft');
     await el('#view-pano.active').waitFor();
-    assert.equal(await page.evaluate(()=>App.state.currentProjectId),null);
+    assert.equal(await page.evaluate(()=>App.projectFilter),null);
   });
 
   await check('里程碑的年季月标尺、今天线与方向泳道在横向滚动后仍对齐','dense',async ({click,el,page,snap})=>{

@@ -1,14 +1,20 @@
 # 前端（零构建链）参考
 
 > status: active
-> updated: 2026-12-18
+> updated: 2026-12-20
 
 > `src-ui/` 是 Tauri 的 `frontendDist`。原生 HTML、CSS 和 JS 由一个主窗口 `index.html` 加载。
-> 0.3.0 延续待处理优先的乙稿。主导航为「待决定」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
-> `api.js` 提供 94 个封装，对应 [94 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [42 个 MCP 工具和 7 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
+> 0.4.0 沿用待处理优先的布局。主导航为「待决定」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
+> `api.js` 提供 99 个封装，对应 [99 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [42 个 MCP 工具和 7 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
 > 启动和跨进程数据流见[架构](./architecture.md)。
 
 ---
+
+### 数据与同步
+
+`js/sync.js` 与 `css/sync.css` 使用设置页的独立分区。未配对只查询本机状态，不显示顶栏按钮。配对信息使用密码框，离开分区或提交后清空，不参与草稿保存。预览确认、解除绑定和冲突处理均需显式操作。差异和路径用纯文本展示。同步状态、后台失败和待处理数由独立顶栏按钮进入，原跨进程刷新提示仍单独存在。后台查询不能重建正在填写的表单。
+
+同步冲突的手动合并文字仅保存在当前窗口。以记录类型、记录编号、版本令牌和字段定位输入。处理其他记录后，同一版本恢复原输入，版本已变时单独展示旧稿，需人工核对再填写。已解决的记录、切换工作区或关闭窗口会清除对应输入。
 
 ## 1. 原则与约束
 
@@ -25,6 +31,8 @@
 同一页的「开机自动启动」读取当前 Windows 用户的 `ui.launch`，可选不启动、显示窗口或收进托盘。开发和隔离环境禁用这个控件。「最小化至托盘」对应 `ui.minimize_to_tray`，默认移至托盘，也可留在任务栏。点关闭始终隐藏，从托盘菜单退出。两项独立保存，真正生效的值由原生端回读。
 
 ---
+
+主窗口的右键与 Shift+F10 打开工作台操作菜单。任务按 ID 查看、编辑或复制标题，空白处新建和查找，日历按日期新建。输入框保留文本操作，密码框不提供复制。方向键移动，Esc 关闭。插件 iframe 保持隔离。
 
 ## 2. 文件结构
 
@@ -44,12 +52,15 @@ src-ui/
 └─ js/
    ├─ util.js          window.U：日期/ISO 周/周期键/转义/toast/DOM 查询 + collapsible/clamp
    ├─ icons.js         window.ICO 公共 SVG 图标字典
-   ├─ api.js           window.api 统一封装 94 个 Tauri 命令
+   ├─ api.js           window.api 统一封装 99 个 Tauri 命令
    ├─ dialog.js        window.Dialog：应用内对话框（form/confirm/prompt；支持 textarea / hint / onReady）
-   ├─ app.js           window.App：全局状态 + 视图路由 + 主题 + 启动
+   ├─ revision.js      版本跟踪，独立于 DOM 和 Tauri
+   ├─ workspace.js     路由快照、页面模型、请求有效性
+   ├─ catalog.js       板块、项目和插件的只读目录
+   ├─ app.js           window.App 管理启动、导航、主题和刷新
    ├─ task-panel.js / focus.js / capture.js / find.js   共享交互入口
    ├─ skill-review.js / backup-restore.js        设置页的两个独立流程
-   └─ views/           各视图 IIFE，挂到 window.Views（9 内置 + 1 插件宿主）
+   └─ views/           各视图经 App.registerView 注册（9 内置 + 1 插件宿主）
       ├─ pano.js  calendar.js  day.js  report.js
       └─ pool.js  board.js  project.js  decisions.js  settings.js  plugin.js
 ```
@@ -61,13 +72,14 @@ src-ui/
 `index.html` 底部按下列顺序注册模块。`app.js` 注册启动监听，后续四个共享模块在 `DOMContentLoaded` 前就绪。
 
 ```
-util.js → icons.js → api.js → dialog.js
+util.js → icons.js → api.js → dialog.js → revision.js
+→ workspace.js → catalog.js → app.js → context-menu.js
 → views/pano, calendar, day, report, pool, board, project, decisions
-→ skill-review.js → backup-restore.js → views/settings, plugin
-→ app.js → task-panel.js → focus.js → capture.js → find.js
+→ skill-review.js → backup-restore.js → sync.js → views/settings, plugin
+→ task-panel.js → focus.js → capture.js → find.js
 ```
 
-全局单例（均为 `window.*` IIFE）：
+`window` 上的主要接口如下。
 
 | 全局 | 文件 | 职责 |
 |---|---|---|
@@ -75,16 +87,31 @@ util.js → icons.js → api.js → dialog.js
 | `ICO` | icons.js | 导航、操作和事件的 SVG 图标 |
 | `api` | api.js | `invoke` 封装，camelCase 方法 ↔ snake_case 命令 |
 | `Dialog` | dialog.js | `form(opts)` / `confirm(opts)` / `prompt(title,label,value?,opts?)`；`type:'textarea'` 多行字段（Enter 不提交）+ `onReady(overlay)` 挂载回调 |
-| `Views` | views/*.js | 视图注册表，每个视图暴露 `init()` / `render()` |
+| `createWorkspace` / `createCatalog` | workspace.js / catalog.js | 分别创建工作区与只读目录，均可在内存里单独测试 |
+| `Views` | views/*.js | 视图注册表，每个视图暴露 `init()` 和 `render(isCurrent)` |
 | `App` | app.js | 路由与返回、主题与项目信息、日期定位、刷新与外部变更 |
 | `TaskPanel` | task-panel.js | 由任务 ID 打开详情或来源列表。在保存前核对最新值，提交完整的 `expected` 快照。并发修改同一字段时逐项选择，原稿保留到确认保存 |
 | `FocusDesk` | focus.js | 首页处理队列、上次工作的进展与多个进行中任务、当日任务列表和状态筛选 |
 | `Capture` | capture.js | 结合入口日期与项目显示可修改归属；按项目保留草稿，保存后按记录编号找回 |
 | `Find` | find.js | 全局检索项目、任务、随手记与决定，提供快捷操作和键盘导航 |
 
-**启动流程**　`app.js::boot` 在 `DOMContentLoaded` 后读取板块、主题、项目和筛选，再恢复历程显示偏好。绑定导航、插件和窗口事件，初始化各视图，进入全景并启动变更检查。
+**启动流程**　`app.js::boot` 在首笔业务查询前读取版本号，再读取板块和项目、恢复主题和筛选并初始化视图。首屏完成时立即再读一次版本号。首屏期间的变更、首读失败或首屏加载失败都会触发补刷。
 
-**视图状态**　`projectId` 表示正在查看的项目，`currentProjectId` 表示项目过滤范围。项目、看板、灵感池和待决定使用过滤范围。全景、全局搜索、日期和报告保留跨项目视角。全景中 `pano_mode` 控制故事流、时间条或里程碑，`pano_stream_days`、`pano_dd_days`、`pano_macro_months` 分别保存历程、截止与里程碑窗口。
+### 页面状态与更新
+
+**写入范围**　页面用 `App.registerView(name, (model, App) => …)` 注册。只有页面自己拿到对应的 `model`，通过命名方法改变选择。跨页面入口只能通过 `App.readPage(name)` 读取冻结的 `data`、查询 `active()` 或取得 `current()` 判断函数。任务面板打开完成记录前会核对周期，读取后还要核对是否仍是同一次访问。
+
+**导航与草稿**　打开日期、项目、看板或报告时，将完整目标交给 `App.openDay` 等导航方法。外壳先检查任务面板能否关闭，再保存出发页快照、更新目标和触发渲染。历史记录不回滚全景偏好、最近任务的项目或编辑草稿。灵感池按项目保存输入原文，取数时再去掉首尾空格。外部定位只重置目标项目的搜索。日视图和报告各自按日期与周期管理草稿，看板和设置使用外壳的修订号。
+
+**异步结果**　全页刷新调用 `App.renderView(name)`，宿主把 `isCurrent` 传入 `render`。每次异步读取后、更新界面前检查 `isCurrent()`。检索、计数和抽屉可用 `model.requests()` 分别创建独立的请求序列，每次 `begin()` 使上一条失效。只需确认访问未变化时用 `model.guard()`。切走再返回会开启新访问，即使目标编号完全相同。页面离开不会取消已经提交的业务写入。
+
+**新建记录的归属**　右键菜单打开时通过 `App.captureTarget()` 取得当前项目、板块和日期，传给新建任务、随手记和待决定。全局页面不沿用隐藏的项目或板块。待决定按打开表单时的项目和板块选择草稿，写入使用表单中最后确认的归属。首页快捷录入单独指定 `resume`，可接续最近任务的项目。
+
+**列表与草稿**　切换搜索词、范围或板块后，要同步撤下旧行并检查旧事件处理器是否仍然有效。同一范围内的看板刷新等任务、进度和里程碑的查询结束后再重建列表并立即恢复未提交输入。切回板块时，静态的里程碑输入框先恢复草稿，再开始读取数据。
+
+**插件重载**　切换插件先清除旧正文，读取失败时只展示当前插件的信息和重试入口。从插件页重载清单时，目录模块在替换快照前确认发起请求的页面仍然有效，避免旧请求使新插件的正文失效。应用启动、备份恢复仍可独立加载插件目录。
+
+**项目范围**　`App.readPage('project').data.id` 表示正在查看的项目，`App.projectFilter` 表示项目过滤范围。项目、看板、灵感池和待决定使用过滤范围。全景、全局搜索、日期和报告保留跨项目视角。全景中 `pano_mode` 控制故事流、时间条或里程碑，`pano_stream_days`、`pano_dd_days`、`pano_macro_months` 分别保存历程、截止与里程碑窗口。
 
 ---
 
@@ -95,12 +122,12 @@ util.js → icons.js → api.js → dialog.js
 | 视图 | 文件 | 职责 | 主要调用命令 |
 |---|---|---|---|
 | **全景** | `views/pano.js` | 先处理逾期和今天截止的任务，再显示待决定与近期截止。接续区按最近更新的进行中任务展示进展。今日任务按开工日归属，无开工日时才取截止日。下方可在近期安排、工作历程间切换 | `get_work_focus`、`get_pano_summary`、`get_upcoming`、`get_event_stream`、`get_pano_gantt`、`get_pano_macro` |
-| **日历** | `views/calendar.js` | 按可见 42 格取数，区分开工和跨日截止。支持拖拽排期、未排期列表、从日期和周序号进入日视图或报告 | `list_calendar_todos`、`get_backlog_count`、`schedule_todo` |
+| **日历** | `views/calendar.js` | 按可见 42 格取数，区分开工和跨日截止。支持拖拽排期、未排期列表、从日期和周序号进入日视图或报告 | `list_calendar_todos`、`list_calendar_note_dates`、`get_backlog_count`、`schedule_todo` |
 | **日视图** | `views/day.js` | 日程、跨日提醒、随手记、日报和导出。重名任务显示项目或短编号。完成时间独立于开工日 | `get_day_bundle`、`get_work_focus`、`complete_todo`、`list_report_completions` |
 | **报告** | `views/report.js` | 周、月、季、年切换。导出与追加绑定当前已显示的周期。按实际完成时间列明任务，保留原任务的入口 | `get_report`、`list_report_completions`、`append_report_section`、`export_report` |
 | **灵感池** | `views/pool.js` | 按时间或板块查看随手记，支持跨类型查找。可把随手记转成待决定，保留来源 | `search_notes`、`note_to_decision`、`list_decisions_page` |
 | **看板** | `views/board.js` | 查看任务、里程碑和板块进度。拖动任务只变更业务状态，历史指派不会触发执行 | `list_todos_range`、`list_milestones`、`list_boards_progress`、`set_board_manual_progress` |
-| **项目** | `views/project.js` | 概览活跃与归档项目，详情查看任务、待决定、随手记与资料。归档内容可回查，资料沿用文件夹与链接模型 | `list_projects`、`list_todos_range`、`list_decisions`、`search_notes`、`list_link_folders` |
+| **项目** | `views/project.js` | 概览活跃与归档项目，详情查看任务、待决定、随手记与资料。归档内容可回查，概览和详情分别只请求一次资料 | `list_projects`、`list_todos_range`、`list_decisions`、`search_notes`、`get_project_materials` |
 | **待决定** | `views/decisions.js` | 列表与详情联动。默认看待决定，可切到已决定、已放弃或全部，按项目、板块和关键词筛选 | `list_decisions`、`list_decisions_page`、`create_decision`、`resolve_decision`、`drop_decision` |
 | **设置** | `views/settings.js` | 分组导航管理偏好、板块、技能、备份恢复和迁移记录。保留技能审阅和恢复预览两个独立确认流程 | `get_setting`、`set_setting`、`list_board_open_counts`、`reorder_boards` |
 | **插件** | `views/plugin.js` | 从「插件」进入列表，主动选择后加载对应页面。保留本地插件检查与受限 iframe | `list_plugins`、`read_plugin_entry` |
@@ -108,11 +135,15 @@ util.js → icons.js → api.js → dialog.js
 **待决定与来源**　从项目、看板、灵感池进入待决定时沿用项目筛选，从全景等跨项目视图进入时查看全部项目。侧栏角标显示对应范围内可见的待决定数量。搜索时切到全部状态。详情通过 `Capture` 按编号回查来源，结论可单独保存，也可勾选生成未排期任务。放弃时保留理由。外部 AI 调用 `resolve_decision` 时应显式指定 `spawn_todo`，省略时 MCP 默认生成任务。
 
 **导航和返回**　切换视图默认从顶部开始。返回箭头或 `Alt + ←` 恢复前一页的日期、项目、筛选、滚动和可用焦点，路径只在本窗口内保留最近 24 步。任务面板优先返回来源列表，编辑未保存时先提示。`Ctrl + K` 打开全局查找，`Ctrl + Shift + N` 打开随手记。输入法组字和已打开的弹层优先处理按键。
-**顶栏刷新（外部写入同步）**：顶栏「刷新」按钮（`index.html` `.topbar .right`，复用 `.btn`）→ `App.refreshCurrentView()`——重取板块/项目缓存（视图 render 经 `boardOf`/`projectName` 读缓存）后，走与切视图同一 render 主链（`runViewRender` + 错误块兜底），并刷顶栏派生状态（`renderFilterBanner` / `updateDecBadge`）；与切视图的差异：不重置 `.content` 滚动（保留阅读位置）、不碰导航高亮，并发点击去重。插件视图「重新加载」按钮复用同一主链。外部写入同步已接：启动 `startChangePolling()` 每 2s 调 `get_change_revision`，revision 变化即 `refreshCurrentView`；同时监听 Tauri `workbench:changed` 事件触发立即轮询。`document.hidden` 时暂停，重新可见先补一次；revision 读取失败显示可点击重试；刷新并发合并，未实际消费的 revision 不推进基线，下一轮重试/补刷。
+**外部写入刷新**　`revision.js` 只负责查询版本、合并轮询和确认成功。宿主注入读取、刷新、可见性和错误提示。每 2 秒、收到 `workbench:changed` 和窗口重新可见时检查变更。读取版本失败后可点击重试。
+
+`App.refreshCurrentView()` 同时读取板块与项目。只有两份结果都成功、访问和筛选仍有效，且没有更新的目录请求时，才一起替换 `App.catalog` 中的快照并重绘。所有主视图的 `render()` 只有在页面真正应用后才返回 `true`，有效空页面也要确认。请求失效、推迟渲染或自行处理错误时返回 `false`。宿主只在结果为 `true` 且导航仍有效时恢复草稿并确认版本。刷新正忙、抛错或遗漏返回值时，同一版本仍可重试。项目变更和返回历史页共用失效通知，灵感池和待决定立即撤下旧操作。
+
+**筛选恢复**　启动读取的 `ui.current_project` 要等板块和项目目录都成功后再应用。目录读取失败时保留该值供同一版本重试，已归档、已删除的项目不恢复。用户主动切换项目、选择全部或返回历史页后放弃这次恢复。离开项目详情后，迟到的目录结果和归档操作不能覆盖新页面的筛选。
 **窗口事件**　托盘 `navigate:day` 进入指定日期。主窗有编辑弹层时保留当前内容并提示。
 **完整备份/恢复设置页（2026-10-21 接线）**：`views/settings.js` 把 `window.BackupRestore` 挂到 `#backup-restore-host`，注入 `createFullBackup` / `previewBackupFile` / `restoreFullBackup` / `backupProgress` / `cancelBackupWait`；`onRestored` 依次重载插件清单、板块、项目，并调用 `App.refreshCurrentView()`（任一失败显式抛错，不静默当成功）。设置页「导出全部数据」走 `backupRestore.create('json')`，「备份」走 `create('full')`；`backup.enabled` 开关只控制启动时 C7 SQLite 滚动备份。旧 schema 首次打开时由 `db::open_initialized` 在任何迁移前自动生成 `backups/workbench-full-pre-upgrade-*.json`，不是设置页动作。恢复前自动备份、哈希校验、失败回滚与恢复撤权由后端契约执行；是否通过以 STATUS/安装验收为准。
-**项目过滤提示条**：`pool / board / project / decisions` 四个视图头部各有一个常驻容器（`.filter-banner[data-view]`，`index.html` 静态占位），`switchView` / `setCurrentProject` 统一调 `renderFilterBanner()` 维护显隐——过滤（`state.currentProjectId`）生效且当前视图消费过滤时显示「项目过滤：{项目名} × 清除」，点「× 清除」走 `setCurrentProject(null)`（下钻写过滤的设计不变）；全景板块条另在卡脚小字标注「项目过滤：{项目名}（板块统计为全量口径）」——板块条本身不消费过滤，标注提示点进板块视图口径不同。
-**渲染失败兜底**：视图 `render` 主链（`switchView` 与 `setCurrentProject` 共用 `runViewRender`）失败时不再抛给调用方——`api.js` 的 toast 只是瞬时提示，持久错误态由视图内常驻错误块承担：`.view-error` 挂在目标视图容器 `.page` 顶部（「加载失败：{消息} · 重试」，样式同 `.filter-banner` 的中性纸感 + `--danger` 描边），「重试」重跑同一主链（每次渲染尝试前清旧块，失败方重画 → 重试失败不会递归、成功即移除），只加这一块、不清空视图静态 DOM（视图靠稳定 id 复用骨架）。待决定页切换筛选时也使用同一错误块，重试时保留原筛选。
+**项目过滤提示条**：`pool / board / project / decisions` 四个视图头部各有一个常驻容器（`.filter-banner[data-view]`，`index.html` 静态占位），`switchView` / `setCurrentProject` 统一调 `renderFilterBanner()` 维护显隐——过滤（`App.projectFilter`）生效且当前视图消费过滤时显示「项目过滤：{项目名} × 清除」，点「× 清除」走 `setCurrentProject(null)`（下钻写过滤的设计不变）；全景板块条另在卡脚小字标注「项目过滤：{项目名}（板块统计为全量口径）」——板块条本身不消费过滤，标注提示点进板块视图口径不同。
+**渲染失败兜底**。翻月、切换模式和提交后重绘都调用 `App.renderView(view)`。它与导航、外部刷新复用 `runViewRender`，由宿主分配请求序号并拒绝非当前页的请求。视图内部仍需在写 DOM 前判断局部请求是否有效。只有当前请求的失败才能挂出可重试的 `.view-error`，后续重绘会清掉它。旧的目录读取即便失败也不能覆盖后发的成功页面。报告页另附请求周期与正在展示的周期。局部检索、抽屉和计数各自控制独立请求。
 
 **主窗口位置/尺寸持久化（2026-10-21，仅 main）**：`lib.rs` 启动时读 `settings['window.main_state']`（internal JSON `{x,y,width,height,frame_width,frame_height,scale_factor}`：外框位置 + 客户区尺寸 + 外框边距 + DPI），经尺寸/DPI 校验 + 主屏优先 + `Monitor::work_area`（扣任务栏）+ 外框边距纠正后恢复；DPI 变化按保存比例保持同一逻辑尺寸；小屏时临时下调有效 min_size 但持久化仍保留逻辑 900×600 语义；Moved/Resized 只更新内存缓存（**不逐次写库**），关闭隐藏前与退出钩子落盘。
 
@@ -128,12 +159,12 @@ window.api = (() => {
     try { return await window.__TAURI__.core.invoke(cmd, args); }
     catch (e) { U.toast('操作失败：' + msg); throw e; }
   };
-  return { /* 94 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
+  return { /* 99 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
 })();
 ```
 
 - 参数名必须与 Rust 形参一致（Tauri 按名注入）。`null` 参数照传（Rust 侧 `Option`）。
-- 94 个方法对应 94 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
+- 99 个方法对应 99 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
 - `list_todos_range` 与 `list_decisions` 继续返回数组，分页查询使用对应的 `*_page` 命令。
 - 主窗不再调用 `pi_*` 方法。MCP 与主窗各有独立接口，工具数和命令数分别统计。
 
@@ -145,11 +176,13 @@ WebView2 不支持原生对话框，全部交互走此组件：
 
 | 方法 | 返回 | 说明 |
 |---|---|---|
-| `Dialog.form({title, message?, fields, okText?, danger?, onReady?})` | `Promise<Object\|null>` | 多字段表单；`fields` 支持 `input`（`type` text/number/password + `min`/`max`）/ `select`(`options`) / `textarea`(`rows`)，`hint` 渲染说明行；`Enter` 确认（非输入法合成、textarea 内不提交）、`Esc` / 遮罩点击关闭；`required` 校验失败 toast 提示且不关闭（不再静默返回 null）；`onReady(overlay)` 挂载回调（条件显隐 / datalist 挂接） |
+| `Dialog.form({title, message?, fields, okText?, danger?, onReady?, onSubmit?})` | `Promise<Object\|null>` | 多字段表单；`fields` 支持 `input`（`type` text/number/password + `min`/`max`）/ `select`(`options`) / `textarea`(`rows`)，`hint` 渲染说明行；`Enter` 确认（非输入法合成、textarea 内不提交）、`Esc` / 遮罩点击关闭；`required` 校验失败 toast 提示且不关闭（不再静默返回 null）；`onReady(overlay)` 挂载回调（条件显隐 / datalist 挂接） |
 | `Dialog.confirm({title, message?, okText?, danger?})` | `Promise<boolean>` | 确认框（`form` 无字段特例） |
 | `Dialog.prompt(title, label, value?, opts?)` | `Promise<string\|null>` | 单字段输入（prompt 替代品；`opts` 透传 `type`/`placeholder`/`hint`/`min`/`max`/`required`） |
 
-- 所有字段值经 `U.esc` 渲染；首个输入框自动 `focus` + `select`。
+- 所有字段值经 `U.esc` 渲染。首个输入框自动 `focus` + `select`。
+- 多字段表单可通过 `onSubmit(values)` 等待异步写入。提交期间控件暂不可用，重复点击、Esc 和遮罩不关闭窗口。成功才关闭并返回原字段值，拒绝后保留输入和原有控件可用性。回调负责报告错误，项目编辑以及链接新增、编辑使用 `api.js` 统一提示。页面刷新留在表单成功返回之后，避免刷新失败导致重复写入。未传回调时维持原确认行为。
+- 项目、链接编辑把打开表单时的 `Project` / `Link` 作为 `expected`。`onSubmit` 第二个参数 `changes` 只含相对控件初值发生变化的字段，显式清空仍传空串。桌面端在写锁内校验修改字段，未改字段以 `null` 保留其他端的更新。双方对同一字段做出不同修改时保留表单并提示核对。
 - 常见调用包括日视图编辑待办、看板编辑里程碑、设置页改名与删除确认。待决定的创建和结论录入由 `capture.js` 统一处理。
 
 ---
@@ -159,7 +192,7 @@ WebView2 不支持原生对话框，全部交互走此组件：
 - **`tokens.css`**：语义 token——字号 9 级（`--fs-display…--fs-badge` + `--fs-eyebrow` 眉标）、间距 4px 刻度（含半步别名）、圆角 5 级、动效 3 档（`--dur-1/2/3` + ease 曲线）；状态色 `--danger`/`--success`/`--warning`（落地层新增语义色，基线无——供截止密度「今天到期」柱）与 `--accent`；`--success` 状态绿解决「已决定」绿与「关卡」板块绿撞色。
 - **三主题**：`:root` / `html[data-theme="light"]`、`html[data-theme="dark"]`、`@media (prefers-color-scheme: dark) html[data-theme="auto"]`；`App.applyTheme` 写 `documentElement.dataset.theme` 并持久化到 `settings.theme`。
 - **样式层次**　`app.css` 提供基础组件，`desktop.css` 统一导航和表单。`studio.css` 区分两种风格，最后加载的 `decisions.css` 处理待决定页的列表和详情。
-- **组件级内联变量**：`--bc`（板块色，JS 内联注入）、`--weekcol-w`（历周序号列宽，`index.html` 内联）——**不在 tokens.css 定义**，属设计模式而非缺陷（`static-check.mjs` D6 已知误报）。
+- **组件级内联变量**：`--bc`（板块色，JS 内联注入）、`--weekcol-w`（历周序号列宽，`index.html` 内联）——**不在 tokens.css 定义**，属设计模式而非缺陷（`static-check.mjs` D6 会检查这些注入点）。
 
 ---
 
@@ -168,7 +201,7 @@ WebView2 不支持原生对话框，全部交互走此组件：
 1. **转义**：用户数据（标题 / 随手记 / B 层 / 决定 / 板块名）插入 `innerHTML` 前 `U.esc`；板块名统一走 `App.boardName()`（内部已转义）。
 2. **DOM 访问**：`U.$(id)`（`getElementById` 封装）；`index.html` 里每个交互元素有稳定 id。
 3. **渲染模式**：视图 `render()` 内 `innerHTML = ''` 后重建，或 `document.createElement` 逐条 append；`app.js` 提供 `boardColor/boardName` 取板块样式。
-4. **异步竞态**：搜索类交互加**防抖 + 请求序号**（仅渲染最后一次请求的响应，`pool.js` 范式）。
+4. **异步竞态**　搜索输入时立即让旧结果失效，再延迟发起新请求，见 `pool.js`。
 5. **无内联脚本**：事件用 `el.onclick = ...` / `addEventListener` 绑定（CSP 要求）；`onclick=` 属性不使用。
 6. **排版**：`serif` 类用衬线字体；数字显示用等宽数字（tabular-nums）。
 

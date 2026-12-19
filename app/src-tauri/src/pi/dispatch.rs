@@ -400,7 +400,7 @@ mod tests {
         )
         .unwrap();
         let todo = todos::create(
-            &conn,
+            &crate::db::context(&conn),
             &todos::NewTodo {
                 title: "派发任务".into(),
                 ..Default::default()
@@ -431,10 +431,11 @@ mod tests {
     #[test]
     fn todo_project_conflict_without_source_session_rejects_atomically() {
         let (conn, agent, _) = setup();
-        let p1 = projects::create(&conn, "项目一", "#123456", None).unwrap();
-        let p2 = projects::create(&conn, "项目二", "#654321", None).unwrap();
+        let ctx = crate::db::context(&conn);
+        let p1 = projects::create(&ctx, "项目一", "#123456", None).unwrap();
+        let p2 = projects::create(&ctx, "项目二", "#654321", None).unwrap();
         let todo = todos::create(
-            &conn,
+            &ctx,
             &todos::NewTodo {
                 title: "冲突待办".into(),
                 project_id: Some(p2.id.clone()),
@@ -463,7 +464,7 @@ mod tests {
     #[test]
     fn independent_explicit_project_preserved_and_no_project_compat() {
         let (conn, agent, _) = setup();
-        let project = projects::create(&conn, "显式项目", "#123456", None).unwrap();
+        let project = projects::create(&crate::db::context(&conn), "显式项目", "#123456", None).unwrap();
         let (task, approval) = request_approval(
             &conn,
             &DispatchRequest {
@@ -534,7 +535,7 @@ mod tests {
         assert_eq!(again.status, "queued");
         assert_eq!(crate::pi::turns::list_by_session(&conn, &exec_sid).unwrap().len(), 1);
 
-        let todo2 = todos::create(&conn, &todos::NewTodo { title: "第二个".into(), ..Default::default() }).unwrap();
+        let todo2 = todos::create(&crate::db::context(&conn), &todos::NewTodo { title: "第二个".into(), ..Default::default() }).unwrap();
         let (_t2, a2) = request_approval(&conn, &req(&agent, &todo2.id), SOURCE_MCP).unwrap();
         reject_task(&conn, &a2.id, "不派发").unwrap();
         let t2 = agent_tasks::get(&conn, &a2.task_id.unwrap()).unwrap();
@@ -604,7 +605,7 @@ mod tests {
         .unwrap()
         .id;
         let todo = todos::create(
-            &conn,
+            &crate::db::context(&conn),
             &todos::NewTodo {
                 title: "双进程任务".into(),
                 ..Default::default()
@@ -674,7 +675,7 @@ mod tests {
         .unwrap()
         .id;
         let todo = todos::create(
-            &conn,
+            &crate::db::context(&conn),
             &todos::NewTodo {
                 title: "并发任务".into(),
                 ..Default::default()

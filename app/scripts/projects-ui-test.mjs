@@ -60,8 +60,8 @@ function installMocks() {
   window.retiredCalls = [];
   const calls = window.calls = [];
   window.fixture = { projects, boards, tasks, decisions, records, folders };
-  window.Views.pano = { render: async () => {} };
-  window.Views.settings = { render: async () => {} };
+  window.Views.pano = { render: async () => true };
+  window.Views.settings = { render: async () => true };
   window.TaskPanel = {
     isOpen: () => false, refresh: () => {},
     create: (opts) => calls.push(['open-create', opts]),
@@ -96,8 +96,10 @@ function installMocks() {
         p.archived = args.archived;
         return p;
       }
-      case 'list_link_folders': return scoped(folders, args.projectId);
-      case 'list_links': return args.folderId === 'f' ? [{id:'l1', title:'试用说明', url:'https://example.invalid/demo'}] : [];
+      case 'get_project_materials': return {
+        folders: args.projectId ? scoped(folders, args.projectId) : folders.filter(f => !f.parent_id),
+        links: args.projectId === 'p1' ? [{id:'l1', folder_id:'f', title:'试用说明', url:'https://example.invalid/demo'}] : [],
+      };
       case 'search_notes': return scoped(records, args.projectId);
       case 'list_decisions': return scoped(decisions, args.projectId).filter((d) => !args.status || args.status === d.status);
       case 'list_todos_range': {
@@ -116,32 +118,39 @@ function installMocks() {
         return args.input;
       case 'delete_todo':
       case 'restore_todo':
+        if (name === 'delete_todo' && args.expected?.id !== args.id) throw Error('删除缺少快照');
         calls.push([name, args.id]);
         find(args.id).deleted = name === 'delete_todo';
         return find(args.id);
-      case 'set_todo_status': {
-        calls.push([name, args]);
+      case 'set_todo_status':
+      case 'complete_todo': {
+        calls.push([name, structuredClone(args)]);
         const t = find(args.id);
-        t.status = args.status;
+        if (!args.expected || args.expected.id !== t.id) throw Error('缺少快照');
+        const target = name === 'set_todo_status' ? args.status : (args.done ? 'done' : 'todo');
+        if (window.completeBeforeWrite) {
+          window.completeBeforeWrite = false;
+          Object.assign(t, {status:'done', done:true, done_at:'2025-01-02 12:00:00'});
+        }
+        if (t.status === target) return {task: structuredClone(t), applied: false};
+        if (args.expected.status !== t.status) throw Error('任务已被更新');
+        t.status = target;
         t.done = t.status === 'done';
         t.done_at = t.done ? U.todayStr() + ' 11:00:00' : null;
-        return t;
-      }
-      case 'toggle_todo': {
-        const t = find(args.id);
-        calls.push([name, t.id]);
-        t.status = t.done ? 'todo' : 'done';
-        t.done = !t.done;
-        t.done_at = t.done ? U.todayStr() : null;
-        return t;
+        return {task: structuredClone(t), applied: true};
       }
       case 'schedule_todo':
-        calls.push([name, args]);
+        if (args.expected?.id !== args.id) throw Error('排期缺少快照');
+        calls.push([name, structuredClone(args)]);
         find(args.id).start_date = args.date;
         return find(args.id);
       case 'reorder_todos':
-        calls.push([name, args]);
-        args.ids.forEach((id, i) => { find(id).sort_order = i; });
+        for (const pos of args.order) {
+          if (Object.keys(pos).sort().join(',') !== 'board_id,id,project_id,sort_order' ||
+              pos.sort_order !== find(pos.id).sort_order) throw Error('排序缺少原位次');
+        }
+        calls.push([name, structuredClone(args)]);
+        args.order.forEach(({id}, i) => { find(id).sort_order = i; });
         return null;
       default: throw new Error('测试不允许调用 ' + name);
     }
@@ -163,7 +172,7 @@ try {
     const file = path.join(ui, href);
     if (fs.existsSync(file)) await page.addStyleTag({path:file});
   }
-  for (const file of ['util', 'icons', 'api', 'dialog', 'views/board', 'views/project', 'app']) {
+  for (const file of ['util', 'icons', 'api', 'dialog', 'revision', 'workspace', 'catalog', 'app', 'views/board', 'views/project']) {
     await page.addScriptTag({path:path.join(ui, 'js', file + '.js')});
   }
   await page.evaluate(installMocks);
@@ -182,11 +191,17 @@ try {
     assert.deepEqual(errors, []);
   }
   const last = () => page.evaluate(() => window.calls.at(-1));
+  const assertMove = async (id, from, to) => {
+    const [name, args] = await last();
+    assert.equal(name, 'set_todo_status');
+    assert.deepEqual([args.id, args.expected.id, args.expected.status, args.status], [id,id,from,to]);
+    assert(args.expected.title && args.expected.project_id);
+  };
   const task = (id) => `.kb-card[data-todo-id="${id}"]`;
   const project = (id) => `.p-card[data-project-id="${id}"] [data-act="open"]`;
   const choose = (id) => el('#proj-switch').selectOption(id);
   const size = (width, height) => page.setViewportSize({width, height});
-  await page.waitForFunction(() => !!window.App?.state.projects.length);
+  await page.waitForFunction(() => !!window.App?.catalog.projects.length);
   await click('.nav[data-view="project"]');
   await el(project('p1')).waitFor();
   assert.equal(await el('#proj-grid .p-card').count(), 3);
@@ -287,12 +302,12 @@ try {
   assert.equal(await el(task('t2')+' [data-act="move"]').innerText(),'开始');
   await click(task('t2')+' [data-act="move"]');
   await el('.kcol[data-status="doing"] '+task('t2')).waitFor();
-  assert.deepEqual(await last(), ['set_todo_status',{id:'t2',status:'doing'}]);
+  await assertMove('t2','todo','doing');
   assert.equal(await page.evaluate(() => window.fixture.tasks.find((t) => t.id==='t2').project_id),'p2');
   await click(task('t2')+' [data-act="more"]');
   await click(task('t2')+' [data-act="return"]');
   await el('.kcol[data-status="todo"] '+task('t2')).waitFor();
-  assert.deepEqual(await last(), ['set_todo_status',{id:'t2',status:'todo'}]);
+  await assertMove('t2','doing','todo');
   assert.equal(await el('.dlg-overlay').count(),0);
   assert.equal(await page.evaluate(() => fixture.tasks.find(t => t.id==='t2').assigned_agent_id),'a1');
   await click(task('t2')+' [data-act="more"]');
@@ -304,7 +319,10 @@ try {
   const tomorrow = await page.evaluate(() => U.D(1));
   await el('.dlg-overlay input').fill(tomorrow);
   await click('.dlg-overlay [data-act="ok"]');
-  assert.deepEqual(await last(), ['schedule_todo', {id:'t3',date:tomorrow}]);
+  const [scheduleCommand, schedule] = await last();
+  assert.equal(scheduleCommand, 'schedule_todo');
+  assert.deepEqual([schedule.id, schedule.date, schedule.expected.id, schedule.expected.start_date],
+    ['t3', tomorrow, 't3', await page.evaluate(() => U.D(0))]);
   await click('.k-fold');
   assert.equal(await el(task('t6')).count(), 1);
   // 拖拽时的外部刷新不能替换被拖动的 DOM，松手后恢复同步。
@@ -321,9 +339,9 @@ try {
     window.dragItem.dispatchEvent(new DragEvent('dragend', {dataTransfer:window.transfer}));
   });
   await el('.kcol[data-status="doing"] '+task('t4')).waitFor();
-  assert.deepEqual(await last(), ['set_todo_status',{id:'t4',status:'doing'}]);
+  await assertMove('t4','todo','doing');
   await click(task('t4')+' [data-act="move"]');
-  assert.deepEqual(await last(), ['set_todo_status',{id:'t4',status:'done'}]);
+  await assertMove('t4','doing','done');
   await el('.kcol[data-status="done"] '+task('t4')).waitFor();
   assert.deepEqual(await page.evaluate(() => {
     const {assigned_agent_id,session_id} = fixture.tasks.find(t => t.id === 't4');
@@ -339,6 +357,15 @@ try {
   await click('#wb-toast button');
   await el(task('t3')).waitFor();
   assert.deepEqual(await last(), ['restore_todo','t3']);
+  await page.evaluate(() => { window.completeBeforeWrite = true; });
+  await click(task('t2')+' .cb');
+  await el('.kcol[data-status="done"] '+task('t2')).waitFor();
+  const [command, data] = await last();
+  assert.deepEqual([command,data.id,data.done,data.expected.status],['complete_todo','t2',true,'todo']);
+  assert.equal(await page.evaluate(() => fixture.tasks.find(t=>t.id==='t2').done_at),'2025-01-02 12:00:00');
+  await click(task('t2')+' .cb');
+  await el('.kcol[data-status="todo"] '+task('t2')).waitFor();
+  assert.equal((await last())[1].done,false);
   await click('.nav[data-view="project"]');
   await click(project('old'));
   assert.equal(await el('#proj-todo-add-btn').isVisible(), false);

@@ -14,6 +14,7 @@ mod backup_tests;
 mod backup_integration_tests;
 pub mod commands;
 pub mod db;
+pub mod desktop;
 pub mod domain;
 pub mod export;
 pub mod mcp;
@@ -21,6 +22,7 @@ pub mod pi;
 pub mod reminder;
 pub mod skill_commands;
 mod startup;
+pub mod sync;
 pub mod tray;
 
 use commands::AppState;
@@ -214,15 +216,10 @@ pub fn run() {
                         .blocking_show();
                     std::process::exit(1);
                 }
-                // skill 首启种子（Slice 1）：逐文件补齐缺失的预置 skill（永不覆盖用户文件）。
-                // 失败不阻断启动（skill 是增强项，不像 DB 那样致命），只记 workbench.log。
                 Ok(conn) => {
                     // 主窗口位置/尺寸恢复（仅 main）：settings 校验 + 多屏离屏纠正；
                     // 坏值保持 tauri.conf 默认。恢复早于用户可见交互。
                     restore_main_window(app.handle(), &conn);
-                    if let Err(e) = domain::skills::ensure_seeded(&conn) {
-                        log_line(&format!("skill 首启种子写入失败（不影响启动）：{e:#}"));
-                    }
                     // hello-world demo 插件种子（P2 加载器验收）：同「补齐缺失、永不覆盖」语义。
                     if let Err(e) = domain::plugins::ensure_seeded(&conn) {
                         log_line(&format!("demo 插件种子写入失败（不影响启动）：{e:#}"));
@@ -234,6 +231,7 @@ pub fn run() {
             // 兜底；失败只记 workbench.log 不阻断启动（backup.rs 内全兜底）。
             let backup_db_path = db_path.clone();
             std::thread::spawn(move || db::backup::run_auto_backup(&backup_db_path));
+            sync::launch(db_path.clone());
 
             // 仅监听本地 revision，及时刷新外部 MCP 带来的变化。
             // 不启动模型宿主、任务调度器或会话恢复，也不改动旧任务状态。
@@ -245,7 +243,7 @@ pub fn run() {
                     loop {
                         std::thread::sleep(std::time::Duration::from_millis(1000));
                         let Ok(c) = db::connect(&watch_db) else { continue };
-                        let Ok(rev) = pi::revision::current(&c) else { continue };
+                        let Ok(rev) = db::revision::current(&c) else { continue };
                         if rev != last {
                             if last >= 0 {
                                 use tauri::Emitter;
@@ -311,7 +309,6 @@ pub fn run() {
             commands::list_todos_page,
             commands::create_todo,
             commands::update_todo,
-            commands::toggle_todo,
             commands::set_todo_status,
             commands::reorder_todos,
             commands::delete_todo,
@@ -320,6 +317,7 @@ pub fn run() {
             commands::list_backlog,
             commands::get_backlog_count,
             commands::schedule_todo,
+            commands::list_calendar_note_dates,
             commands::list_notes_by_date,
             commands::add_quick_note,
             commands::update_quick_note,
@@ -360,6 +358,7 @@ pub fn run() {
             commands::get_export_dir,
             commands::set_export_dir,
             commands::backup_now,
+            commands::workspace_sync,
             commands::seed_demo,
             commands::list_projects,
             commands::create_project,
@@ -367,26 +366,30 @@ pub fn run() {
             commands::archive_project,
             commands::delete_project,
             commands::reorder_projects,
-            commands::list_link_folders,
-            commands::create_link_folder,
-            commands::update_link_folder,
-            commands::delete_link_folder,
-            commands::list_links,
-            commands::create_link,
-            commands::update_link,
-            commands::delete_link,
-            commands::restore_link,
-            commands::open_link,
+            commands::materials::get_project_materials,
+            commands::materials::list_link_folders,
+            commands::materials::create_link_folder,
+            commands::materials::update_link_folder,
+            commands::materials::delete_link_folder,
+            commands::materials::list_links,
+            commands::materials::create_link,
+            commands::materials::update_link,
+            commands::materials::delete_link,
+            commands::materials::restore_link,
+            commands::materials::open_link,
             commands::list_plugins,
             commands::read_plugin_entry,
             commands::open_plugins_dir,
             commands::get_migration_report,
+            skill_commands::skill_catalog,
+            skill_commands::propose_skill_template,
+            skill_commands::open_skills_dir,
             skill_commands::list_skill_proposals,
             skill_commands::preview_skill_revision,
             skill_commands::apply_skill_revision,
             skill_commands::recover_skill_transactions,
             skill_commands::ensure_skill_reference_proposal,
-            pi::commands::get_change_revision,
+            desktop::get_change_revision,
         ])
         .build(tauri::generate_context!());
     match app {

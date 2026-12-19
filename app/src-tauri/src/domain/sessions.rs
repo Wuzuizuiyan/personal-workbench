@@ -236,6 +236,7 @@ mod tests {
     #[test]
     fn create_validates_references() {
         let (conn, agent_id) = setup();
+        let ctx = crate::db::context(&conn);
         assert!(create(&conn, &new_session("no-such")).is_err());
         assert!(
             create(&conn, &NewSession { project_id: Some("no-such".into()), ..new_session(&agent_id) })
@@ -245,9 +246,9 @@ mod tests {
             create(&conn, &NewSession { todo_id: Some("no-such".into()), ..new_session(&agent_id) })
                 .is_err()
         );
-        let project = crate::domain::projects::create(&conn, "项目", "#c2843a", None).unwrap();
+        let project = crate::domain::projects::create(&ctx, "项目", "#c2843a", None).unwrap();
         let todo = crate::domain::todos::create(
-            &conn,
+            &ctx,
             &crate::domain::todos::NewTodo { title: "t".into(), ..Default::default() },
         )
         .unwrap();
@@ -268,7 +269,7 @@ mod tests {
             &crate::domain::agents::NewAgent { name: "Other".into(), kind: "cli".into(), ..Default::default() },
         )
         .unwrap();
-        let project = crate::domain::projects::create(&conn, "项目", "#c2843a", None).unwrap();
+        let project = crate::domain::projects::create(&crate::db::context(&conn), "项目", "#c2843a", None).unwrap();
         let s1 = create(&conn, &new_session(&agent_id)).unwrap();
         let s2 = create(&conn, &new_session(&agent_id)).unwrap();
         let s3 = create(

@@ -1,0 +1,266 @@
+//! Exercise both concrete routers via the real MCP transport, entirely in memory.
+use super::*;
+use serde_json::{json, Value};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
+
+async fn rpc(io: &mut BufReader<DuplexStream>, id: i32, method: &str, params: Value) -> Value {
+    let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    io.get_mut()
+        .write_all(format!("{msg}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), io.read_line(&mut line))
+        .await
+        .expect("MCP request timed out")
+        .unwrap();
+    let message: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(message["id"], id, "{message}");
+    assert!(message["result"].is_object(), "{message}");
+    message["result"].clone()
+}
+
+async fn start(srv: WorkbenchMcp) -> (BufReader<DuplexStream>, tokio::task::JoinHandle<()>) {
+    let (client, server) = tokio::io::duplex(65536);
+    let handle = tokio::spawn(async move {
+        let running = srv.serve(tokio::io::split(server)).await.unwrap();
+        let _ = running.waiting().await;
+    });
+    let mut io = BufReader::new(client);
+    rpc(
+        &mut io,
+        1,
+        "initialize",
+        json!({
+            "protocolVersion":"2025-06-18", "capabilities":{},
+            "clientInfo":{"name":"desktop-test","version":"1"}
+        }),
+    )
+    .await;
+    let ready = json!({"jsonrpc":"2.0", "method":"notifications/initialized"});
+    io.get_mut()
+        .write_all(format!("{ready}\n").as_bytes())
+        .await
+        .unwrap();
+    (io, handle)
+}
+
+async fn stop(io: BufReader<DuplexStream>, handle: tokio::task::JoinHandle<()>) {
+    drop(io);
+    tokio::time::timeout(std::time::Duration::from_secs(5), handle)
+        .await
+        .expect("MCP did not stop")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn project_index_links_roundtrip_through_the_transport() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("wb.db");
+    let db = db::open_initialized(&path).unwrap();
+    let root = dir.path().join("skills");
+    db.execute(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('skills.dir', ?1)",
+        [root.display().to_string()],
+    )
+    .unwrap();
+    let project = projects::create(&db.context(), "星屑 #100%", "#315470", None).unwrap();
+    let stem = "规则 #100% (保留%20)";
+    let project_dir = root.join("projects").join(&project.name);
+    std::fs::create_dir_all(&project_dir).unwrap();
+    for (folder, scope) in [(&root, "global"), (&project_dir, project.name.as_str())] {
+        let body = format!(
+            "# Skill：{stem}\n\n> name: {stem}\n> class: 参考类\n> scope: {scope}\n> version: v1.0\n> status: active\n> updated: 2026-12-20\n> inject: never\n\n## 用途\n\n正文 {scope}\n"
+        );
+        std::fs::write(folder.join(format!("{stem}.md")), body).unwrap();
+    }
+    drop(db);
+
+    let (mut io, handle) = start(WorkbenchMcp::new(path, None)).await;
+    let index = rpc(
+        &mut io,
+        2,
+        "resources/read",
+        json!({"uri":format!("workbench://project-skills/{}", project.id)}),
+    )
+    .await;
+    let md = index["contents"][0]["text"].as_str().unwrap();
+    let links: Vec<_> = md
+        .split('`')
+        .filter(|s| s.starts_with("workbench://"))
+        .collect();
+    assert_eq!(links.len(), 2, "{md}");
+    let mut scopes = Vec::new();
+    for (i, uri) in links.iter().enumerate() {
+        let expected = if uri.starts_with("workbench://project-skill/") {
+            assert!(
+                uri.starts_with(&format!("workbench://project-skill/{}/", project.id)),
+                "{uri}"
+            );
+            project.name.as_str()
+        } else {
+            assert!(uri.starts_with("workbench://skill/"), "{uri}");
+            "global"
+        };
+        assert!(uri.contains("%2520"), "{uri}");
+        let body = rpc(&mut io, i as i32 + 3, "resources/read", json!({"uri":uri})).await;
+        let text = body["contents"][0]["text"].as_str().unwrap();
+        assert!(text.contains(&format!("正文 {expected}")), "{text}");
+        scopes.push(expected);
+    }
+    assert!(scopes.contains(&"global") && scopes.contains(&project.name.as_str()));
+    stop(io, handle).await;
+}
+
+async fn create_via_mcp(srv: WorkbenchMcp, title: &str) -> model::Todo {
+    let (mut io, handle) = start(srv).await;
+    let all = rpc(&mut io, 2, "tools/list", json!({})).await;
+    assert_eq!(all["tools"].as_array().unwrap().len(), 42);
+    let local = rpc(
+        &mut io,
+        3,
+        "tools/call",
+        json!({
+            "name":"get_setting", "arguments":{"key":"export_dir"}
+        }),
+    )
+    .await;
+    assert!(local["structuredContent"]["value"]
+        .as_str()
+        .unwrap()
+        .ends_with("exports"));
+    let shared = rpc(
+        &mut io,
+        4,
+        "tools/call",
+        json!({
+            "name":"create_todo", "arguments":{"title":title}
+        }),
+    )
+    .await;
+    let status = rpc(
+        &mut io,
+        5,
+        "resources/read",
+        json!({"uri":"workbench://status"}),
+    )
+    .await;
+    assert!(status["contents"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("工作台概览"));
+    stop(io, handle).await;
+    serde_json::from_value(shared["structuredContent"].clone()).unwrap()
+}
+
+/// V5 S7：MCP 侧会话来源回填——带会话上下文（env 继承而来）的实例 create_todo
+/// 回填 todos.session_id；无上下文恒 NULL（普通 MCP 行为不变）；工具参数面不变。
+#[tokio::test]
+async fn create_todo_backfills_session_context() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let path = tmp.path().join("wb.db");
+    let c = db::open_initialized(&path).unwrap();
+    // 导出目录必须显式指到临时目录，否则联动导出会写默认「文档/个人工作台」
+    c.execute(
+        "INSERT INTO settings (key, value) VALUES ('export_dir', ?1)",
+        rusqlite::params![tmp.path().join("exports").display().to_string()],
+    )
+    .unwrap();
+    let agent = crate::domain::agents::create_legacy_for_test(
+        &c,
+        &crate::domain::agents::NewAgent {
+            name: "Example".into(),
+            kind: "cli".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let sid = crate::domain::sessions::create(
+        &c,
+        &crate::domain::sessions::NewSession {
+            agent_id: agent.id,
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .id;
+    drop(c);
+
+    // 会话上下文（生产路径 = run_stdio 从 WORKBENCH_SESSION_ID 解析并校验）
+    let srv = WorkbenchMcp::new(path.clone(), Some(sid.clone()));
+    let t = create_via_mcp(srv, "会话里自建的事项").await;
+    assert_eq!(
+        t.session_id.as_deref(),
+        Some(sid.as_str()),
+        "create_todo 回填来源会话"
+    );
+
+    // 无上下文：普通 MCP 调用不标来源
+    let srv2 = WorkbenchMcp::new(path.clone(), None);
+    let plain = create_via_mcp(srv2, "普通待办").await;
+    assert!(plain.session_id.is_none());
+
+    // 反查查询面（idx_todos_session）：仅会话内自建的待办在列
+    let c = db::connect(&path).unwrap();
+    let rows = crate::domain::todos::list_by_session(&c, &sid).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id, t.id);
+}
+
+/// 结构化输出回归（2026-10-14）：tools/list 的全部工具 outputSchema 顶层 `type` 必须是
+/// `object`——rmcp 按返回类型 `Json<T>` 自动生成 outputSchema，裸 `Vec<T>` / `Option<T>`
+/// 会生成顶层 array / ["string","null"]，被严格客户端判 invalid 致整 server
+/// unavailable（历史根因）；列表返回一律经 `Items<T>` / `SettingValue` 包装。
+#[test]
+fn tool_output_schemas_are_object() {
+    let srv = WorkbenchMcp::new(PathBuf::from("unused.db"), None);
+    let tools = srv.routes.list_all();
+    assert!(tools.windows(2).all(|p| p[0].name < p[1].name));
+    assert!(tools.iter().all(|tool| srv.get_tool(&tool.name).is_some()));
+    assert_eq!(tools.len(), 42, "工具面变化时同步本断言与 mcp-api.md");
+    for name in [
+        "dispatch_task",
+        "assign_todo_agent",
+        "dispatch_business_task",
+    ] {
+        assert!(
+            !tools.iter().any(|t| t.name == name),
+            "不能再向内置助理派发：{name}"
+        );
+    }
+    for name in [
+        "list_agents",
+        "list_agent_tasks",
+        "get_agent_task",
+        "cancel_task",
+        "get_work_focus",
+        "create_decision",
+        "resolve_decision",
+        "create_todo",
+        "write_report_section",
+    ] {
+        assert!(
+            tools.iter().any(|t| t.name == name),
+            "缺少工作台接口：{name}"
+        );
+    }
+    assert!(
+        tools
+            .iter()
+            .all(|t| !t.name.contains("approve") && !t.name.contains("grant")),
+        "MCP 不得暴露 approve/grant"
+    );
+    for t in &tools {
+        let schema = t
+            .output_schema
+            .as_ref()
+            .unwrap_or_else(|| panic!("工具 {} 缺 outputSchema", t.name));
+        assert_eq!(
+            schema.get("type").and_then(|v| v.as_str()),
+            Some("object"),
+            "工具 {} 的 outputSchema 顶层 type 非 object：{}",
+            t.name,
+            serde_json::to_string(schema).unwrap()
+        );
+    }
+}

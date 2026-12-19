@@ -11,6 +11,7 @@
 //! - agent_id 只接受安全字符（UUID / 简单 id），拒绝路径分隔符与 `.`/`..`。
 //! - auth 与 sessions 互不包含；queue 只放输入引用，正文不进 SQLite。
 
+#[cfg(not(test))]
 use crate::db;
 use std::path::{Path, PathBuf};
 

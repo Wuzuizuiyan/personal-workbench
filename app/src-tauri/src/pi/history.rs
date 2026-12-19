@@ -546,7 +546,7 @@ pub fn message_to_todo(
         session_id, message_id, msg.content
     );
     todos::create(
-        conn,
+        &crate::db::context(conn),
         &todos::NewTodo {
             title: title.to_string(),
             note: Some(note),

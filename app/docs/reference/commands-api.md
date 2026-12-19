@@ -1,11 +1,11 @@
 # Tauri Command API 参考
 
 > status: active
-> updated: 2026-12-18
+> updated: 2026-12-20
 
 
-> **0.3.0 · 主窗口 94 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
-> 业务命令在 `commands.rs`，跨进程修订号在 `pi/commands.rs`，Skill 审校在 `skill_commands.rs`，备份恢复在 `backup_commands.rs`。仅创建 `main` 窗口。
+> **0.4.0 · 主窗口 99 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
+> 业务命令在 `commands.rs` 和 `commands/materials.rs`，跨进程修订号在 `desktop.rs`，Skill 审校在 `skill_commands.rs`，备份恢复在 `backup_commands.rs`。仅创建 `main` 窗口。
 > 0.3.0 已移除助理、会话窗、模型配置、授权和派发命令。外部 AI 的 42 个工具与 7 个资源见 [MCP 接口](./mcp-api.md)。
 > 前端封装：`src-ui/js/api.js`（所有 `invoke` 都经此层，统一错误提示）。
 > 返回的 DTO 字段见 [`data-model.md §7`](./data-model.md)。
@@ -19,39 +19,39 @@
 - **返回类型**：成功 `Ok(T)`，失败 `Err(String)`（前端 toast 提示）。
 - **AppState**：`{ db_path: PathBuf }`，由 `lib.rs` 在启动时 `.manage()` 注入；命令通过 `State<AppState>` 取用。
 - **连接管理**　数据命令通过 `db::connect` 取得带访问保护的短连接，允许 GUI 与 `--mcp` 并发。恢复期间遵守维护门。
-- **写后联动导出**：`export_after(state, dates)`——写命令调用，去重后逐条走 `export::markdown::export_after_dates`（导出该日的日/周/月/**季/年**五个文件）；失败只记日志不阻断（GUI → `workbench.log`）。**MCP 侧共用同一实现**（见 [`mcp-api.md`](./mcp-api.md)）。
+- **写后联动导出**　相关写命令提交后经 `refresh_reports` 调用 `export::markdown::refresh`。按变更类型确定受影响的日期或报告周期，同一批中的相同周期只写一次。单个文件失败会记入 `workbench.log`，不回滚业务数据，继续导出其余文件。[本机 MCP](./mcp-api.md) 共用这套规则。
 - **命令名 ↔ 前端**：Tauri 命令名 `snake_case`，前端 `api.js` 暴露 `camelCase` 方法（一一对应，见 §5）。
 
 ---
 
-## 2. 分组索引（13 组 / 94 个）
+## 2. 分组索引（13 组 / 99 个）
 
 | 组 | 数量 | 命令 |
 |---|---|---|
 | 板块 | 9 | list_boards, list_boards_progress, list_board_open_counts, create_board, update_board, archive_board, delete_board, set_board_manual_progress, reorder_boards |
-| 待办 | 17 | get_todo, list_todos_by_date, list_todos_for_day, list_calendar_todos, list_todos_range, list_todos_page, create_todo, update_todo, toggle_todo, set_todo_status, reorder_todos, delete_todo, restore_todo, complete_todo, list_backlog, get_backlog_count, schedule_todo |
-| 随手记 | 6 | list_notes_by_date, add_quick_note, update_quick_note, delete_quick_note, restore_quick_note, search_notes |
+| 待办 | 16 | get_todo, list_todos_by_date, list_todos_for_day, list_calendar_todos, list_todos_range, list_todos_page, create_todo, update_todo, set_todo_status, reorder_todos, delete_todo, restore_todo, complete_todo, list_backlog, get_backlog_count, schedule_todo |
+| 随手记 | 7 | list_calendar_note_dates, list_notes_by_date, add_quick_note, update_quick_note, delete_quick_note, restore_quick_note, search_notes |
 | 待决定 | 6 | list_decisions, list_decisions_page, create_decision, note_to_decision, resolve_decision, drop_decision |
 | 里程碑 | 6 | list_milestones, create_milestone, update_milestone, complete_milestone, delete_milestone, restore_milestone |
 | 报告 | 4 | get_report, list_report_completions, append_report_section, get_day_bundle |
 | 全景 | 6 | get_work_focus, get_event_stream, get_pano_summary, get_pano_gantt, get_pano_macro, get_upcoming |
-| 导出 / 设置 / 完整备份 | 15 | export_report, export_today, export_all_json, get_setting, get_migration_report, set_setting, get_export_dir, set_export_dir, backup_now, seed_demo, create_full_backup, preview_backup_file, restore_full_backup, backup_progress, cancel_backup_wait |
+| 导出 / 设置 / 同步 / 完整备份 | 16 | workspace_sync, export_report, export_today, export_all_json, get_setting, get_migration_report, set_setting, get_export_dir, set_export_dir, backup_now, seed_demo, create_full_backup, preview_backup_file, restore_full_backup, backup_progress, cancel_backup_wait |
 | 项目（V2） | 6 | list_projects, create_project, update_project, archive_project, delete_project, reorder_projects |
-| 链接文件夹 / 链接（V2） | 10 | list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link |
+| 链接文件夹 / 链接（V2） | 11 | get_project_materials, list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link |
 | 插件（P2 加载器，只读） | 3 | list_plugins, read_plugin_entry, open_plugins_dir |
 | 跨进程同步 | 1 | get_change_revision |
-| Skill 修订闸门（V8，仅 GUI） | 5 | list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
+| Skill 修订闸门（V8，仅 GUI） | 8 | skill_catalog, propose_skill_template, open_skills_dir, list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
 
-> 表内 94 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
+> 表内 99 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
 > 全景双模式新增 1 个：`get_pano_gantt`（时间条：42 天窗口待办跨度 + 里程碑按板块分组，见 §3.7）。
 > D2 S1 宏观里程碑视图（2026-10-15）新增 1 个：`get_pano_macro`（全景第三模式 `macro`：方向（板块）泳道 × 里程碑节点；无参、窗口策略内置（默认 12 月档）；**不消费项目过滤**，见 §3.7 尾注）。同批 `update_milestone` 扩可选 `phase` 入参（阶段 / 期次，V6 列，见 §3.6）。
 > 全景首屏重构（2026-10-14）新增 1 个：`list_todos_for_day`（日视图口径对外读口，全景「最近几天」未做/要做(今天) 区块消费，见 §3.2）。
 > 批 3 新增 6 个：`restore_todo / restore_quick_note / restore_milestone / restore_link`（C1 软删除撤销）、`complete_todo`（C2 done_at 回填）、`export_all_json`（全量 JSON 导出，当前实现见 §3.8）。
 > 0.3.0 弃用随旧仓库预设引入的 `get_agent_default_repo`，新版没有模型工作目录配置。
 > V3.1 S3 曾新增 `backup_now`（旧 C7 SQLite 滚动备份）；当前已改为完整备份兼容入口（旧 String 返回，见 §3.8），C7 滚动备份仅保留启动自动备份。
-> V3.1 S5 新增 1 个：`reorder_todos`（C8 看板列内排序：整列重编 `sort_order`；跨列落位排尾在 `set_todo_status` 内完成）。
+> V3.1 S5 引入 `reorder_todos`。现行命令只重排可见项，跨列移到未完成列尾由 `set_todo_status` 处理。
 > V3/V5 的助理、会话和密钥命令以及 V8/V9 的 Pi 命令已退役。历史签名见 §3.11、§3.12、§3.14 和 §3.16。
-> 「联动导出」列 ✅ 表示写入后关联日期调用 `export_after`。
+> 「联动导出」列 ✅ 表示该操作可在提交后触发报告刷新，具体日期与条件见各行。
 
 ---
 
@@ -72,7 +72,7 @@
 
 > 校验：名称非空、颜色 `#rrggbb`、`pct ∈ 0..=100`；删除时若板块下有待办/里程碑/随手记/待决定则拒绝（提示先归档）。`set_board_manual_progress(pct=None)` 恢复自动。
 
-### 3.2 待办（14）
+### 3.2 待办（13 个基础命令，其余见查询接口）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
@@ -81,33 +81,35 @@
 | `list_todos_for_day` | `date: String` | `Vec<Todo>` | — | `api.listTodosForDay` |
 | `list_todos_range` | `from, to: String, board_id: Option<String>, include_backlog: Option<bool>, project_id: Option<String>, keyword: Option<String>` | `Vec<Todo>` | — | `api.listTodosRange` |
 | `create_todo` | `input: NewTodo` | `Todo` | ✅ 变更后 start/due/done_at + today（`todos::export_dates`） | `api.createTodo` |
-| `update_todo` | `id: String, patch: TodoPatch, expected?: Todo` | `Todo` | ✅ 变更前后 start/due/done_at + today（改期覆盖旧/新日、周、月）。可传最近读取的完整快照，事务内不匹配则拒绝 | `api.updateTodo` |
-| `toggle_todo` | `id: String` | `Todo` | ✅ 变更前后 start/due/done_at + today | `api.toggleTodo` |
-| `set_todo_status` | `id, status: String` | `Todo` | ✅ 变更前后 start/due/done_at + today | `api.setTodoStatus` |
-| `reorder_todos` | `status: String, board_id: Option<String>, ids: Vec<String>` | `()` | — | `api.reorderTodos` |
-| `delete_todo` | `id: String` | `()` | ✅ 删除前 start/due/done_at + today（after 无） | `api.deleteTodo` |
+| `update_todo` | `id: String, patch: TodoPatch, expected: Todo` | `Todo` | ✅ 变更前后 start/due/done_at + today（覆盖日、周、月、季、年）。须传最近读取的完整快照，事务内不匹配则拒绝 | `api.updateTodo` |
+| `set_todo_status` | `id, status: String, expected: Todo` | `TodoTransition` | ✅ 实际变更时导出前后日期及今天 | `api.setTodoStatus(expected, status)` |
+| `reorder_todos` | `status: String, board_id: Option<String>, order: Vec<TodoPosition>` | `()` | — | `api.reorderTodos` |
+| `delete_todo` | `id: String, expected: Todo` | `()` | ✅ 删除前 start/due/done_at + today（after 无） | `api.deleteTodo` |
 | `restore_todo` | `id: String` | `Todo` | ✅ 恢复后 start/due/done_at + today | `api.restoreTodo` |
-| `complete_todo` | `id: String, done: Option<bool>, done_at: Option<String>` | `Todo` | ✅ 变更前后 start/due/done_at + today（完成撤销/改完成日） | `api.completeTodo` |
+| `complete_todo` | `id: String, done: bool, done_at: Option<String>, expected: Todo` | `TodoTransition` | ✅ 实际变更时导出前后日期及今天 | `api.completeTodo(expected, done, doneAt)` |
 | `list_backlog` | `board_id: Option<String>, project_id: Option<String>` | `Vec<Todo>` | — | `api.listBacklog` |
-| `schedule_todo` | `id: String, date: Option<String>` | `Todo` | ✅ 变更前后 start/due/done_at + today | `api.scheduleTodo` |
+| `schedule_todo` | `id: String, date: Option<String>, expected: Todo` | `Todo` | ✅ 变更前后 start/due/done_at + today | `api.scheduleTodo` |
 
-> `NewTodo`（`domain/todos.rs`）= `{ title, board_id?, milestone_id?, project_id?, note?, start_date?, due_date? }`；`start_date` / `due_date` 只收规范 `YYYY-MM-DD`；`start_date` 缺省即进 backlog。
-> `toggle_todo` 用**原子 SQL**（`done = 1 - done` + CASE 同语句收敛 done_at/status）避免双击/跨进程（GUI × --mcp）读写竞态——契约「GUI 主线程串行、跨进程靠原子 SQL」。
-> `set_todo_status`（V2，S3）：三态看板写入口，`status ∈ todo|doing|done`；done 同步写 `done_at`，改回清除。全库 done/status 直写仅三个函数：`set_status` / `set_done`（语义写入点，互调收敛）+ `toggle`（受限原子路径），static-check D7 白名单兜底。
+> `NewTodo`（`workbench-core/src/domain/todos.rs`）= `{ title, board_id?, milestone_id?, project_id?, note?, start_date?, due_date? }`；`start_date` / `due_date` 只收规范 `YYYY-MM-DD`；`start_date` 缺省即进 backlog。
+> `TodoTransition` 返回 `{ task: Todo, applied: bool }`。两种操作均须带上用户所见的完整快照。目标已达成时返回当前记录和 `applied=false`，不改完成时间，不提供撤销。若目标尚未达成且内容已变化，则拒绝写入并由界面重读。
+> `set_todo_status` 负责看板移列和详情状态操作。复选框显式设定 `complete_todo` 的 `done`。两者在 `todos::transition` 内一次写入状态、完成位、完成时间及位次，由 D7 检查。
 > 看板拖入「进行中」只改变普通待办状态和列内排序。即使存量待办还有 `assigned_agent_id`，也不会生成派发请求、执行任务或新审批。历史关联继续保留。
-> `reorder_todos`（V3.1 S5，C8）：看板**列内**排序写入口——`ids` 为该列（`status` 三态 + `board_id` 板块域，None = 全部板块）按新顺序排列的全量 id 列表，单事务把整列 `sort_order` 重编为 0,1,2…（规避中值/小数精度）。每个 id 必须属于该列（未删除），重复/越列/越板块一律校验拒绝、零写入；不做成员数对齐，归档项目等前端隐藏项不阻断排序。**跨列**拖拽的落位不走来命令：`set_todo_status` 在 status 实际变化时把卡片排到目标列尾（同列重复调用不挪动 sort_order，保持幂等）；新建待办（`create_todo`）同样落到待办列尾。已完成列按完成时间排序展示，不参与列内落点。只写 `sort_order`，报告 A 层聚合口径零影响 → 不联动导出。
-> `restore_todo`（批 3，C1）：软删除撤销——翻回 `deleted` 位 + 更新 `updated_at`；对未删除行是幂等空操作。删除交互从确认弹窗改为删除后 toast 内嵌「撤销」。
-> `complete_todo`（批 3，C2 / 开放问题 #10）：定向完成/取消（与 toggle 的翻转语义互补），可选回填 `done_at`——先经 `db::normalize_timestamp` 无歧义归一（`YYYY-M-D`、`YYYY/M/D`、`YYYY.M.D`、`YYYY年M月D日`、`T` 分隔、省略秒等；日期简写补 12:00:00），**仅允许过去/当前时刻**（未来日期拒绝），省略 = 当前时间；`MM/DD/YYYY`、带时区、自然语言等歧义写法不猜、拒绝。校验唯一落在领域层 `todos::parse_done_at`，GUI 已完成待办的编辑对话框可改「完成时间」。A 层聚合口径不变（完成数仍按 `done_at` 归属周期）。
+> `reorder_todos` 接受按新顺序排列的可见任务。`TodoPosition` 携带原来的 `id`、`board_id`、`project_id`、`sort_order`，不传标题和备注。后端在同一个写事务内核对每项的状态、归属和原位次，重复项、已删除项、越列、越板块或位置过期都会整批拒绝。只更新位次变化的行，隐藏项不参与。已完成列按完成时间展示，跨列走 `set_todo_status`。
+>
+> 桌面的编辑、排期和删除命令须附带用户看到的完整任务快照。事务内逐字段核对，任何差异都会拒绝并提示重新读取。写入成功后，导出使用本次事务取得的修改前后记录。MCP 保留原有参数兼容性。
+> `restore_todo`、`restore_quick_note`、`restore_milestone`、`restore_link` 在同一写事务中恢复并检查所属项目、板块或目录。归档不影响撤销。上级已删除时提示核对归属，回滚恢复、修订号和待发标记，不自动恢复上级。未删除行原样返回。任务对旧里程碑的引用仍按历史规则处理。
+> `complete_todo`：定向完成/取消，可选回填 `done_at`——先经 `db::normalize_timestamp` 无歧义归一（`YYYY-M-D`、`YYYY/M/D`、`YYYY.M.D`、`YYYY年M月D日`、`T` 分隔、省略秒等；日期简写补 12:00:00），**仅允许过去/当前时刻**（未来日期拒绝），首次完成且省略时取当前时间；`MM/DD/YYYY`、带时区、自然语言等歧义写法不猜、拒绝。校验唯一落在领域层 `todos::parse_done_at`，GUI 已完成待办的编辑对话框可改「完成时间」。A 层聚合口径不变（完成数仍按 `done_at` 归属周期）。
 > 待办写操作的联动导出统一经 `todos::export_dates(before, after)`：只把可解析日期交给导出链；历史脏值只记 `workbench.log` 并跳过，不会短路今天或其他有效周期（生产联动已含季/年，见 `export::markdown` 测试）。
 > `list_todos_range` / `list_backlog` 的 `project_id`（V2，S4）省略 = 全部，旧行为不变。
 > `list_todos_by_date`：**start-only 排期口径**（`todos::list_by_date`，仅 `start_date = date`）——全景「今日一行」与「最近几天·已做」同源，见 `data-model.md` §9（2026-10-14 修正：此前本行误记为日视图口径，代码实态一直是 start-only；日视图口径由 `list_todos_for_day` 承担）。
-> `list_todos_for_day`（全景首屏重构，2026-10-14）：日视图口径（`todos::list_for_day`）的显式对外读口——全景「最近几天」区块的 未做（往日）/ 要做（今天）消费；与 `list_todos_by_date` 并存不互改（口径并存原则同 B2 拍板）。
+> `list_todos_for_day`（全景首屏重构，2026-10-14）：日视图口径（`todos::list_for_day`）的显式对外读口——全景「最近几天」区块的 未做（往日）/ 要做（今天）消费；与 `list_todos_by_date` 并存不互改。
 > `schedule_todo(date=None)` = 退回 backlog。
 
 ### 3.3 随手记（6）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
+| `list_calendar_note_dates` | `from, to: String, project_id: Option<String>` | `Vec<String>` | 可见日期闭区间内有随手记的日期，去重升序，不读取正文 | `api.listCalendarNoteDates` |
 | `list_notes_by_date` | `date: String, project_id: Option<String>` | `Vec<QuickNote>` | — | `api.listNotesByDate` |
 | `add_quick_note` | `date, content: String, board_id: Option<String>, project_id: Option<String>` | `QuickNote` | ✅ `[date]` | `api.addQuickNote` |
 | `update_quick_note` | `id, content: String` | `QuickNote` | ✅ `[date]` | `api.updateQuickNote` |
@@ -144,8 +146,8 @@
 | `create_milestone` | `input: NewMilestone` | `Milestone` | — | `api.createMilestone` |
 | `update_milestone` | `id, title: Option<String>, target_date: Option<Option<String>>, phase: Option<Option<String>>` | `Milestone` | — | `api.updateMilestone` |
 | `complete_milestone` | `id: String, done: bool` | `Milestone` | ✅ `[done_date, 旧 done_date]` | `api.completeMilestone` |
-| `delete_milestone` | `id: String` | `()` | — | `api.deleteMilestone` |
-| `restore_milestone` | `id: String` | `Milestone` | — | `api.restoreMilestone` |
+| `delete_milestone` | `id: String` | `()` | ✅ 已达成时刷新原达成日 | `api.deleteMilestone` |
+| `restore_milestone` | `id: String` | `Milestone` | ✅ 已达成时刷新恢复的达成日 | `api.restoreMilestone` |
 
 > `NewMilestone` = `{ board_id, title, target_date?, phase? }`（`phase` = 阶段 / 期次自由文本，V6 增量列；trim 落库、空串 / 纯空白 = 未分期；见 [`data-model.md` §2.2/§2.18](./data-model.md)）。
 > `update_milestone` 的 `phase`（V6 / D2 S1）：**省略 = 不改、空串 = 清除**（哨兵同 `target_date`）；写语义单点在 `domain/milestones.rs::update`，GUI 与 MCP 两侧同参（MCP 两工具扩参但不新增工具）。
@@ -179,7 +181,7 @@
 > 事件流 6 类：`done_todo / note / milestone / decision / ai_report / ddl`；「今日 DDL」口径 = `due_date=今天 且未完成`（与提醒调度同函数 `todos::list_due_on`）。
 > `get_upcoming`（全景「接下来」区块）：明天到 `今天+days` 的未完成待办，命中 = `start_date` 或 `due_date` 落在 (今天, 今天+days]（backlog 两日期皆 NULL 自然排除）；排序 = 相关日期（落在区间内的那个，取早者）升序。
 > `get_pano_gantt`（时间条模式，窗口固定 42 天 = D(-7) → D(+34)）：行 = 窗口内命中的未完成待办（`start_date` 或 `due_date` 落窗，或跨度与窗口相交——两端都出窗但 `start < D(-7)` 且 `due > D(+34)` 的跨窗在办项也成行）＋ 窗口内完成的待办（`done_at` 落窗）；跨度 = start → due（单侧缺失单日退化、两侧皆无回退完成日、倒挂交换），出窗起止保留原值由前端裁剪绘制；`ddl` 标记只认原 `due_date`（退化出的 due 不算硬性截止）；按板块分组（板块序、未分板块殿后），里程碑 = `target_date` 落窗内（含 done 态）；`project_id` 生效时只留该项目行，里程碑只随「有该项目行的板块」出现（里程碑本体无项目列）。故事流（`get_event_stream`）不消费项目过滤，口径不变。
-> `get_pano_summary` 的 `pending_decisions`（悬而未决）与待决定列表 / 红点 / MCP `list_decisions` 同口径：同一 `decisions::list(Some("pending"), project_id)` 调用，`project_id` 生效时只含该项目（NULL 不出现）；排序 = pending 最陈旧在前（S3 统一）。2026-10-14 拍板修复「全景全量 vs 列表过滤」的分裂（此前写死 None + 本地重排/截断）。
+> `get_pano_summary` 的 `pending_decisions`（悬而未决）与待决定列表 / 红点 / MCP `list_decisions` 同口径：同一 `decisions::list(Some("pending"), project_id)` 调用，`project_id` 生效时只含该项目（NULL 不出现）；排序 = pending 最陈旧在前（S3 统一）。
 
 ### 3.8 导出 / 设置 / 完整备份（15）
 
@@ -193,6 +195,7 @@
 | `set_setting` | `key, value: String` | `()` | — | `api.setSetting` |
 | `get_export_dir` | — | `String` | — | `api.getExportDir` |
 | `set_export_dir` | `dir: String` | `()` | — | `api.setExportDir` |
+| `workspace_sync` | `request: object` | `object` | — | `api.workspaceSync` |
 | `backup_now` | — | `String`（备份文件完整路径） | — | `api.backupNow` |
 | `create_full_backup` | `destination, kind?, operationId` | `BackupCreated` | — | `api.createFullBackup` |
 | `preview_backup_file` | `path` | `BackupPreview` | — | `api.previewBackupFile` |
@@ -205,6 +208,8 @@
 > `get_migration_report`（2026-10-21）：GUI 只读 V7 迁移报告，普通用户可查看规范化明细与不可解析原值；不存在返回 `{}`；**不**借此开放 MCP settings 全读面。
 > `set_setting` 将持久化偏好交给 `domain/settings.rs` 的 REGISTRY 校验。`ui.launch` 仅接受 `off`、`window`、`tray`，由 `startup.rs` 操作当前用户的工作台登录项。`get_setting` 对该项另可返回 `unavailable` 或 `conflict`。MCP 只读。
 > `export_all_json`（兼容旧 GUI 返回 `String`）：可信 main 窗口校验后 `spawn_blocking` 调 `export_all_snapshot`，与完整备份共用一致快照/维护门，导出全部业务表（含软删除行）到 `{export_dir}/json/`；旧 `export_all(conn)` 只留测试/兼容，不再生产接线。
+> `workspace_sync` 限可信主窗口，阻塞操作在后台线程执行。request.action 可取 status、pair、preview、confirm、run、verify、pause、resume、conflicts、resolve、detach。基本参数见[自托管说明](./self-hosting.md)。配对信息只在提交时传入，不记录到设置。预览的 details 请求只对主窗口返回具体差异及文件路径。conflicts 返回修改前、本机、远端和派生草稿。resolve 必须带最新核对 token，choice 可为 remote、local 或 merge，合并时 patch 仅接受指定文字字段。绑定状态下先检查服务器最新进度，草稿已变则拒绝。
+>
 > `backup_now`（兼容旧 GUI 返回 `String`，已改 async）：可信 main 窗口校验后 `spawn_blocking` 调 `backup::create_backup(..., "full")`；默认输出 db 同级 `backups/<uuid>.json` 独立完整包，不覆盖 DB，不再走仅 SQLite 的 C7 滚动备份，也不在调用线程持维护 guard。
 > 完整备份五命令：`create_full_backup / preview_backup_file / restore_full_backup / backup_progress / cancel_backup_wait`，均只接受可信 main 窗口；创建、预览与恢复在后台执行，进度及取消等待为短同步调用；`operationId` 是前端生成的非零安全整数，仅关联操作，不替代窗口身份校验。create 等维护空闲且可取消等待；预览最多 2 个并行；恢复只接受已显示且哈希相同的包，恢复前自动备份、失败回滚、恢复撤权且不自动续跑。自动滚动 DB 备份（仅 SQLite）保留既有开关，与完整备份不是同一 C7 链路；DTO/覆盖范围见 [`data-model.md §11`](./data-model.md#11-完整备份格式与恢复-dto)。
 
@@ -214,7 +219,7 @@
 |---|---|---|---|---|
 | `list_projects` | `include_archived: Option<bool>`（默认 false） | `Vec<Project>` | — | `api.listProjects` |
 | `create_project` | `name, color: String, description: Option<String>` | `Project` | — | `api.createProject` |
-| `update_project` | `id: String, name?, color?, description?: Option<String>` | `Project` | — | `api.updateProject` |
+| `update_project` | `id: String, expected: Project, name?, color?, description?: Option<String>` | `Project` | 原始快照必传，写锁内校验修改字段。`null` 保留最新值 | `api.updateProject` |
 | `archive_project` | `id: String, archived: bool` | `Project` | — | `api.archiveProject` |
 | `delete_project` | `id: String` | `()` | — | `api.deleteProject` |
 | `reorder_projects` | `ids: Vec<String>` | `()` | — | `api.reorderProjects` |
@@ -222,25 +227,30 @@
 > 校验：名称非空、颜色 `#rrggbb`；`description` 传空串清除。归档语义：项目下待办/灵感默认过滤隐藏，数据保留（前端过滤，后端只翻转 `archived`）。
 > 删除 = 软删除，但项目下还有链接文件夹 / 待办 / 随手记 / 待决定时拒绝（提示先归档）。
 
-### 3.10 链接文件夹 / 链接（V2，10；C6 起区块更名「项目相关」并支持真嵌套）
+### 3.10 项目资料（11 个命令）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
+| `get_project_materials` | `project_id: Option<String>` | `ProjectMaterials { folders, links }` | — | `api.getProjectMaterials` |
 | `list_link_folders` | `project_id: String` | `Vec<LinkFolder>`（含 `parent_id`，V4 起） | — | `api.listLinkFolders` |
 | `create_link_folder` | `project_id, name: String, parent_id: Option<String>`（可空 = 顶层） | `LinkFolder` | — | `api.createLinkFolder` |
 | `update_link_folder` | `id: String, name: Option<String>` | `LinkFolder` | — | `api.updateLinkFolder` |
 | `delete_link_folder` | `id: String` | `()` | — | `api.deleteLinkFolder` |
-| `list_links` | `folder_id: String` | `Vec<Link>` | — | `api.listLinks` |
+| `list_links` | `folder_id: String` | `Vec<DesktopLink>` | — | `api.listLinks` |
 | `create_link` | `folder_id, title, url: String, note: Option<String>` | `Link` | — | `api.createLink` |
-| `update_link` | `id, title?, url?, note?: Option<String>` | `Link` | — | `api.updateLink` |
+| `update_link` | `id: String, expected: Link, title?, url?, note?: Option<String>` | `Link` | 原始快照必传，写锁内校验修改字段。`null` 保留最新值 | `api.updateLink` |
 | `delete_link` | `id: String` | `()` | — | `api.deleteLink` |
 | `restore_link` | `id: String` | `Link` | — | `api.restoreLink` |
 | `open_link` | `id: String` | `()` | — | `api.openLink` |
 
+概览传空项目，返回所有有效项目（含归档）的顶层目录，链接数组为空。详情传项目 ID，在同一读快照内取该项目有效文件夹、链接和跨设备路径标识。按 `folder_id` 分组，不依赖数组下标对应。其他设备的本地路径会标为 `text_only`。实际打开时按当前 URL 重新核对。
+
+桌面新建、修改和删除文件夹或链接时，六个写命令先在写事务里反查当前项目。项目已归档时拒绝操作，避免旧窗口提交到只读项目。归档不影响资料读取和 `restore_link` 撤销。本检查仅限桌面交互，不改变同步回放或外部接口。
+
 > 「链接文件夹」= 项目页左列「**项目相关**」区块的文件夹（C6 改名；V2 时是分组链接列表，**V4/C6 起真嵌套树**：`parent_id`，≤3 层、不跨项目、父链不成环——守卫在 `domain/links.rs::check_parent`）；链接优先，只存标题 + URL + 备注，不抓 favicon。
 > 校验：URL 仅支持 `http/https/file`（≤2048 字符，scheme 白名单在 domain 层收口，`javascript:` 等永远拒绝），标题非空；文件夹下还有链接**或子文件夹**时拒绝删除文件夹。
 > `restore_link`（批 3，C1）：软删除撤销，语义同 `restore_todo`。
-> `open_link` 后端现取 URL 调系统默认程序（tauri-plugin-shell `open`），不开 webview、不内嵌预览；`file://` 先试原样 open，失败时剥掉 `file://` 前缀按裸路径 open（Windows 个别环境拒 URI 形式，以实测兜底）；**不进 MCP 面**（MCP 侧读链接用 `list_link_folders` + GUI 打开）。
+> `DesktopLink` 是展开的 Link 字段加 `text_only: bool`。同步收到的 `file://` 路径仅显示文字。解绑后仍保留此限制。`open_link` 从库中核对最新 URL 和来源标记，拒绝打开外部设备的文件路径。其他链接由系统默认程序打开。本机文件 URI 打开失败时按裸路径尝试。MCP 不提供打开动作。
 
 ### 3.11 历史 · 旧助理和派发
 
@@ -315,7 +325,7 @@
 > `list_plugins`：目录扫描即索引（不建表）；清单缺失/非法的插件不丢出列表，以 `error` 字段带回原因（前端不进导航）。
 > `read_plugin_entry`：`id` 必须命中本次扫描（不接受任意路径）；`entry` 拒绝绝对路径与 `..` 穿越，canonicalize 二次校验仍在插件目录内；内容 512KB 上限 + UTF-8 校验。仅本地文件，无远程加载。
 > 渲染隔离在前端。入口 HTML 放入 `sandbox=""` iframe（srcdoc，不透明源），只显示声明式 HTML/CSS，禁用脚本和同源访问。插件内容接触不到宿主 DOM、`__TAURI__` 桥和宿主存储。
-> 首启由 `lib.rs` setup 种子 hello-world demo 插件（源文件在仓库根 `plugins/hello-world/`，「补齐缺失、永不覆盖」语义，同 skills 种子）。
+> 首启由 `lib.rs` setup 种子 hello-world demo 插件（源文件在仓库根 `plugins/hello-world/`，「补齐缺失、永不覆盖」语义）。
 
 ### 3.14 历史 · 模型凭据
 
@@ -424,6 +434,9 @@
 
 | 命令 | 参数 | 返回 | 说明 |
 |---|---|---|---|
+| `skill_catalog` | — | SkillCatalog | 主窗口只读帮助和流程示例，不写入用户目录 |
+| `propose_skill_template` | `name` | String | 主窗口仅可选择内置流程，返回待审任务 ID，同名文件或提案会阻止创建 |
+| `open_skills_dir` | — | () | 主窗口打开本机 Skill 目录，不能指定路径 |
 | `list_skill_proposals` | — | `SkillProposalSummary[]` | 未完成待办中的有效 note 提案 |
 | `preview_skill_revision` | `todo_id` | `SkillProposalPreview` | 旧/新全文、diff、fingerprint、冲突；只读 |
 | `apply_skill_revision` | `todo_id, fingerprint` | `SkillApplyOutcome` | **仅 main 窗口**；从库内 note 重读目标/内容，不信任前端路径 |
@@ -437,7 +450,7 @@
 
 ### 3.18 完整备份/恢复契约（5）
 
-权威实现：`src-tauri/src/backup_commands.rs`（命令薄壳）+ `src-tauri/src/backup.rs`（包快照/预览/恢复）+ `src-tauri/src/pi/maintenance.rs`（维护门）。五个命令的表项见前方 §3.8；本节只固定契约，不重复命令行。
+权威实现：`src-tauri/src/backup_commands.rs`（命令薄壳）+ `src-tauri/src/backup.rs`（包快照/预览/恢复）+ `src-tauri/src/db/maintenance.rs`（维护门）。五个命令的表项见前方 §3.8；本节只固定契约，不重复命令行。
 
 - **可信窗口**：`create_full_backup / preview_backup_file / restore_full_backup / backup_progress / cancel_backup_wait` 全部 `require_main_window`，普通 webview 不能调用。
 - **异步边界**：备份/预览/恢复使用 `spawn_blocking`；`operationId` 为非零安全整数，只关联操作，不替代窗口身份校验；同一时刻只允许一个创建/恢复操作。
@@ -470,12 +483,11 @@ fn conn(state: &State<AppState>) -> Result<db::GuardedConnection, String> { db::
 
 ## 6. 参数哨兵语义（空串 = 清除）
 
-`TodoPatch` 的空值字段用 `Option<Option<String>>`（见 [`data-model.md §7`](./data-model.md)）：
+`update_todo` 的 `patch` 只包含修改字段。`task-panel.js` 另外传入本次核对过的完整 `expected`。以下规则适用于 `board_id`、`milestone_id`、`project_id`、`start_date`、`due_date`，参见[数据模型](./data-model.md)和 [MCP 调用约定](./mcp-api.md#3-调用约定)。
 
-- **键缺失**（`None`）→ 保留当前值；
-- **键为 `null` 或空串 `""`** → **清除**该字段（归一化在 `todos::update` 的 `norm` 闭包：`Some("") → None`）。
-
-前端 `day.js` 编辑表单始终传齐 `title / board_id / due_date / note`；留空即清除。MCP 侧对 `board_id/start_date/due_date` 同样支持空串清除（见 [`mcp-api.md §3`](./mcp-api.md#3-调用约定)）。
+- JSON 省略字段或传 `null` 都会保留当前值。传空字符串 `""` 才会清除该字段，例如 `{"start_date":""}` 将任务退回未排期。
+- Rust 内部直接构造 `TodoPatch` 时，`None` 表示省略，`Some(None)` 表示清除。`todos::apply_patch` 也会把 `Some(Some(""))` 归一化为清除。
+- `schedule_todo` 是独立的桌面命令，`date=null` 表示取消排期。这个规则不适用于 `update_todo` 的局部更新。
 
 ---
 

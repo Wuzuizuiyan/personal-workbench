@@ -18,6 +18,8 @@
 <link rel="stylesheet" href="css/workspace.css">
 <link rel="stylesheet" href="css/studio.css">
 <link rel="stylesheet" href="css/decisions.css">
+<link rel="stylesheet" href="css/context-menu.css">
+<link rel="stylesheet" href="css/sync.css">
 </head>
 <body>
 
@@ -48,6 +50,7 @@
     <div class="right">
       <select id="proj-switch" class="proj-switch" title="选择项目" aria-label="选择项目" style="display:none"></select>
       <button type="button" class="sync-status" id="sync-status" style="display:none"></button>
+      <button type="button" id="replica-badge" hidden></button>
       <button class="style-switch" type="button" id="style-switch" aria-label="切换视觉风格" disabled><i aria-hidden="true"></i><span>铅印</span></button>
       <button class="tool-icon" id="refresh-btn" title="同步最新数据" aria-label="刷新"><span data-ico="refresh"></span></button>
       <button class="tool-icon" id="theme-btn" title="切换主题" aria-label="切换主题"><span data-ico="theme"></span></button>
@@ -520,10 +523,21 @@
       <nav class="preferences-nav" aria-label="设置分类">
         <button data-preference="general" aria-pressed="true">常用</button>
         <button data-preference="skills" aria-pressed="false">Skill 审校</button>
+        <button data-preference="sync" aria-pressed="false">数据与同步</button>
         <button data-preference="storage" aria-pressed="false">数据与备份</button>
         <button data-preference="legacy" aria-pressed="false">历史核对</button>
       </nav>
       <div id="settings-page">
+        <section class="sec" data-group="sync" id="replica-panel" hidden>
+          <div class="sec-h"><h2>多端同步</h2><span class="note">使用自己的服务器接续工作</span></div>
+          <div class="replica-overview card">
+            <div><strong id="replica-state" role="status">正在读取本机状态…</strong><p id="replica-detail"></p></div>
+            <div id="replica-controls" class="replica-actions"></div>
+          </div>
+          <p id="replica-alert" role="alert" hidden></p>
+          <div id="replica-body"></div>
+          <div id="replica-review"></div>
+        </section>
         <div class="sec" data-group="general">
           <div class="sec-h">
             <span class="eyebrow">01</span>
@@ -618,6 +632,17 @@
             <h2 class="serif">Skill 审校</h2>
             <span class="note">提案来自待办备注 · 查看完整修改，批准后应用</span>
           </div>
+          <section class="card sr-library" aria-label="使用帮助与可选流程">
+            <div class="card-b">
+              <div class="sr-tools">
+                <strong>使用帮助与可选流程</strong>
+                <button class="btn sm" id="skill-open-dir">打开本机目录</button>
+              </div>
+              <p class="hint">选择模板可生成待审提案，批准后才会添加。可在本机目录编辑或删除文件，删除后不会自动恢复。</p>
+              <div id="skill-library"></div>
+              <p class="hint" id="skill-library-status" role="status"></p>
+            </div>
+          </section>
           <div class="sr-tools">
             <button class="btn sm" id="skill-recover">恢复未完成的审校</button>
             <button class="btn sm" id="skill-ref-proposal">生成工具说明提案</button>
@@ -706,6 +731,11 @@
 <script src="js/icons.js"></script>
 <script src="js/api.js"></script>
 <script src="js/dialog.js"></script>
+<script src="js/revision.js"></script>
+<script src="js/workspace.js"></script>
+<script src="js/catalog.js"></script>
+<script src="js/app.js"></script>
+<script src="js/context-menu.js"></script>
 <script src="js/views/pano.js"></script>
 <script src="js/views/calendar.js"></script>
 <script src="js/views/day.js"></script>
@@ -716,9 +746,9 @@
 <script src="js/views/decisions.js"></script>
 <script src="js/skill-review.js"></script>
 <script src="js/backup-restore.js"></script>
+<script src="js/sync.js"></script>
 <script src="js/views/settings.js"></script>
 <script src="js/views/plugin.js"></script>
-<script src="js/app.js"></script>
 <script src="js/task-panel.js"></script>
 <script src="js/focus.js"></script>
 <script src="js/capture.js"></script>

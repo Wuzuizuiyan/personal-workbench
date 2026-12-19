@@ -531,7 +531,7 @@ pub fn execute_business(
                 let a: CreateTodoArgs = parse(args)?;
                 let session = sessions::get(tx, &ctx.session_id)?;
                 let t = todos::create(
-                    tx,
+                    &crate::db::context(tx),
                     &todos::NewTodo {
                         title: a.title,
                         note: a.note,
@@ -569,9 +569,9 @@ pub fn execute_business(
                 if let Some(v) = a.project_id {
                     patch.project_id = Some(if v.is_empty() { None } else { Some(v) });
                 }
-                let mut t = todos::update(tx, &a.id, &patch)?;
+                let mut t = todos::update(&crate::db::context(tx), &a.id, &patch)?;
                 if let Some(status) = a.status {
-                    t = todos::set_status(tx, &a.id, &status)?;
+                    t = todos::set_status(&crate::db::context(tx), &a.id, &status)?;
                 }
                 Ok(ToolOutput::ok(
                     format!("已更新待办：{}（{}）", t.title, t.id),
@@ -580,7 +580,7 @@ pub fn execute_business(
             }
             ToolKind::WriteReport => {
                 let a: WriteReportArgs = parse(args)?;
-                let s = report::append_section(tx, &a.period_type, &a.period_key, &a.content, "ai")?;
+                let s = report::append_section(&crate::db::context(tx), &a.period_type, &a.period_key, &a.content, "ai")?;
                 Ok(ToolOutput::ok(
                     format!("已追加报告 {} {}（{} 字符）", s.period_type, s.period_key, a.content.chars().count()),
                     json!({"section": s}),
@@ -590,7 +590,7 @@ pub fn execute_business(
                 let a: CreateDecisionArgs = parse(args)?;
                 let session = sessions::get(tx, &ctx.session_id)?;
                 let d = decisions::create(
-                    tx,
+                    &crate::db::context(tx),
                     &decisions::NewDecision {
                         title: a.title,
                         context: a.context,
@@ -609,7 +609,7 @@ pub fn execute_business(
             ToolKind::ResolveDecision => {
                 let a: ResolveDecisionArgs = parse(args)?;
                 let outcome = decisions::resolve_with_todo_title(
-                    tx, &a.id, &a.resolution, a.spawn_todo.unwrap_or(false), a.todo_title.as_deref(),
+                    &crate::db::context(tx), &a.id, &a.resolution, a.spawn_todo.unwrap_or(false), a.todo_title.as_deref(),
                 )?;
                 let d = outcome.decision;
                 let mut text = format!("已记录决定「{}」", d.title);
@@ -622,7 +622,7 @@ pub fn execute_business(
             }
             ToolKind::DropDecision => {
                 let a: DropDecisionArgs = parse(args)?;
-                let d = decisions::drop_decision(tx, &a.id, &a.reason)?;
+                let d = decisions::drop_decision(&crate::db::context(tx), &a.id, &a.reason)?;
                 Ok(ToolOutput::ok(
                     format!("已放弃待决定：{}（{}）", d.title, d.status),
                     json!({"decision": d}),
@@ -718,7 +718,7 @@ pub fn execute_approved(
             "workbench_delete_todo" => {
                 let a: DeleteTodoArgs = parse(&args)?;
                 let t = todos::get(tx, &a.id)?;
-                todos::delete(tx, &a.id)?;
+                todos::delete(&crate::db::context(tx), &a.id)?;
                 ToolOutput::ok(
                     format!("已删除待办：{}（{}）", t.title, t.id),
                     json!({"deleted_todo_id": t.id}),
@@ -1306,7 +1306,7 @@ mod tests {
     #[test]
     fn resolve_action_requires_both_scopes_and_replays_the_same_todo_id() {
         let (conn, ctx) = setup();
-        let d = decisions::create(&conn, &decisions::NewDecision {
+        let d = decisions::create(&crate::db::context(&conn), &decisions::NewDecision {
             title: "用新版？".into(), ..Default::default()
         }).unwrap();
         let args = json!({"id":d.id,"resolution":"同意","spawn_todo":true,"todo_title":"启用新版"});
@@ -1443,11 +1443,12 @@ mod tests {
     #[test]
     fn query_applies_filters_before_limit_and_reports_true_total() {
         let (conn, _ctx) = setup();
-        let p = crate::domain::projects::create(&conn, "项目", "#ffffff", None).unwrap();
-        let other = crate::domain::projects::create(&conn, "别的项目", "#000000", None).unwrap();
+        let ctx = crate::db::context(&conn);
+        let p = crate::domain::projects::create(&ctx, "项目", "#ffffff", None).unwrap();
+        let other = crate::domain::projects::create(&ctx, "别的项目", "#000000", None).unwrap();
         for i in 0..201 {
             let t = crate::domain::todos::create(
-                &conn,
+                &ctx,
                 &crate::domain::todos::NewTodo {
                     title: format!("待办 {i}"),
                     project_id: Some(if i == 200 { p.id.clone() } else { other.id.clone() }),
@@ -1457,7 +1458,7 @@ mod tests {
             )
             .unwrap();
             if i == 200 {
-                crate::domain::todos::set_status(&conn, &t.id, "doing").unwrap();
+                crate::domain::todos::set_status(&ctx, &t.id, "doing").unwrap();
             }
         }
         let out = run_query(&conn, &json!({"kind":"todos","limit":199})).unwrap();

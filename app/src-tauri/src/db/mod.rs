@@ -3,7 +3,8 @@
 
 pub mod access;
 pub mod backup;
-pub mod migrate;
+pub mod maintenance;
+pub mod revision;
 pub mod seed;
 
 use rusqlite::Connection;
@@ -71,7 +72,10 @@ pub struct GuardedConnection {
 }
 
 impl GuardedConnection {
-    // 生产入口只提供 guarded 连接；这里不再暴露 into_inner/unguarded 旁路。
+    /// 操作上下文借用连接，不能比数据访问门存活更久。
+    pub fn context(&self) -> workbench_core::db::Context<'_> {
+        context(self)
+    }
 }
 
 impl Deref for GuardedConnection {
@@ -96,7 +100,7 @@ pub(crate) fn raw_connect(path: &std::path::Path) -> anyhow::Result<Connection> 
         "PRAGMA journal_mode=WAL;
          PRAGMA busy_timeout=5000;
          PRAGMA foreign_keys=ON;
-         PRAGMA synchronous=NORMAL;",
+         PRAGMA synchronous=FULL;",
     )?;
     Ok(conn)
 }
@@ -155,101 +159,26 @@ pub fn open_initialized(path: &std::path::Path) -> anyhow::Result<GuardedConnect
     Err(last_err.unwrap())
 }
 
-/// 当前本地日期 YYYY-MM-DD
+pub use workbench_core::db::{migrate, new_id, normalize_timestamp};
+use workbench_core::db::Clock;
+
+const CLOCK: Clock = Clock::Local;
+
+pub fn context(c: &Connection) -> workbench_core::db::Context<'_> {
+    workbench_core::db::Context::new(c, CLOCK)
+        .with_session_check(|tx, id| crate::domain::sessions::get(tx, id).map(drop))
+}
+
+pub fn business_now() -> chrono::NaiveDateTime {
+    CLOCK.now()
+}
+
 pub fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    CLOCK.today()
 }
 
-/// 当前本地时间戳 YYYY-MM-DD HH:MM:SS
 pub fn now_ts() -> String {
-    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
-}
-
-pub fn new_id() -> String {
-    uuid::Uuid::new_v4().to_string()
-}
-
-/// 完成时间无歧义规范化（R6 / V7）：只接受能唯一确定年月日的写法，歧义或自然语言一律 `None`
-/// （不猜测）。返回规范形 `YYYY-MM-DD HH:MM:SS`；仅日期补 `12:00:00`（沿用 C2 回填口径）。
-///
-/// 接受：`YYYY-MM-DD` / `YYYY-M-D`（以及 `/`、`.`、`YYYY年M月D日` 分隔）、可带
-/// ` HH:MM`、` HH:MM:SS`、`THH:MM`、`THH:MM:SS`；`YYYYMMDD` 八位紧凑日期。
-/// 拒绝：`MM/DD/YYYY`、`DD/MM/YYYY`（月日顺序歧义）、时区偏移 / `Z`、带多余文本或小数秒。
-/// GUI 命令与 MCP 工具共用本函数（唯一解析点），历史迁移也复用同一口径。
-pub fn normalize_timestamp(raw: &str) -> Option<String> {
-    let s = raw.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let (date_part, time_part) = if let Some((d, t)) = s.split_once('T') {
-        (d, Some(t))
-    } else if let Some(idx) = s.find(char::is_whitespace) {
-        (s[..idx].trim_end(), Some(s[idx..].trim()))
-    } else {
-        (s, None)
-    };
-    let date = parse_date_loose(date_part)?;
-    let (h, m, sec) = match time_part {
-        None => (12, 0, 0),
-        Some(t) => parse_time_loose(t)?,
-    };
-    Some(format!(
-        "{} {:02}:{:02}:{:02}",
-        date.format("%Y-%m-%d"),
-        h,
-        m,
-        sec
-    ))
-}
-
-fn parse_date_loose(s: &str) -> Option<chrono::NaiveDate> {
-    let s = s.trim();
-    let parts: Vec<&str> = if s.contains('年') || s.contains('月') || s.contains('日') {
-        let rest = s.strip_suffix('日')?;
-        let (y, rest) = rest.split_once('年')?;
-        let (m, d) = rest.split_once('月')?;
-        vec![y, m, d]
-    } else if let Some(sep) = ['-', '/', '.'].into_iter().find(|c| s.contains(*c)) {
-        s.split(sep).collect()
-    } else if s.len() == 8 && s.chars().all(|c| c.is_ascii_digit()) {
-        vec![&s[..4], &s[4..6], &s[6..]]
-    } else {
-        return None;
-    };
-    if parts.len() != 3 || parts[0].len() != 4 {
-        return None;
-    }
-    let num = |p: &str, max_len: usize| -> Option<u32> {
-        if p.is_empty() || p.len() > max_len || !p.chars().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        p.parse::<u32>().ok()
-    };
-    let y = num(parts[0], 4)? as i32;
-    let m = num(parts[1], 2)?;
-    let d = num(parts[2], 2)?;
-    chrono::NaiveDate::from_ymd_opt(y, m, d)
-}
-
-fn parse_time_loose(s: &str) -> Option<(u32, u32, u32)> {
-    // 不接收小数秒 / 时区后缀：只允许纯数字冒号分段
-    let parts: Vec<&str> = s.trim().split(':').collect();
-    if !(2..=3).contains(&parts.len()) {
-        return None;
-    }
-    let num = |p: &str| -> Option<u32> {
-        if p.is_empty() || p.len() > 2 || !p.chars().all(|c| c.is_ascii_digit()) {
-            return None;
-        }
-        p.parse::<u32>().ok()
-    };
-    let h = num(parts[0])?;
-    let m = num(parts[1])?;
-    let sec = if parts.len() == 3 { num(parts[2])? } else { 0 };
-    if h > 23 || m > 59 || sec > 59 {
-        return None;
-    }
-    Some((h, m, sec))
+    CLOCK.now_ts()
 }
 
 /// 测试专用连接：内存库 + 迁移 + `PRAGMA foreign_keys=ON`。
@@ -413,7 +342,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(version, migrate::LATEST_VERSION);
-        assert_eq!(version, 9, "当前迁移应为 V9");
+        assert_eq!(version, 12, "当前迁移应为 V12");
 
         let backups = preupgrade_files(&db_path);
         assert_eq!(backups.len(), 1, "旧 schema 升级前应生成一个完整包");

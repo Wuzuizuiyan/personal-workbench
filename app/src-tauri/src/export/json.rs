@@ -95,11 +95,12 @@ mod tests {
     #[test]
     fn export_all_tables_roundtrip() {
         let conn = crate::db::test_conn();
+        let ctx = crate::db::context(&conn);
         let dir = tempfile::tempdir().unwrap();
         // 各表造数（boards 含 4 个默认板块）+ 一条软删除待办（导出必须包含已删除行）
-        let b = boards::create(&conn, "程序", "#5b8def").unwrap();
+        let b = boards::create(&ctx, "程序", "#5b8def").unwrap();
         let t = todos::create(
-            &conn,
+            &ctx,
             &todos::NewTodo {
                 title: "导出用任务".into(),
                 board_id: Some(b.id.clone()),
@@ -108,21 +109,21 @@ mod tests {
             },
         )
         .unwrap();
-        todos::delete(&conn, &t.id).unwrap();
-        quick_notes::create(&conn, "2026-10-10", "导出用灵感", Some(&b.id)).unwrap();
+        todos::delete(&ctx, &t.id).unwrap();
+        quick_notes::create(&ctx, "2026-10-10", "导出用灵感", Some(&b.id)).unwrap();
         decisions::create(
-            &conn,
+            &ctx,
             &decisions::NewDecision {
                 title: "导出用决定".into(),
                 ..Default::default()
             },
         )
         .unwrap();
-        let pid = projects::create(&conn, "星屑旅人", "#c2843a", None).unwrap().id;
-        let f = links::create_folder(&conn, &pid, "参考资料", None).unwrap();
-        links::create_link(&conn, &f.id, "itch.io", "https://itch.io", None).unwrap();
+        let pid = projects::create(&ctx, "星屑旅人", "#c2843a", None).unwrap().id;
+        let f = links::create_folder(&ctx, &pid, "参考资料", None).unwrap();
+        links::create_link(&ctx, &f.id, "itch.io", "https://itch.io", None).unwrap();
         milestones::create(
-            &conn,
+            &ctx,
             &milestones::NewMilestone {
                 board_id: b.id.clone(),
                 title: "导出用里程碑".into(),
@@ -131,7 +132,7 @@ mod tests {
             },
         )
         .unwrap();
-        report::append_section(&conn, "day", "2026-10-10", "B 层内容", "human").unwrap();
+        report::append_section(&ctx, "day", "2026-10-10", "B 层内容", "human").unwrap();
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES ('theme', 'dark')",
             [],

@@ -1,15 +1,12 @@
 /* 日历月视图：42 格 + 周序号列（进周报）；每格最多 3 条待办 + 溢出计数；backlog 拖放目标 */
-Views.calendar = (() => {
-  // 连点翻月的请求序号：晚到的旧响应不得覆盖新网格（否则标题新月份、格子旧月份）
-  let reqSeq = 0;
-  // backlog 抽屉独立请求序号：打开/关闭/再次打开时旧响应不落到新状态
-  let backlogSeq = 0;
-  // 独立计数请求序号：失败的未知态可重试；抽屉结果优先，旧计数不得盖掉打开后的新数字
-  let countSeq = 0;
+window.App.registerView('calendar', (model, App) => {
+  // 抽屉与计数可以独立刷新。打开抽屉后以完整列表的数目为准。
+  const drawerReads = model.requests();
+  const countReads = model.requests();
   // 抽屉标题栏折叠句柄（每次重新打开整抽屉都恢复展开）
   let backlogFold = null;
   // 拖拽期间不重建日历/抽屉；结束后按需补刷，避免中途抽走拖放目标/正在拖的行
-  let backlogDragging = false;
+  let draggedTask = null;
   let pendingRender = false;
   let pendingDrawerRefresh = false;
 
@@ -49,13 +46,13 @@ Views.calendar = (() => {
 
   // 首屏独立计数：只调计数命令，绝不为了显示数字全量读取 backlog 列表
   async function refreshBacklogCount() {
-    const seq = ++countSeq;
+    const current = countReads.begin();
     try {
       const n = await api.getBacklogCount(null);
-      if (seq !== countSeq) return; // 抽屉已给出更新数字 / 已有更新计数
+      if (!current()) return; // 抽屉已给出更新数字 / 已有更新计数
       setBacklogPill(n);
     } catch (err) {
-      if (seq !== countSeq) return;
+      if (!current()) return;
       const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
       setBacklogPillUnknown(msg || '未知错误');
     }
@@ -68,9 +65,10 @@ Views.calendar = (() => {
     d.style.display = open ? '' : 'none';
     toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
     toggle.classList.toggle('on', open);
+    if (!open) drawerReads.invalidate();
     if (open) {
       // 抽屉打开：作废在途的独立计数；列表结果随后是更权威的整份数字
-      countSeq++;
+      countReads.invalidate();
       // 每次重新打开整抽屉默认展开列表（上次的折叠不跨打开保留）
       if (backlogFold) backlogFold.set(false);
       renderBacklogDrawer();
@@ -82,14 +80,12 @@ Views.calendar = (() => {
     U.$('cal-prev').onclick = () => { shiftMonth(-1); };
     U.$('cal-next').onclick = () => { shiftMonth(1); };
     U.$('cal-today').onclick = () => {
-      App.state.calYear = new Date().getFullYear();
-      App.state.calMonth = new Date().getMonth();
-      render();
+      const today = new Date();
+      model.show(today.getFullYear(), today.getMonth());
+      App.renderView('calendar');
     };
     U.$('cal-month-report').onclick = () => {
-      App.state.reportType = 'month';
-      App.state.reportKey = `${App.state.calYear}-${U.pad(App.state.calMonth + 1)}`;
-      App.switchView('report');
+      App.openReport('month', `${model.data.year}-${U.pad(model.data.month + 1)}`);
     };
     const drawerHead = U.$('backlog-drawer-h');
     if (drawerHead) {
@@ -106,26 +102,27 @@ Views.calendar = (() => {
   /* backlog 抽屉：从日历内直接拖入日格排期（板块详情里的拖拽无法跨视图，这里是主路径）。
      列表读取是抽屉打开后的独立动作——首屏计数不走这里。 */
   async function renderBacklogDrawer(opts = {}) {
-    if (backlogDragging) {
+    if (draggedTask) {
       pendingDrawerRefresh = true;
       return;
     }
-    const seq = ++backlogSeq;
+    const current = drawerReads.begin();
     const el = U.$('cal-backlog-list');
     const hadItems = !!el.querySelector('.bl-row');
     if (!opts.preserve || !hadItems) el.innerHTML = '<div class="empty">加载中…</div>';
     try {
       const items = await api.listBacklog(null);
-      if (seq !== backlogSeq) return; // 已有更新的打开/关闭动作
+      if (!current()) return; // 已有更新的打开/关闭动作
       if (U.$('backlog-drawer').style.display === 'none') return; // 已关闭
-      if (backlogDragging) { pendingDrawerRefresh = true; return; } // 拖拽中不替换正在拖的行
+      if (draggedTask) { pendingDrawerRefresh = true; return; } // 拖拽中不替换正在拖的行
       // 抽屉整份列表优先：作废在途计数（含打开后才发出的计数请求），避免旧数字回盖
-      countSeq++;
+      countReads.invalidate();
       setBacklogPill(items.length);
       el.innerHTML = items.length ? '' : '<div class="empty">暂无未排期任务</div>';
       items.forEach((t) => {
         const item = document.createElement('div');
         item.className = 'bl-row';
+        item.dataset.todoId = t.id;
         item.draggable = !t.done && !App.isProjectHidden(t.project_id);
         item.title = t.title + (item.draggable ? ' · 拖至日期排期开工，或打开详情编辑' : '');
         item.innerHTML = `<span class="grip">⋮⋮</span>
@@ -134,18 +131,18 @@ Views.calendar = (() => {
           ${t.board_id ? `<span class="pill">${App.boardName(t.board_id)}</span>` : ''}`;
         item.querySelector('.t').onclick = () => TaskPanel.open(t);
         item.ondragstart = (e) => {
-          backlogDragging = true;
+          draggedTask = t;
           e.dataTransfer.setData('application/x-backlog', t.id);
           e.dataTransfer.effectAllowed = 'move';
           item.classList.add('dragging');
         };
         item.ondragend = () => {
           item.classList.remove('dragging');
-          backlogDragging = false;
+          draggedTask = null;
           if (pendingRender) {
             pendingRender = false;
             pendingDrawerRefresh = false;
-            render();
+            App.renderView('calendar');
           } else if (pendingDrawerRefresh) {
             pendingDrawerRefresh = false;
             renderBacklogDrawer({ preserve: true });
@@ -154,7 +151,7 @@ Views.calendar = (() => {
         el.appendChild(item);
       });
     } catch (err) {
-      if (seq !== backlogSeq) return;
+      if (!current()) return;
       // 失败可重试：抽屉就地给出重试入口（api 层已 toast，视图内保留持久错误与入口）
       const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
       el.innerHTML = '';
@@ -173,24 +170,22 @@ Views.calendar = (() => {
   }
 
   async function shiftMonth(delta) {
-    let { calYear: y, calMonth: m } = App.state;
+    let { year: y, month: m } = model.data;
     m += delta;
     if (m < 0) { m = 11; y--; }
     if (m > 11) { m = 0; y++; }
-    App.state.calYear = y;
-    App.state.calMonth = m;
+    model.show(y, m);
     // 标题（cal-title）/ 副标题（view-sub）统一由 render 写，此处不再另写一份
-    await render();
+    await App.renderView('calendar');
   }
 
-  async function render() {
-    if (backlogDragging) {
+  async function render(isCurrent = model.begin()) {
+    if (draggedTask) {
       pendingRender = true;
       refreshBacklogCount();
-      return;
+      return false;
     }
-    const { calYear: y, calMonth: m } = App.state;
-    const seq = ++reqSeq;
+    const { year: y, month: m } = model.data;
 
     const first = new Date(y, m, 1);
     const start = new Date(first);
@@ -202,20 +197,20 @@ Views.calendar = (() => {
     // start 为空的 due-only 待办也要进格（日视图口径对齐）。计数走独立命令，不读全量列表。
     // 计数与网格并行启动；计数失败会落未知态并可点 pill 重试，不静默保留旧数字。
     refreshBacklogCount();
-    const [todos, notes, focus] = await Promise.all([
+    const [todos, dates, focus] = await Promise.all([
       api.listCalendarTodos(U.fmtDate(start), U.fmtDate(end)),
-      api.searchNotes(null, null, U.fmtDate(start), U.fmtDate(end)),
+      api.listCalendarNoteDates(U.fmtDate(start), U.fmtDate(end)),
       api.getWorkFocus(U.fmtDate(start),42,false),
     ]);
-    if (seq !== reqSeq) return; // 取数期间又翻了月 → 丢弃过期响应（标题/表头/网格一律不重建）
-    if (backlogDragging) {
+    if (!isCurrent()) return false; // 取数期间又翻了月 → 丢弃过期响应（标题/表头/网格一律不重建）
+    if (draggedTask) {
       // 取数期间用户开始拖拽：保留当前 DOM（drop 目标/正在拖的行），dragend 后统一补刷
       pendingRender = true;
-      return;
+      return false;
     }
     // 标题与数据同批上屏：请求失败时不会出现「新月份标题 + 旧月份格子」
     U.$('cal-title').textContent = `${y} 年 ${m + 1} 月`;
-    if (App.state.view==='calendar') U.$('view-sub').textContent = '';
+    if (model.active()) U.$('view-sub').textContent = '';
     // 表头（首列 = 周序号列占位；类名照稿 week-cell / week-hd）
     U.$('cal-week').innerHTML = '<div class="week-cell">周</div>' + U.WEEK_CN.slice(1).concat(U.WEEK_CN[0])
       .map((w) => `<div class="week-hd">${w}</div>`).join('');
@@ -230,7 +225,7 @@ Views.calendar = (() => {
       if (!deadlines.has(t.due_date)) deadlines.set(t.due_date,[]);
       deadlines.get(t.due_date).push(t);
     }
-    const noteDates = new Set(notes.map((n) => n.date));
+    const noteDates = new Set(dates);
 
     const grid = U.$('cal-grid');
     grid.innerHTML = '';
@@ -246,9 +241,7 @@ Views.calendar = (() => {
         wc.textContent = 'W' + U.pad(U.isoWeek(d).week);
         wc.title = '查看该周周报';
         wc.onclick = () => {
-          App.state.reportType = 'week';
-          App.state.reportKey = U.weekKeyOf(dateStr);
-          App.switchView('report');
+          App.openReport('week', U.weekKeyOf(dateStr));
         };
         grid.appendChild(wc);
       }
@@ -271,7 +264,7 @@ Views.calendar = (() => {
         ${due.length?`<button class="cal-due" title="${U.esc(due.map(t=>t.title).join('、'))}" aria-label="查看 ${dateStr} 截止的 ${due.length} 项任务">${due.length} 截止</button>`:''}
       </div><div class="day-todos">`;
       dayTodos.slice(0, 3).forEach((t,idx) => {
-        html += `<button class="todo-chip ${t.done ? 'done' : ''}" data-position="${idx}" title="${U.esc(t.title)}" style="--bc:${U.esc(App.boardColor(t.board_id))}">${U.esc(t.title)}</button>`;
+        html += `<button class="todo-chip ${t.done ? 'done' : ''}" data-todo-id="${U.esc(t.id)}" data-position="${idx}" title="${U.esc(t.title)}" style="--bc:${U.esc(App.boardColor(t.board_id))}">${U.esc(t.title)}</button>`;
       });
       if (dayTodos.length > 3) html += `<button type="button" class="chip-more" title="查看当日全部 ${dayTodos.length} 项">+${dayTodos.length - 3} 更多</button>`;
       cell.innerHTML = html + '</div>';
@@ -296,9 +289,9 @@ Views.calendar = (() => {
         e.preventDefault();
         cell.classList.remove('drop-hint');
         const id = e.dataTransfer.getData('application/x-backlog');
-        if (!id) return;
+        const before = draggedTask;
+        if (!before || before.id !== id) return;
         try {
-          const before=await api.getTodo(id);
           if (before.start_date || before.done || App.isProjectHidden(before.project_id)) {
             U.toast('这条任务已发生变化，请刷新后重试');
             return;
@@ -308,10 +301,10 @@ Views.calendar = (() => {
             TaskPanel.open(before,{edit:true});
             return;
           }
-          await api.scheduleTodo(id, dateStr);
+          await api.scheduleTodo(before, dateStr);
           U.toast('已安排在 ' + dateStr + ' 开工', {actions:[{label:'查看',onClick:()=>TaskPanel.open(id)}]});
-          render();
-        } catch { /* 由 api 统一提示，保留原列表 */ }
+        } catch { /* api 已提示失败，下一次拖拽应以最新列表为准 */ }
+        if (model.active()) await App.refreshCurrentView();
       };
       grid.appendChild(cell);
     }
@@ -319,7 +312,8 @@ Views.calendar = (() => {
     if (U.$('backlog-drawer').style.display !== 'none') {
       renderBacklogDrawer({ preserve: true });
     }
+    return true;
   }
 
   return { init, render };
-})();
+});

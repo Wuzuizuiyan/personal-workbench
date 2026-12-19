@@ -2,6 +2,7 @@
  * Windows x64 免安装验收包。只收录指定文件和校验过的样例启动器。
  * 先 npm run build:review，再 npm run pack:review。每次输出到独立目录。
  */
+import { verifyInputs, verifyExe, checkText } from './release-guard.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -33,7 +34,9 @@ const plain = (path) => {
 
 assert.equal(process.platform, 'win32');
 assert.equal(process.arch, 'x64');
+verifyInputs();
 plain(exe);
+verifyExe(readFileSync(exe), true);
 const ws = isolatedWorkspace('wb-review-probe-');
 assertBinarySupportsIsolation(exe, ws);
 const probe = spawnSync(exe, ['--isolation-probe'], {
@@ -61,6 +64,7 @@ function include(src, name, expected) {
   plain(src);
   const bytes = readFileSync(src);
   assert.ok(privateRoots.every(path => !bytes.includes(path)), '含构建机路径，停止打包 ' + name);
+  if (!expected && name !== 'app/workbench.exe') checkText(name, bytes.toString('utf8'));
   const hash = sha256(bytes);
   if (expected) assert.equal(hash, expected, name);
   entries.push({ src, name, hash });

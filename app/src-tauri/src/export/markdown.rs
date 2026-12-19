@@ -1,11 +1,11 @@
-//! Markdown 导出层：存储层的派生能力——只读库 + 调 `report::aggregate()`，
-//! 业务层不感知它的存在。定位双重：AI 可读的开放格式 + SQLite 损坏时的最后防线。
-
-use crate::domain::{boards, period, report};
-use crate::domain::model::ReportA;
-use chrono::Datelike;
+//! Local Markdown files. The renderer itself is shared with the server.
+use crate::domain::period;
 use rusqlite::Connection;
 use std::path::PathBuf;
+pub use workbench_core::markdown::{render_report, Change};
+
+mod refresh;
+pub use refresh::{export_after_dates, refresh};
 
 const DIR_BY_TYPE: &[(&str, &str)] = &[
     (period::DAY, "daily"),
@@ -35,149 +35,6 @@ fn subdir(period_type: &str) -> anyhow::Result<&'static str> {
         .ok_or_else(|| anyhow::anyhow!("未知 period_type: {period_type}"))
 }
 
-fn board_names(conn: &Connection) -> anyhow::Result<std::collections::HashMap<String, String>> {
-    Ok(boards::list(conn, true)?
-        .into_iter()
-        .map(|b| (b.id, b.name))
-        .collect())
-}
-
-fn project_names(conn: &Connection) -> anyhow::Result<std::collections::HashMap<String, String>> {
-    Ok(crate::domain::projects::list(conn, true)?
-        .into_iter()
-        .map(|p| (p.id, p.name))
-        .collect())
-}
-
-fn render_a(
-    a: &ReportA,
-    names: &std::collections::HashMap<String, String>,
-    pnames: &std::collections::HashMap<String, String>,
-) -> String {
-    let mut s = String::from("## A 层统计（程序实时聚合）\n\n");
-    let rate = a
-        .completion_rate
-        .map(|r| format!("{r}%"))
-        .unwrap_or_else(|| "—".into());
-    s.push_str(&format!(
-        "- 待办完成：**{} / {}**（完成率 {}）\n",
-        a.todos_done, a.todos_total, rate
-    ));
-    s.push_str(&format!("- 随手记：{} 条\n", a.notes_count));
-    if a.milestones_done > 0 {
-        s.push_str(&format!("- 里程碑达成：{} 个\n", a.milestones_done));
-    }
-    if a.decisions_resolved > 0 {
-        s.push_str(&format!("- 决定落定：{} 项\n", a.decisions_resolved));
-    }
-    if !a.board_distribution.is_empty() {
-        let parts: Vec<String> = a
-            .board_distribution
-            .iter()
-            .map(|(bid, n)| {
-                format!(
-                    "{} ×{}",
-                    if bid.is_empty() {
-                        "未分板块".to_string()
-                    } else {
-                        names.get(bid).cloned().unwrap_or_else(|| "未知板块".into())
-                    },
-                    n
-                )
-            })
-            .collect();
-        s.push_str(&format!("- 板块分布：{}\n", parts.join(" · ")));
-    }
-    // 项目分布：与板块分布同口径（A 层 project_distribution）；
-    // NULL 组标签与 GUI 一致（App.projectName：'' → 无项目），悬空 id → 未知项目
-    if !a.project_distribution.is_empty() {
-        let parts: Vec<String> = a
-            .project_distribution
-            .iter()
-            .map(|(pid, n)| {
-                format!(
-                    "{} ×{}",
-                    if pid.is_empty() {
-                        "无项目".to_string()
-                    } else {
-                        pnames.get(pid).cloned().unwrap_or_else(|| "未知项目".into())
-                    },
-                    n
-                )
-            })
-            .collect();
-        s.push_str(&format!("- 项目分布：{}\n", parts.join(" · ")));
-    }
-    if let Some((prev_done, prev_rate)) = a.compare_prev {
-        let label = match a.period_type.as_str() {
-            period::WEEK => "上周",
-            period::QUARTER => "上季",
-            period::YEAR => "上年",
-            _ => "上月",
-        };
-        let pr = prev_rate.map(|r| format!("{r}%")).unwrap_or_else(|| "—".into());
-        s.push_str(&format!("- 环比{label}：完成 {prev_done} 项（完成率 {pr}）\n"));
-    }
-    s
-}
-
-/// 生成单个周期的 Markdown 内容
-pub fn render_report(
-    conn: &Connection,
-    period_type: &str,
-    period_key: &str,
-) -> anyhow::Result<String> {
-    let rep = report::get_report(conn, period_type, period_key)?;
-    let names = board_names(conn)?;
-    let pnames = project_names(conn)?;
-    let title = match period_type {
-        period::DAY => {
-            let d = period::parse_date(period_key)?;
-            let week_cn = ["日", "一", "二", "三", "四", "五", "六"];
-            format!(
-                "# {} · 周{}",
-                period_key,
-                week_cn[d.weekday().num_days_from_sunday() as usize]
-            )
-        }
-        period::WEEK => format!("# 周报 {period_key}（{} ~ {}）", rep.layer_a.range_from, rep.layer_a.range_to),
-        period::MONTH => format!("# 月报 {period_key}"),
-        period::QUARTER => format!("# 季报 {period_key}（{} ~ {}）", rep.layer_a.range_from, rep.layer_a.range_to),
-        period::YEAR => format!("# 年报 {period_key}"),
-        other => anyhow::bail!("未知 period_type: {other}"),
-    };
-
-    let mut md = format!("{title}\n\n");
-    md.push_str(&render_a(&rep.layer_a, &names, &pnames));
-    md.push_str("\n## B 层（AI / 手写内容，只追加）\n\n");
-    if rep.layer_b.is_empty() {
-        md.push_str("（暂无）\n");
-    } else {
-        for s in &rep.layer_b {
-            let tag = if s.source == "ai" { "ai" } else { "手写" };
-            md.push_str(&format!("> 记录于 {} [{}]\n\n{}\n\n", s.created_at, tag, s.content));
-        }
-    }
-
-    // 随手记附录（日报/周报/月报均附）
-    let notes = crate::domain::quick_notes::search(
-        conn,
-        None,
-        None,
-        Some(&rep.layer_a.range_from),
-        Some(&rep.layer_a.range_to),
-        None,
-    )?;
-    if !notes.is_empty() {
-        md.push_str("\n## 随手记附录\n\n");
-        for n in notes.iter().rev() {
-            let time = n.created_at.get(11..16).unwrap_or("");
-            md.push_str(&format!("- {} {} {}\n", n.date, time, n.content));
-        }
-    }
-    Ok(md)
-}
-
 /// 导出单个周期到文件，返回文件路径
 pub fn export_period(
     conn: &Connection,
@@ -201,47 +58,18 @@ pub fn export_chain_for_date(conn: &Connection, date: &str) -> anyhow::Result<Ve
     Ok(out)
 }
 
-/// 写操作联动专用：某日的日/周/月/**季/年**五个文件（2026-10-21 R7 扩展）。
-/// 变更、撤销、删除都调用同一入口；季/年不再需要测试或用户手动补导出。
-fn export_all_periods_for_date(conn: &Connection, date: &str) -> anyhow::Result<Vec<PathBuf>> {
-    let d = period::parse_date(date)?;
-    let mut out = export_chain_for_date(conn, date)?;
-    out.push(export_period(conn, period::QUARTER, &period::key_of(period::QUARTER, d)?)?);
-    out.push(export_period(conn, period::YEAR, &period::key_of(period::YEAR, d)?)?);
-    Ok(out)
-}
-
-/// 写操作后联动导出（GUI 命令与 MCP 写工具共用的唯一实现）：
-/// 去空、去重（保持首次出现顺序），逐日走日/周/月/季/年五文件链路；
-/// 单日失败不阻断其余日期，失败列表交调用方按各自口径记日志
-/// （GUI → workbench.log，MCP → stderr）。
-pub fn export_after_dates(conn: &Connection, dates: &[String]) -> Vec<(String, anyhow::Error)> {
-    let mut uniq: Vec<&str> = vec![];
-    for d in dates {
-        if !d.is_empty() && !uniq.contains(&d.as_str()) {
-            uniq.push(d);
-        }
-    }
-    let mut failures = vec![];
-    for d in uniq {
-        if let Err(e) = export_all_periods_for_date(conn, d) {
-            failures.push((d.to_string(), e));
-        }
-    }
-    failures
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::quick_notes;
+    use crate::domain::{boards, quick_notes, report};
 
     #[test]
     fn render_daily_markdown() {
         let conn = crate::db::test_conn();
-        boards::create(&conn, "程序", "#5b8def").unwrap();
-        quick_notes::create(&conn, "2026-10-10", "测试随手记", None).unwrap();
-        report::append_section(&conn, "day", "2026-10-10", "今日总结", "ai").unwrap();
+        let ctx = crate::db::context(&conn);
+        boards::create(&ctx, "程序", "#5b8def").unwrap();
+        quick_notes::create(&ctx, "2026-10-10", "测试随手记", None).unwrap();
+        report::append_section(&ctx, "day", "2026-10-10", "今日总结", "ai").unwrap();
         let md = render_report(&conn, period::DAY, "2026-10-10").unwrap();
         assert!(md.contains("# 2026-10-10 · 周六"));
         assert!(md.contains("## A 层统计"));
@@ -253,11 +81,12 @@ mod tests {
     #[test]
     fn render_project_distribution() {
         let conn = crate::db::test_conn();
+        let ctx = crate::db::context(&conn);
         let today = crate::db::today();
-        let pid = crate::domain::projects::create(&conn, "星屑旅人", "#c2843a", None).unwrap().id;
+        let pid = crate::domain::projects::create(&ctx, "星屑旅人", "#c2843a", None).unwrap().id;
         let mk = |title: &str, project_id: Option<String>| {
             let t = crate::domain::todos::create(
-                &conn,
+                &ctx,
                 &crate::domain::todos::NewTodo {
                     title: title.into(),
                     start_date: Some(today.clone()),
@@ -266,13 +95,13 @@ mod tests {
                 },
             )
             .unwrap();
-            crate::domain::todos::set_done(&conn, &t.id, true, None).unwrap();
+            crate::domain::todos::set_done(&ctx, &t.id, true, None).unwrap();
             t.id
         };
         mk("挂项目任务", Some(pid));
         mk("无项目任务", None);
         // 悬空引用：旧数据挂在已软删的项目上（id 不在 projects 有效名单 → 未知项目）
-        let dead = crate::domain::projects::create(&conn, "已归档的旧项目", "#888888", None).unwrap().id;
+        let dead = crate::domain::projects::create(&ctx, "已归档的旧项目", "#888888", None).unwrap().id;
         let t3 = mk("悬空项目任务", Some(dead.clone()));
         conn.execute(
             "UPDATE projects SET deleted=1 WHERE id=?1",
@@ -291,13 +120,14 @@ mod tests {
     #[test]
     fn render_quarter_and_year_markdown() {
         let conn = crate::db::test_conn();
-        report::append_section(&conn, "quarter", "2026-Q4", "本季总结", "ai").unwrap();
+        let ctx = crate::db::context(&conn);
+        report::append_section(&ctx, "quarter", "2026-Q4", "本季总结", "ai").unwrap();
         let md = render_report(&conn, period::QUARTER, "2026-Q4").unwrap();
         assert!(md.contains("# 季报 2026-Q4（2026-10-01 ~ 2026-12-31）"), "季报标题缺失：\n{md}");
         assert!(md.contains("本季总结"));
         assert!(md.contains("- 环比上季："), "季报环比标签缺失：\n{md}");
 
-        report::append_section(&conn, "year", "2024", "年度总结", "human").unwrap();
+        report::append_section(&ctx, "year", "2024", "年度总结", "human").unwrap();
         let md = render_report(&conn, period::YEAR, "2024").unwrap();
         assert!(md.contains("# 年报 2024"), "年报标题缺失：\n{md}");
         assert!(md.contains("年度总结"));
@@ -314,6 +144,7 @@ mod tests {
     fn historical_done_at_change_refreshes_all_period_files() {
         use crate::domain::todos;
         let conn = crate::db::test_conn();
+        let ctx = crate::db::context(&conn);
         let tmp = tempfile::TempDir::new().unwrap();
         let export_root = tmp.path().join("exports");
         conn.execute(
@@ -324,7 +155,7 @@ mod tests {
         let root = export_root.join("reports");
 
         let t = todos::create(
-            &conn,
+            &ctx,
             &todos::NewTodo {
                 title: "历史完成时间迁移".into(),
                 start_date: Some("2025-12-05".into()),
@@ -332,12 +163,12 @@ mod tests {
             },
         )
         .unwrap();
-        let old = todos::set_done(&conn, &t.id, true, Some("2025-12-05 14:30:00")).unwrap();
+        let old = todos::set_done(&ctx, &t.id, true, Some("2025-12-05 14:30:00")).unwrap();
 
         // 旧周期：只调用生产联动入口 export_after_dates，五个周期文件全部实际落盘且完成数=1
         let d_old = period::parse_date("2025-12-05").unwrap();
         let w_old = period::key_of(period::WEEK, d_old).unwrap();
-        let plan_old = todos::export_dates(None, Some(&old));
+        let plan_old = todos::export_dates(None, Some(&old), &crate::db::today());
         assert!(plan_old.skipped.is_empty(), "{plan_old:?}");
         assert!(export_after_dates(&conn, &plan_old.dates).is_empty());
         let old_files = [
@@ -355,10 +186,10 @@ mod tests {
         // 改完成时间到新周期；before 模拟一条不可解析的历史 done_at
         let mut dirty_before = old.clone();
         dirty_before.done_at = Some("昨天下午".into());
-        let new = todos::set_done(&conn, &t.id, true, Some("2026-01-06 09:00:00")).unwrap();
+        let new = todos::set_done(&ctx, &t.id, true, Some("2026-01-06 09:00:00")).unwrap();
         let d_new = period::parse_date("2026-01-06").unwrap();
         let w_new = period::key_of(period::WEEK, d_new).unwrap();
-        let plan = todos::export_dates(Some(&dirty_before), Some(&new));
+        let plan = todos::export_dates(Some(&dirty_before), Some(&new), &crate::db::today());
         assert!(plan.skipped.iter().any(|s| s.contains("done_at=昨天下午")), "{plan:?}");
         assert!(plan.dates.iter().any(|d| d == "2026-01-06"), "{plan:?}");
         assert!(plan.dates.iter().any(|d| d == &crate::db::today()), "{plan:?}");

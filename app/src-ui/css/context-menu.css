@@ -1,0 +1,15 @@
+.wb-context {
+  position: fixed; z-index: 2147483646; min-width: 168px; padding: 5px;
+  background: var(--surface); color: var(--t1); border: 1px solid var(--line);
+  border-radius: var(--r-md); box-shadow: var(--shadow-2);
+  max-height: calc(100vh - 12px); overflow: auto;
+}
+.wb-context button {
+  background: transparent; border: 0; display: flex; align-items: center; gap: 10px;
+  padding: 7px 12px; width: 100%; border-radius: var(--r-sm); text-align: left;
+  font-size: 13px; line-height: 20px; cursor: pointer;
+}
+.wb-context svg { width: 16px; height: 16px; color: var(--t2); }
+.wb-context button:disabled { opacity: .45; cursor: default; }
+.wb-context button:enabled:is(:hover,:focus-visible) { background: var(--surface2); color: var(--accent); }
+.wb-context button:is(:hover,:focus-visible) svg { color: inherit; }

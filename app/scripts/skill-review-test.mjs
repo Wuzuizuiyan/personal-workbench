@@ -18,11 +18,13 @@ import {
   buildReference,
   checkReference,
   writeReference,
+  parseTools,
+  MCP_SOURCES,
   OUT_REL,
 } from './generate-skill-reference.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-// 可选只读夹具根：用于隔离 worktree 的脚本验证 F 主仓当前四来源；默认本仓库。
+// 可选只读夹具根：用于隔离 worktree 的脚本验证 F 主仓当前全部来源；默认本仓库。
 const REPO = process.env.WB_SKILL_REVIEW_REPO
   ? path.resolve(process.env.WB_SKILL_REVIEW_REPO)
   : path.resolve(HERE, '..', '..');
@@ -371,7 +373,7 @@ await testAsync('实现不使用 MutationObserver / 全局节点自动发现', a
 function fixtureRoot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wb-skill-gen-'));
   for (const rel of [
-    'app/src-tauri/src/mcp/mod.rs',
+    ...MCP_SOURCES,
     'app/docs/reference/mcp-api.md',
     'app/docs/reference/data-model.md',
     'app/templates/工作台接口参考.md',
@@ -424,12 +426,12 @@ test('生成器：新增工具未同步 mcp-api.md 必须失败（不能忽略�
   try {
     const p = path.join(root, 'app/src-tauri/src/mcp/mod.rs');
     const src = fs.readFileSync(p, 'utf8');
-    const implIdx = src.indexOf('impl WorkbenchMcp {');
-    const close = src.lastIndexOf('}', implIdx);
+    const implIdx = src.indexOf('impl Local {');
+    const close = src.indexOf('\n}', implIdx) + 1;
     assert.ok(implIdx > 0 && close > 0);
     const extra = [
       '',
-      '    #[tool(description = "新增测试工具：漂移检测")]',
+      '    #[tool(description = "新增测试工具：漂移检测", annotations(read_only_hint = true))]',
       '    async fn fake_new_tool(&self, Parameters(p): Parameters<DateParam>) -> Result<Json<model::Todo>, McpError> {',
       '        let _ = p;',
       '        unreachable!()',
@@ -446,14 +448,37 @@ test('生成器：新增工具未同步 mcp-api.md 必须失败（不能忽略�
   }
 });
 
-test('生成器：非法工具声明格式必须失败', () => {
+test('生成器：共享工具与桌面工具重名时拒绝生成', () => {
   const root = fixtureRoot();
   try {
     const p = path.join(root, 'app/src-tauri/src/mcp/mod.rs');
+    const src = fs.readFileSync(p, 'utf8');
+    fs.writeFileSync(p, src.replace('async fn get_setting(', 'async fn get_day('));
+    assert.throws(() => buildReference({ root }), /工具重复声明：get_day/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('生成器：同一个工具的单行和 rustfmt 多行声明等价', () => {
+  const signature = 'async fn example(&self) -> Result<Json<Items<Record>>, McpError> {';
+  const one = '#[tool(description = "demo", annotations(read_only_hint = true))]';
+  const many = '#[tool(\n    description = "demo",\n    annotations(read_only_hint = true)\n)]';
+  const parsed = parseTools(one + '\n' + signature);
+  assert.equal(parsed[0].name, 'example');
+  assert.deepEqual(parseTools(many + '\n' + signature), parsed);
+  assert.throws(() => parseTools(one + '\n' + signature + '\n#[tool]'), /声明格式非法/);
+});
+
+test('生成器：非法工具声明格式必须失败', () => {
+  const root = fixtureRoot();
+  try {
+    const p = path.join(root, 'app/workbench-mcp/src/tools.rs');
     let src = fs.readFileSync(p, 'utf8');
-    const before = '#[tool(description = "读取某日全部信息：待办、随手记、日报（A 层实时聚合 + B 层内容）")]';
-    assert.ok(src.includes(before));
-    src = src.replace(before, before.slice(0, -1)); // 去掉 ]，保留未解析的 #[tool
+    const end = src.indexOf('async fn get_day(');
+    const close = src.lastIndexOf(']', end);
+    assert.ok(end > 0 && close > src.lastIndexOf('#[tool(', end));
+    src = src.slice(0, close) + src.slice(close + 1);
     fs.writeFileSync(p, src);
     assert.throws(
       () => buildReference({ root }),
@@ -468,7 +493,7 @@ test('生成器：--check 检出源码变化造成的生成物漂移', () => {
   const root = fixtureRoot();
   try {
     writeReference({ root });
-    const p = path.join(root, 'app/src-tauri/src/mcp/mod.rs');
+    const p = path.join(root, 'app/workbench-mcp/src/tools.rs');
     const src = fs.readFileSync(p, 'utf8');
     fs.writeFileSync(p, src.replace('读取某日全部信息：待办、随手记、日报', '读取某日全部信息（漂移）：待办、随手记、日报'));
     const r = checkReference({ root });
@@ -479,10 +504,10 @@ test('生成器：--check 检出源码变化造成的生成物漂移', () => {
   }
 });
 
-test('生成器：四来源与生成物 LF/CRLF 等价，真实内容变化仍失败', () => {
+test('生成器：全部来源与生成物 LF/CRLF 等价，真实内容变化仍失败', () => {
   const root = fixtureRoot();
   const sources = [
-    'app/src-tauri/src/mcp/mod.rs',
+    ...MCP_SOURCES,
     'app/docs/reference/mcp-api.md',
     'app/docs/reference/data-model.md',
     'app/templates/工作台接口参考.md',
@@ -496,24 +521,24 @@ test('生成器：四来源与生成物 LF/CRLF 等价，真实内容变化仍�
     const { outPath } = writeReference({ root });
     assert.equal(checkReference({ root }).ok, true, 'LF 来源 + LF 生成物应通过');
 
-    // 四来源 CRLF，生成物仍 LF：语义未变，hash/内容应等价
+    // 全部来源 CRLF，生成物仍 LF：语义未变，hash/内容应等价
     for (const rel of sources) rewrite(path.join(root, rel), 'crlf');
     const crlfBuilt = buildReference({ root });
     assert.equal(crlfBuilt.content, lfBuilt.content);
     assert.equal(crlfBuilt.sourceHash, lfBuilt.sourceHash);
     assert.equal(checkReference({ root }).ok, true, 'CRLF 来源 + LF 生成物应通过');
 
-    // 四来源 CRLF + 生成物 CRLF
+    // 全部来源 CRLF + 生成物 CRLF
     rewrite(outPath, 'crlf');
     assert.equal(checkReference({ root }).ok, true, 'CRLF 来源 + CRLF 生成物应通过');
 
-    // 四来源 LF + 生成物 LF 回归
+    // 全部来源 LF + 生成物 LF 回归
     for (const rel of sources) rewrite(path.join(root, rel), 'lf');
     rewrite(outPath, 'lf');
     assert.equal(checkReference({ root }).ok, true, 'LF 来源 + LF 生成物回归应通过');
 
     // 真实正文变化（非换行）仍必须失败
-    const mcp = path.join(root, sources[0]);
+    const mcp = path.join(root, 'app/workbench-mcp/src/tools.rs');
     const before = fs.readFileSync(mcp, 'utf8');
     const marker = '读取某日全部信息：待办、随手记、日报';
     assert.ok(before.includes(marker));

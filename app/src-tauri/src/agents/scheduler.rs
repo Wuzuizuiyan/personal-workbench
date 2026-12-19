@@ -19,7 +19,7 @@
 //!   检查库态非 running 即收（Outcome::ExternalTerminal：kill 进程 + 保留外部终态）；
 //!   所有自身终态推进走 CAS（finalize_cas / requeue_cas），外部终态永不被
 //!   Done/timeout/重试覆盖或复活。
-//! - 启动孤儿回收（开放问题 #9 的本期答案）：残留 running 一律标 failed
+//! - 启动孤儿回收：残留 running 一律标 failed
 //!   （error='process restart: orphan'）；适配器句柄表随进程重启即丢，残留 OS 进程
 //!   本期无法定位回收，记 workbench.log 提示。
 //! - 所有失败路径记 workbench.log；每轮 tick 单独 spawn，panic 收进 JoinError 记日志
@@ -39,7 +39,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// 主循环节拍（§6.3 拍板：TICK=2s，代码常量）。
+/// 主循环节拍（TICK=2s，代码常量）。
 const TICK: Duration = Duration::from_secs(2);
 /// poll_interval_secs 的下限：config 给小值/0 时按此走，防忙轮询（测试用极小值换速度）。
 const MIN_POLL_INTERVAL: Duration = Duration::from_millis(20);
@@ -106,7 +106,7 @@ fn log_event(conn: &SharedConn, task_id: &str, event: &str) {
     }
 }
 
-/// B 层反哺摘要（§8 + 拍板）：结果首部 500 字符 + 任务 ID + worktree 分支/路径指针。
+/// B 层反哺摘要：结果首部 500 字符 + 任务 ID + worktree 分支/路径指针。
 /// worktree 指针从 CLI 适配器 result_text 头部约定行（branch:/worktree:）摘出；
 /// 其余适配器没有这两行时只留任务 ID 指针。
 pub fn feed_summary(agent_name: &str, task_id: &str, result_text: &str) -> String {
@@ -123,11 +123,11 @@ pub fn feed_summary(agent_name: &str, task_id: &str, result_text: &str) -> Strin
 }
 
 /// done 路径的 B 层反哺 + 联动导出（走 export_after_dates 共用 helper）。
-/// 失败不阻断主流程：记 run_log + workbench.log（拍板）。
+/// 失败不阻断主流程：记 run_log + workbench.log。
 fn feed_result(conn: &SharedConn, agent_name: &str, task_id: &str, result_text: &str) {
     let summary = feed_summary(agent_name, task_id, result_text);
     let today = db::today();
-    if let Err(e) = with_conn(conn, |c| report::append_section(c, period::DAY, &today, &summary, "ai")) {
+    if let Err(e) = with_conn(conn, |c| report::append_section(&crate::db::context(c), period::DAY, &today, &summary, "ai")) {
         log_line(&format!("[agent-sched] {task_id} B 层反哺失败（任务已 done，不阻断）: {e:#}"));
         return; // B 层没写上，导出同期文件也没有这段内容，不必空导
     }
@@ -143,14 +143,14 @@ fn feed_result(conn: &SharedConn, agent_name: &str, task_id: &str, result_text: 
 
 /// 会话摘要反哺 B 层（session-model §7，V5 S5）：归档触发——
 /// `report_sections(source='ai', period_type='day', period_key=触发日)` 只追加
-/// （B 层不变量：不覆盖）+ 联动 `export_after_dates`（开放问题 #8 裁决）。
+/// （B 层不变量：不覆盖）+ 联动 `export_after_dates`。
 /// 摘要本体在 sessions::archive 生成（首部 500 字符 + 会话 ID 指针 + branch/worktree
 /// 头部行，机械截取）；本函数只负责落 B 层。失败只记 workbench.log 不阻断
 /// （归档已生效）。归档路径之外的调用（如未来手动触发）复用本函数。
 pub fn feed_session_summary(conn: &Connection, session: &crate::domain::model::Session) {
     let Some(summary) = session.summary.as_deref() else { return };
     let today = db::today();
-    if let Err(e) = report::append_section(conn, period::DAY, &today, summary, "ai") {
+    if let Err(e) = report::append_section(&crate::db::context(conn), period::DAY, &today, summary, "ai") {
         log_line(&format!(
             "[agent-sched] 会话 {} 摘要反哺失败（已归档，不阻断）: {e:#}",
             session.id
@@ -302,7 +302,7 @@ impl Scheduler {
         Scheduler { adapters, cancel: CancelRegistry::default() }
     }
 
-    /// 生产装配：cli → CliAdapter（设计文档 §5.2 拍板实现）；
+    /// 生产装配：cli → CliAdapter；
     /// http → HttpAdapter（BYOK 第 1 步 S1：只开 chat 通道，任务通道报 config 错误）。
     pub fn production() -> Self {
         Self::new(vec![
@@ -1855,7 +1855,7 @@ mod tests {
 
         // 析出待办（GUI 手动提升 / agent 经 MCP 自建同一张指针）→ 指派 → 派发
         let todo = crate::domain::todos::create(
-            &conn.lock().unwrap(),
+            &crate::db::context(&conn.lock().unwrap()),
             &crate::domain::todos::NewTodo {
                 title: "析出的待办".into(),
                 session_id: Some(sid.clone()),

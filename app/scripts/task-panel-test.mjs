@@ -20,15 +20,13 @@ try {
   for (const [, css] of html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)) {
     await page.addStyleTag({ path: join(ui, css) });
   }
-  for (const js of ['util','icons','api','app','task-panel']) {
+  for (const js of ['util','icons','api','revision','workspace','catalog','app','task-panel']) {
     await page.addScriptTag({ path: join(ui,'js',js+'.js') });
   }
-  await page.evaluate(() => {
+  await page.evaluate(async () => {
     document.querySelectorAll('[data-ico]').forEach(el=>{el.innerHTML=ICO[el.dataset.ico] || ''});
-    App.state.view='day';
-    App.state.selected='2026-12-17';
-    App.state.projects=['试航','短片','资料库','已归档'].map((name,i)=>({id:'ABCD'[i],name,archived:i===3}));
-    App.state.boards=['开发','设计','美术'].map((name,i)=>({id:'b'+i,name}));
+    const projects=['试航','短片','资料库','已归档'].map((name,i)=>({id:'ABCD'[i],name,archived:i===3}));
+    const boards=['开发','设计','美术'].map((name,i)=>({id:'b'+i,name}));
     const initial={ id:'a', title:'打磨渡船靠岸手感', board_id:'b0', project_id:'A', status:'doing',
       note:'靠近栈桥时减速', start_date:'2026-12-17', due_date:'2026-12-25', done:false, done_at:null,
       milestone_id:null, assigned_agent_id:null, session_id:null, sort_order:5,
@@ -39,11 +37,14 @@ try {
     const tasks={};
     const reset=()=>{tasks.a={...initial};tasks.b={...other};tasks.z={...archive};calls.length=0};
     reset();
-    window.fixture={tasks,calls,reset};
+    window.fixture={tasks,calls,reset,projects,boards};
     window.__TAURI__={core:{async invoke(name,args){
       calls.push([name,structuredClone(args)]);
       const t=tasks[args.id];
       switch(name) {
+        case 'list_boards': return boards;
+        case 'list_projects': return projects;
+        case 'list_decisions': return [];
         case 'get_todo':
           if (!t) throw Error('任务已移除');
           return structuredClone(t);
@@ -56,16 +57,22 @@ try {
           for (const [k,v] of Object.entries(args.patch)) t[k]=v==='' && k!=='note' ? null : v;
           return structuredClone(t);
         case 'set_todo_status':
+          if (args.expected?.id !== t.id) throw Error('缺少快照');
+          if (args.status===t.status) return {task:structuredClone(t),applied:false};
+          if (args.expected.status!==t.status || args.expected.title!==t.title) throw Error('任务已被更新');
           t.status=args.status;
           t.done=t.status==='done';
           t.done_at=t.done?'2026-12-17 10:30:00':null;
-          return structuredClone(t);
+          return {task:structuredClone(t),applied:true};
         case 'list_report_completions':
           return structuredClone(Object.values(tasks).filter(row=>row.done &&
             U.periodKeyOf(args.periodType,row.done_at.slice(0,10))===args.periodKey));
         default: throw Error('未模拟 '+name);
       }
     }}};
+    Views.day={render:async()=>true};
+    await Promise.all([App.refreshBoards(),App.refreshProjects()]);
+    await App.openDay('2026-12-17');
     U.$('find-btn').onclick=()=>TaskPanel.open('a');
   });
   const loc=(s)=>page.locator(s);
@@ -121,6 +128,21 @@ try {
   assert.deepEqual(await page.evaluate(()=>[fixture.tasks.a.assigned_agent_id,fixture.tasks.a.session_id]),['legacy','old-session']);
   await press('Escape');
   console.log('ok - 历史指派与会话来源字段保留，开始、撤销、退回和完成不再依赖内置助理');
+
+  await page.evaluate(()=>fixture.reset());
+  await loc('#find-btn').click();
+  await action('state:done').waitFor();
+  await change({status:'done',done:true,done_at:'2026-12-16 11:00:00'});
+  await click('state:done');
+  await action('state:todo').waitFor();
+  assert.equal(await action('undo').count(),0,'别处已完成的状态不能在这里撤销');
+  assert.equal(await page.evaluate(()=>fixture.tasks.a.done_at),'2026-12-16 11:00:00');
+  await change({title:'另一窗口的标题'});
+  await click('state:todo');
+  await loc('.task-panel').getByText('另一窗口的标题',{exact:true}).first().waitFor();
+  assert.equal(await page.evaluate(()=>fixture.tasks.a.status),'done');
+  await press('Escape');
+  console.log('ok - 旧快照不产生额外撤销，冲突后载入最新任务');
 
   await edit();
   await field('note').fill('准备第二次试航');
@@ -283,11 +305,12 @@ try {
   console.log('ok - 任务返回时修正标题、剔除移组与删除项、相邻项回焦、按完成周期重读');
 
   // 长标题、归属在列表收短，详情保留原文；旧请求返回不能覆盖刚打开的另一项。
-  await page.evaluate(()=>{
+  await page.evaluate(async ()=>{
     fixture.reset();
     fixture.tasks.a.title='试航'.repeat(100);
-    App.state.projects[0].name='港口动画'.repeat(40);
-    App.state.boards[0].name='开发'.repeat(50);
+    fixture.projects[0].name='港口动画'.repeat(40);
+    fixture.boards[0].name='开发'.repeat(50);
+    await Promise.all([App.refreshBoards(),App.refreshProjects()]);
     TaskPanel.list('进行中的任务',[fixture.tasks.a,fixture.tasks.b],t=>t.status==='doing',
       ()=>new Promise(resolve=>{fixture.finishList=resolve}));
   });

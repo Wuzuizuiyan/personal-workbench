@@ -4,12 +4,11 @@
    板块 / 项目分布（图例带条数与占比）+ B 层段落卡片（时间 + 来源 + 正文，超 4 行可展开）。
    周期切换口径（periodKeyOf / periodShift / 切换类型回当前期）与取数方式一律不动。
    页级样式（.rp-head / .rp-tool / .b-card / .dist-legend .pct）已收录进 app.css「页面 04」段。 */
-Views.report = (() => {
+window.App.registerView('report', (model, App) => {
   const LABEL = { week: '周报', month: '月报', quarter: '季报', year: '年报' };
   const PREV_LABEL = { week: '较上周', month: '较上月', quarter: '较上季', year: '较上年' };
   // R3：请求代次 + 「成功呈现周期」——快速翻页时晚到的旧响应直接丢弃；标题 / 数据 / 追加 / 导出
   // 一律绑定最后一次成功呈现的 { type, key }，加载失败绝不把旧数据写到新周期名下。
-  let renderSeq = 0;
   let presented = null;
   // B 层草稿：本次运行内存 Map（按周期分键），不做 localStorage / 跨重启持久化。
   // 折叠只动显隐，不碰 textarea 值，也不清 Map。
@@ -18,7 +17,7 @@ Views.report = (() => {
   // 追加 / 导出串行闸（防重复提交）；按钮状态在 finally 恢复，失败不清原文。
   let submitting = false;
   let exporting = false;
-  // 模块内持久错误块（render 从按钮直接调用，不经 App.runViewRender，必须自兜底）
+  // 报告需要同时显示请求周期与已呈现周期，保留这一页的专用错误提示。
   let errorBox = null;
 
   const draftId = (type, key) => `${type}|${key}`;
@@ -47,7 +46,7 @@ Views.report = (() => {
     box.id = 'rp-error';
     box.innerHTML = `<span class="ve-msg">加载失败：${U.esc(msg)}</span>
       <button class="ve-retry" title="重新加载报告">重试</button>`;
-    box.querySelector('.ve-retry').onclick = () => { render(); };
+    box.querySelector('.ve-retry').onclick = () => { App.renderView('report'); };
     page.prepend(box);
     errorBox = box;
   }
@@ -92,8 +91,9 @@ Views.report = (() => {
   }
 
   function shift(delta) {
-    App.state.reportKey = U.periodShift(App.state.reportType, App.state.reportKey, delta);
-    render();
+    const { type, key } = model.data;
+    model.show(type, U.periodShift(type, key, delta));
+    App.renderView('report');
   }
 
   function init() {
@@ -103,19 +103,19 @@ Views.report = (() => {
     };
     U.$('report-type-seg').querySelectorAll('button').forEach((b) => {
       b.onclick = () => {
-        if (b.dataset.ptype === App.state.reportType) return;
-        App.state.reportType = b.dataset.ptype;
+        if (b.dataset.ptype === model.data.type) return;
+        const type = b.dataset.ptype;
         // 拍板（2026-10-14）：切换周期类型 = 回当前期（今天/本周/本月/本季/今年）；历史浏览由「上一期/下一期」承担
-        App.state.reportKey = U.periodKeyOf(App.state.reportType, U.todayStr());
-        render();
+        model.show(type, U.periodKeyOf(type, U.todayStr()));
+        App.renderView('report');
       };
     });
     U.$('report-prev').onclick = () => shift(-1);
     U.$('report-next').onclick = () => shift(1);
     // 「当前期」：回到今天所属周期（与切换周期类型同一口径），不再需要逐期翻回
     U.$('report-current').onclick = () => {
-      App.state.reportKey = U.periodKeyOf(App.state.reportType, U.todayStr());
-      render();
+      model.show(model.data.type, U.periodKeyOf(model.data.type, U.todayStr()));
+      App.renderView('report');
     };
     U.$('report-export').onclick = async () => {
       // 导出绑定成功呈现的周期：报告请求在途时按钮导出的仍是屏幕上的那一期
@@ -172,7 +172,7 @@ Views.report = (() => {
       if (draftPeriod === submittedKey && ta.value === raw) ta.value = '';
       setBStatus('');
       // render 自带守卫与错误兜底，不会向外抛；用户已切周期时只呈现最新请求
-      await render();
+      await App.renderView('report');
     };
     U.$('rp-b-add').onclick = addSection;
     U.$('rp-b-input').onkeydown = (e) => {
@@ -187,32 +187,32 @@ Views.report = (() => {
     U.collapsible(U.$('rp-b-head'), [U.$('rp-b'), U.$('rp-b-foot')], { key: 'report-b' });
   }
 
-  async function render() {
-    const type = App.state.reportType;
-    if (!App.state.reportKey) App.state.reportKey = U.periodKeyOf(type, U.todayStr());
-    const key = App.state.reportKey;
-    // 代次在首个 await 前取号：晚到的旧响应 / 旧失败与已翻走的周期都不能再写 DOM
-    const seq = ++renderSeq;
+  async function render(isCurrent = model.begin()) {
+    const type = model.data.type;
+    if (!model.data.key) model.show(type, U.periodKeyOf(type, U.todayStr()));
+    const key = model.data.key;
     clearError(); // 新一次尝试清掉旧错误；旧失败晚到时因代次不符不会再挂回来
     try {
-      await renderOnce(seq, type, key);
+      await renderOnce(isCurrent, type, key);
+      return isCurrent() && model.data.type === type && model.data.key === key;
     } catch (err) {
       // 旧失败不得盖掉新成功；只有「最新一次且仍是当前周期」的失败才呈现。
-      // 无论取数还是后续 DOM 写入失败，都收在本模块，按钮直接调用也不会 unhandled。
-      if (seq !== renderSeq) return;
-      if (App.state.reportType !== type || App.state.reportKey !== key) return;
+      // 返回 false 让宿主保留重试机会。
+      if (!isCurrent()) return false;
+      if (model.data.type !== type || model.data.key !== key) return false;
       const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
       const shown = presented
         ? `当前显示 ${LABEL[presented.type] || '报告'} ${presented.key}`
         : '当前尚无成功加载的周期';
       showError(`${msg || '未知错误'} · ${shown}（请求 ${LABEL[type] || '报告'} ${key}）`);
+      return false;
     }
   }
 
-  async function renderOnce(seq, type, key) {
+  async function renderOnce(isCurrent, type, key) {
     const rep = await api.getReport(type, key);
-    if (seq !== renderSeq) return; // 已有更新的请求（快速翻页）
-    if (App.state.reportType !== type || App.state.reportKey !== key) return; // 错期防御
+    if (!isCurrent()) return; // 已有更新的请求（快速翻页）
+    if (model.data.type !== type || model.data.key !== key) return; // 错期防御
     syncDraft(type, key);
     setBStatus('');
     const a = rep.layer_a;
@@ -292,4 +292,4 @@ Views.report = (() => {
   }
 
   return { init, render };
-})();
+});

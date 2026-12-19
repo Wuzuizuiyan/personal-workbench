@@ -1,6 +1,6 @@
-//! Skill 送达（最终批准计划 §4）：**一个函数**产出 always 内联内容、按需索引与资源指针。
+//! Skill 送达：**一个函数**产出 always 内联内容、按需索引与资源指针。
 //!
-//! 规则（2026-10-21 批准计划优先于旧 `skill-system.md` 的「关键词猜测」设计）：
+//! 送达规则：
 //! - 全局 `active` + `inject: always` + 非参考类 → 全文内联；
 //! - 当前项目（scope = 该项目名）`active` 非参考类 → 全文内联（项目规矩随活儿走）；
 //! - 参考类 / `inject: never` → 只给 resource 指针，永不内联；
@@ -14,6 +14,7 @@ use super::SkillMeta;
 use rusqlite::Connection;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use workbench_mcp::resources::skill_uri;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SkillInline {
@@ -58,44 +59,6 @@ pub struct SkillDelivery {
     pub index: Vec<SkillEntry>,
     pub pointers: Vec<SkillEntry>,
     pub skipped: Vec<SkillSkipped>,
-}
-
-/// 单个 URI path segment 的 UTF-8 percent-encode：只保留 RFC 3986 unreserved
-/// （ASCII 字母/数字/`-._~`），其余字节编码为 `%XX`（大写十六进制）。
-/// 项目名/文件 stem 是合法的 Windows 名称，可能含 `#`、`%`、空格、括号、中文等，
-/// 直接拼 URI 会改变语义/不可读；这里统一编码，读取方 decode **一次** 后作为
-/// `read_project_skill` / `read_scoped` 的参数（这两个函数接收已解码 name）。
-fn encode_uri_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.as_bytes() {
-        if (*byte).is_ascii_alphanumeric() || matches!(*byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(*byte as char);
-        } else {
-            out.push_str(&format!("%{:02X}", *byte));
-        }
-    }
-    out
-}
-
-/// resource URI 约定（主 agent 在 `mcp/mod.rs` 注册对应模板）：
-/// - 全局：`workbench://skill/{编码后的 name}`
-/// - 项目：`workbench://project-skill/{编码后的项目名}/{编码后的 name}`
-/// - 项目送达索引：`workbench://skill-index/{project_id}`（project_id 是 uuid，不含需编码字符）
-///
-/// 每个路径段独立 percent-encode；读取方按段 decode 一次，再调用
-/// `read_project_skill(decoded_project, decoded_name)` / `read_scoped(..., decoded_name)`
-/// （这两个读取入口不重复 decode）。
-pub fn skill_uri(scope: &str, name: &str) -> String {
-    let name = encode_uri_segment(name);
-    if scope == "global" {
-        format!("workbench://skill/{name}")
-    } else {
-        format!(
-            "workbench://project-skill/{}/{}",
-            encode_uri_segment(scope),
-            name
-        )
-    }
 }
 
 fn purpose_of(src: &str) -> String {
@@ -250,7 +213,7 @@ fn classify(m: &SkillMeta, project_scope: bool) -> &'static str {
 
 fn push_entries(
     scope: &str,
-    project_scope: bool,
+    project_id: Option<&str>,
     list: Vec<(SkillMeta, String)>,
     out: &mut SkillDelivery,
 ) {
@@ -282,14 +245,14 @@ fn push_entries(
             continue;
         }
         seen.push(key);
-        match classify(&m, project_scope) {
+        match classify(&m, project_id.is_some()) {
             "inline" => out.inline.push(SkillInline {
                 name: m.name,
                 class: m.class,
                 scope: scope.to_string(),
                 version: m.version,
                 content: src,
-                uri: skill_uri(scope, &m.stem),
+                uri: skill_uri(project_id, &m.stem),
             }),
             "index" => out.index.push(SkillEntry {
                 name: m.name,
@@ -299,7 +262,7 @@ fn push_entries(
                 status: m.status,
                 inject: m.inject,
                 audience: m.audience,
-                uri: skill_uri(scope, &m.stem),
+                uri: skill_uri(project_id, &m.stem),
                 purpose: purpose_of(&src),
             }),
             "pointer" => out.pointers.push(SkillEntry {
@@ -310,7 +273,7 @@ fn push_entries(
                 status: m.status,
                 inject: m.inject,
                 audience: m.audience,
-                uri: skill_uri(scope, &m.stem),
+                uri: skill_uri(project_id, &m.stem),
                 purpose: purpose_of(&src),
             }),
             _ => {
@@ -343,13 +306,13 @@ pub fn delivery(conn: &Connection, project_id: Option<&str>) -> anyhow::Result<S
         pointers: Vec::new(),
         skipped: Vec::new(),
     };
-    push_entries("global", false, scan_scope(&root)?, &mut out);
+    push_entries("global", None, scan_scope(&root)?, &mut out);
     if let Some(pid) = project_id {
         let name = resolve_project(conn, pid)?;
         let dir = find_project_dir(conn, &name)?;
         if let Some(dir) = dir {
             out.project_name = Some(name.clone());
-            push_entries(&name, true, scan_scope(&dir)?, &mut out);
+            push_entries(&name, Some(pid), scan_scope(&dir)?, &mut out);
         } else {
             out.project_name = Some(name);
         }
@@ -357,8 +320,7 @@ pub fn delivery(conn: &Connection, project_id: Option<&str>) -> anyhow::Result<S
     Ok(out)
 }
 
-/// 读取项目 skill（按项目名，供 `workbench://project-skill/{encoded_project}/{encoded_name}` 使用；
-/// 入参为已解码的项目名/skill 名，本函数不再 decode）。
+/// read_scoped 先把项目 UUID 解析成唯一项目名。此处只按该名称和已解码的文件名查找。
 /// 只在该项目目录内查找，绝不回落到全局或其他项目。
 pub fn read_project_skill(
     conn: &Connection,
@@ -410,7 +372,7 @@ pub fn read_scoped(
     }
 }
 
-/// 项目送达索引（Markdown）：主 agent 注册为 `workbench://skill-index/{project_id}`。
+/// 生成 workbench://project-skills/{project_id} 的 Markdown 索引。
 pub fn render_index(conn: &Connection, project_id: Option<&str>) -> anyhow::Result<String> {
     let d = delivery(conn, project_id)?;
     let mut md = String::from("# Skill 送达索引\n\n");
@@ -617,17 +579,18 @@ mod tests {
         assert!(skipped.contains(&"草稿"));
         assert!(skipped.contains(&"废弃"));
         assert!(d.inline.iter().all(|x| !x.content.is_empty()));
-        assert_eq!(d.index[0].uri, skill_uri("global", "按需"));
+        assert_eq!(d.index[0].uri, skill_uri(None, "按需"));
     }
 
     #[test]
     fn uri_percent_encoding_roundtrips_special_names_and_scopes() {
         let (conn, tmp) = setup();
+        let ctx = crate::db::context(&conn);
         let root = tmp.path().join("skills");
         let project_a = "星屑#1 100% (β)";
         let project_b = "深海 #2 100% (γ)";
-        let a = super::super::super::projects::create(&conn, project_a, "#c2843a", None).unwrap();
-        let _b = super::super::super::projects::create(&conn, project_b, "#5b8def", None).unwrap();
+        let a = super::super::super::projects::create(&ctx, project_a, "#c2843a", None).unwrap();
+        let _b = super::super::super::projects::create(&ctx, project_b, "#5b8def", None).unwrap();
         let stem = "项目#规矩 100% (β)";
         write(
             &root,
@@ -647,7 +610,13 @@ mod tests {
         );
 
         // 编码是逐段标准 percent-encode：保留 unreserved，其余（含中文/#/%/空格/括号）编码
-        let uri = skill_uri(project_a, stem);
+        let uri = delivery(&conn, Some(&a.id))
+            .unwrap()
+            .inline
+            .into_iter()
+            .find(|item| item.name == stem)
+            .unwrap()
+            .uri;
         assert!(uri.starts_with("workbench://project-skill/"));
         assert!(!uri.contains('#'), "raw # 不得出现在 URI：{uri}");
         assert!(!uri.contains(' '), "raw 空格不得出现在 URI：{uri}");
@@ -658,25 +627,22 @@ mod tests {
         assert!(!uri.contains('星'), "中文必须 percent-encode：{uri}");
         assert!(uri.contains("%23") && uri.contains("%25") && uri.contains("%20"));
         assert!(uri.contains("%28") && uri.contains("%29"));
-        assert_eq!(skill_uri("global", "A-z_0.~"), "workbench://skill/A-z_0.~");
+        assert_eq!(skill_uri(None, "A-z_0.~"), "workbench://skill/A-z_0.~");
 
         let rest = uri.strip_prefix("workbench://project-skill/").unwrap();
         let (enc_scope, enc_name) = rest.split_once('/').unwrap();
         let decoded_scope = percent_decode(enc_scope);
         let decoded_name = percent_decode(enc_name);
-        assert_eq!(decoded_scope, project_a);
+        assert_eq!(decoded_scope, a.id);
         assert_eq!(decoded_name, stem);
 
         // 读取方 decode 一次后传入已解码参数；不能重复 decode，也不能跨项目匹配
-        let (_, text_a) = read_project_skill(&conn, &decoded_scope, &decoded_name).unwrap();
+        let (_, text_a) = read_scoped(&conn, Some(&decoded_scope), &decoded_name).unwrap();
         assert!(text_a.contains(stem) && text_a.contains(project_a));
         assert!(!text_a.contains(project_b), "项目 A 不得读到项目 B 正文");
         let (_, text_b) = read_project_skill(&conn, project_b, stem).unwrap();
         assert!(text_b.contains(project_b));
         assert!(!text_b.contains(project_a), "项目 B 不得读到项目 A 正文");
-        let (_, via_id) = read_scoped(&conn, Some(&a.id), &decoded_name).unwrap();
-        assert!(via_id.contains(project_a));
-        assert!(!via_id.contains(project_b));
 
         // B 独有的特殊名，用 A 的项目名读取必须拒绝（跨项目不回落）
         let b_only = "仅深海#% (x)";
@@ -691,7 +657,7 @@ mod tests {
         );
 
         // 全局 URI 往返：decode 一次后回全局 get，仍按原始特殊名命中
-        let g_uri = skill_uri("global", global_stem);
+        let g_uri = skill_uri(None, global_stem);
         assert!(!g_uri.contains('#') && !g_uri.contains(' '));
         let decoded_global = percent_decode(g_uri.strip_prefix("workbench://skill/").unwrap());
         assert_eq!(decoded_global, global_stem);
@@ -702,9 +668,10 @@ mod tests {
     #[test]
     fn project_rules_are_scoped_and_never_cross_match() {
         let (conn, tmp) = setup();
+        let ctx = crate::db::context(&conn);
         let root = tmp.path().join("skills");
-        let a = super::super::super::projects::create(&conn, "星屑旅人", "#c2843a", None).unwrap();
-        let b = super::super::super::projects::create(&conn, "深海计划", "#5b8def", None).unwrap();
+        let a = super::super::super::projects::create(&ctx, "星屑旅人", "#c2843a", None).unwrap();
+        let b = super::super::super::projects::create(&ctx, "深海计划", "#5b8def", None).unwrap();
         write(
             &root,
             "projects/星屑旅人/项目规矩.md",
@@ -737,12 +704,14 @@ mod tests {
         assert!(text.contains("项目规矩用途（深海计划）"));
         let (_, text_a) = read_scoped(&conn, Some(&a.id), "项目规矩").unwrap();
         assert!(text_a.contains("项目规矩用途（星屑旅人）"));
+        let (_, text_b) = read_scoped(&conn, Some(&b.id), "项目规矩").unwrap();
+        assert_eq!(text_b, text);
         // 全局资源不得错误匹配项目 skill
         assert!(super::super::get(&conn, "项目规矩").is_ok());
         assert!(read_project_skill(&conn, "星屑旅人", "不存在").is_err());
 
         // 重名项目 → 拒绝定位（不能猜一个）
-        super::super::super::projects::create(&conn, "星屑旅人", "#000000", None).unwrap();
+        super::super::super::projects::create(&ctx, "星屑旅人", "#000000", None).unwrap();
         assert!(delivery(&conn, Some(&a.id)).is_err());
     }
 
@@ -763,7 +732,7 @@ mod tests {
         let md = render_injection(&conn, None).unwrap();
         assert!(md.contains("常驻规则"));
         assert!(md.contains("常驻用途"));
-        let ref_uri = skill_uri("global", "参考");
+        let ref_uri = skill_uri(None, "参考");
         assert!(md.contains(ref_uri.as_str()));
         assert!(!md.contains("参考用途"));
         assert!(render_index(&conn, None).unwrap().contains("按需索引"));

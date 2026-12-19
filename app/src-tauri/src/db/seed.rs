@@ -81,6 +81,10 @@ pub fn seed_demo_data(conn: &Connection) -> anyhow::Result<usize> {
 }
 
 fn seed_demo_data_inner(conn: &Connection) -> anyhow::Result<usize> {
+    anyhow::ensure!(
+        !conn.query_row("SELECT EXISTS(SELECT 1 FROM sync_state)", [], |r| r.get::<_, bool>(0))?,
+        "已绑定同步空间，不能注入演示数据"
+    );
     let done_before = crate::domain::settings::get(conn, "demo_seeded")
         .ok()
         .flatten()
@@ -288,7 +292,7 @@ mod tests {
     #[test]
     fn demo_seed_reuses_existing_board() {
         let conn = crate::db::test_conn();
-        let existing = crate::domain::boards::create(&conn, "程序", "#000000").unwrap();
+        let existing = crate::domain::boards::create(&crate::db::context(&conn), "程序", "#000000").unwrap();
         seed_demo_data(&conn).unwrap();
         assert_eq!(live_boards(&conn), 4); // 复用而非另插
         let prog_todos: i64 = conn

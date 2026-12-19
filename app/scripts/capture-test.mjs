@@ -22,7 +22,7 @@ try {
     const file = join(ui, css);
     if (existsSync(file)) await page.addStyleTag({ path: file });
   }
-  for (const js of ['util', 'icons', 'api', 'app', 'views/pool', 'views/decisions', 'capture', 'task-panel', 'find']) {
+  for (const js of ['util', 'icons', 'api', 'revision', 'workspace', 'catalog', 'app', 'views/pool', 'views/decisions', 'capture', 'task-panel', 'find']) {
     await page.addScriptTag({ path: join(ui, 'js', js + '.js') });
   }
   await page.evaluate(async () => {
@@ -97,9 +97,7 @@ try {
       }
     }
     window.__TAURI__ = { core: { invoke } };
-    App.state.boards = boards;
-    App.state.projects = projects;
-    App.renderProjectSwitcher();
+    await Promise.all([App.refreshBoards(), App.refreshProjects()]);
     document.querySelectorAll('[data-ico]').forEach((el) => { el.innerHTML = ICO[el.dataset.ico] || ''; });
     U.$('capture-btn').onclick = () => Capture.open();
     Views.pool.init();
@@ -160,7 +158,7 @@ try {
   await layer.waitFor({ state: 'detached' });
   await click('.wb-toast-act');
   await loc('.n-row.pool-found').waitFor();
-  assert.equal(await page.evaluate(() => App.state.currentProjectId), 'B');
+  assert.equal(await page.evaluate(() => App.projectFilter), 'B');
   assert.equal(await loc('#view-pool img').count(), 0);
   assert.equal((await calls('add_quick_note')).at(-1).boardId, 'b1');
   await open('B');
@@ -203,7 +201,7 @@ try {
   assert.equal(action.todoTitle ?? null, null);
 
   await page.evaluate(() => Capture.pending());
-  assert.equal(await page.evaluate(() => App.state.currentProjectId), null);
+  assert.equal(await page.evaluate(() => App.projectFilter), null);
   await checkLayout('pending');
   await click('#dec-list [data-record-id="d1"]');
   assert.match(await loc('#decision-detail').innerText(),/试用前确认最终的切换方式/);
@@ -339,7 +337,7 @@ try {
   assert(await loc('[data-tp="capture"]').evaluate((el) => el === document.activeElement));
   await press('Escape');
   assert(await target.evaluate((el) => el === document.activeElement));
-  assert.equal((await calls('toggle_todo')).length, 0);
+  assert.equal((await calls('complete_todo')).length, 0);
 
   // 全局查找允许阅读归档内容，不得转换、落定或放弃。仍可追溯到原始随手记。
   await page.evaluate(() => {

@@ -19,7 +19,14 @@ use std::time::{Duration, Instant};
 
 static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-struct EnvGuard(Vec<(String, Option<std::ffi::OsString>)>);
+pub(crate) struct EnvGuard(Vec<(String, Option<std::ffi::OsString>)>);
+pub(crate) fn isolated_sync_roots(root: &Path) -> EnvGuard {
+    EnvGuard::set(&[
+        ("WORKBENCH_DATA_DIR", root),
+        ("WORKBENCH_PI_ROOT", &root.join("pi")),
+        ("WORKBENCH_ARCHIVE_ROOT", &root.join("archives")),
+    ])
+}
 impl EnvGuard {
     fn new() -> Self {
         Self(Vec::new())
@@ -758,9 +765,10 @@ fn real_sdk_busy_turn_backup_waits_then_succeeds() {
     manager::global().stop_all();
     let _ = db::open_initialized(&db_path).unwrap();
     let conn = db::raw_connect(&db_path).unwrap();
-    let project = projects::create(&conn, "Backup real", "#123456", None).unwrap();
+    let ctx = crate::db::context(&conn);
+    let project = projects::create(&ctx, "Backup real", "#123456", None).unwrap();
     let todo = todos::create(
-        &conn,
+        &ctx,
         &todos::NewTodo { title: "Backup real todo".into(), project_id: Some(project.id.clone()), ..Default::default() },
     )
     .unwrap();
@@ -874,8 +882,9 @@ fn real_sdk_cancel_wait_does_not_kill_turn_and_second_stays_queued() {
     manager::global().stop_all();
     let _ = db::open_initialized(&db_path).unwrap();
     let conn = db::raw_connect(&db_path).unwrap();
-    let project = projects::create(&conn, "Backup real cancel", "#123456", None).unwrap();
-    let todo = todos::create(&conn, &todos::NewTodo { title: "cancel todo".into(), project_id: Some(project.id.clone()), ..Default::default() }).unwrap();
+    let ctx = crate::db::context(&conn);
+    let project = projects::create(&ctx, "Backup real cancel", "#123456", None).unwrap();
+    let todo = todos::create(&ctx, &todos::NewTodo { title: "cancel todo".into(), project_id: Some(project.id.clone()), ..Default::default() }).unwrap();
     let agent = agents::create(&conn, &agents::NewAgent { name: "Cancel Agent".into(), kind: "pi".into(), config_json: Some(r#"{"provider":"fake","model":"fixture-model","base_url":"http://127.0.0.1:1/v1","api":"openai-completions","thinking_level":"off"}"#.into()), enabled: Some(true), ..Default::default() }).unwrap();
     let fixture = HttpFixture::start(&agent.id, &todo.id, &project.id);
     agents::update(&conn, &agent.id, &AgentPatch { config_json: Some(json!({"provider":"fake","model":"fixture-model","base_url":fixture.base_url,"api":"openai-completions","thinking_level":"off"}).to_string()), ..Default::default() }).unwrap();

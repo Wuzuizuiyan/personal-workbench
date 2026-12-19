@@ -1,9 +1,16 @@
 {
   "name": "workbench",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "个人工作台 - 面向独立游戏开发者的本地桌面工作台",
   "scripts": {
+    "privacy:hash": "node scripts/release-guard.mjs hash",
+    "privacy:check": "node scripts/release-guard.mjs",
+    "privacy:install": "node scripts/publish-check.mjs install",
+    "privacy:source": "node scripts/publish-check.mjs source",
+    "test:privacy": "node scripts/release-guard.test.mjs",
+    "release:prepare": "node scripts/publish-check.mjs prepare",
+    "release:upload": "node scripts/publish-check.mjs upload",
     "tauri": "tauri",
     "dev": "tauri dev",
     "check:skill-reference": "node scripts/generate-skill-reference.mjs --check",

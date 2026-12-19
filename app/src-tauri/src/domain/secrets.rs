@@ -8,7 +8,7 @@
 //! | account（凭据条目名） | `<agent_id>:api_key`（见 [`agent_account`]） |
 //! | config_json 引用串 | `keyring:<agent_id>:api_key`（解析在 `agents/http_api.rs`） |
 //!
-//! Windows 凭据管理器里的落点（2026-10-15 真机 `cmdkey /list` 实测）：
+//! Windows 凭据管理器的存储位置：
 //! `LegacyGeneric:target=<agent_id>:api_key.com.workbench.app`，用户名 = `<agent_id>:api_key`
 //! ——即 Windows 侧 target 名为 `<account>.<service>`（拼接由平台存储决定，本模块只给两段）。
 //!
@@ -137,7 +137,7 @@ fn init_store() -> StoreSlot {
 
 /// 默认存储（首次调用时初始化为系统凭据管理器；cargo test 下为内存假实现）。
 #[cfg(test)]
-pub fn store() -> &'static MemoryStore {
+pub(crate) fn store() -> &'static MemoryStore {
     STORE.get_or_init(init_store)
 }
 

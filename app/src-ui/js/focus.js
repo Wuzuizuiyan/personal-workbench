@@ -151,7 +151,7 @@ window.FocusDesk = (() => {
     const active = root.contains(document.activeElement) && document.activeElement?.dataset.fn;
     const from = active && document.activeElement.closest('[data-origin]')?.dataset.origin;
     const today = U.parseDate(focus.date);
-    if (App.state.view === 'pano') {
+    if (App.view === 'pano') {
       $('view-title').innerHTML = `<span>${today.getMonth()+1}</span><em>月</em><span>${today.getDate()}</span><em>日</em>`;
       $('view-sub').textContent = '周' + U.WEEK_CN[today.getDay()] + ' · 今天';
     }
@@ -175,7 +175,8 @@ window.FocusDesk = (() => {
     if (a==='new') return TaskPanel.create({startDate:U.todayStr()});
     if (a==='project') {
       await App.openProject(null);
-      if (App.state.view==='project' && !App.state.projectId) Views.project.beginCreate();
+      const project = App.readPage('project');
+      if (project.active() && !project.data.id) Views.project.beginCreate();
       return;
     }
     if (a==='note') return Capture.open({date:U.todayStr(),projectId:null,boardId:null});
@@ -205,7 +206,7 @@ window.FocusDesk = (() => {
         el.classList.toggle('on',el===btn);
         el.setAttribute('aria-pressed',String(el===btn));
       });
-      if (history) Views.pano.render();
+      if (history) App.renderView('pano');
     });
   }
   return {init,render};

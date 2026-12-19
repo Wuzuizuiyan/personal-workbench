@@ -1,6 +1,6 @@
 //! Skill 修订落盘事务：OS 文件锁 + 不可覆盖历史 + journal 恢复 + 幂等完成待办。
 //!
-//! 顺序（批准计划 §4 / AGENTS 收口纪律）：
+//! 文件更新顺序：
 //! 1. 预览指纹校验（只认 todo_id + 库内 note；前端内容/路径不参与）；
 //! 2. 跨进程 OS 文件锁（`skills/.skill-review.lock`，`File::try_lock`，进程退出由内核释放；
 //!    **不删除锁路径**，不靠 mtime 猜活进程）；
@@ -502,7 +502,7 @@ fn complete_if_matching(
     if todo.done {
         return Ok(false);
     }
-    super::super::todos::set_done(conn, todo_id, true, None)?;
+    super::super::todos::set_done(&crate::db::context(conn), todo_id, true, None)?;
     Ok(true)
 }
 
@@ -555,7 +555,7 @@ pub fn apply(
     todo_id: &str,
     fingerprint: &str,
 ) -> anyhow::Result<SkillApplyOutcome> {
-    crate::pi::maintenance::ensure_writable_conn(conn)?;
+    crate::db::maintenance::ensure_writable_conn(conn)?;
     apply_inner(conn, todo_id, fingerprint, None)
 }
 
@@ -762,7 +762,7 @@ fn apply_locked(
 
 /// 恢复所有未完成 journal；返回逐条报告（含冲突）。可安全重复调用。
 pub fn recover(conn: &Connection) -> anyhow::Result<Vec<SkillRecoveryReport>> {
-    crate::pi::maintenance::ensure_writable_conn(conn)?;
+    crate::db::maintenance::ensure_writable_conn(conn)?;
     let root = super::skills_root(conn);
     if !root.exists() {
         return Ok(Vec::new());
@@ -888,7 +888,7 @@ fn recover_one(conn: &Connection, root: &Path, j: &Journal) -> anyhow::Result<(S
             }
             verify_history_file(root, j)?;
             if !todo.done {
-                super::super::todos::set_done(conn, &j.todo_id, true, None)?;
+                super::super::todos::set_done(&crate::db::context(conn), &j.todo_id, true, None)?;
             }
             Ok(())
         })?;
@@ -939,7 +939,7 @@ fn recover_one(conn: &Connection, root: &Path, j: &Journal) -> anyhow::Result<(S
             ));
         }
         atomic_replace(root, &valid.target, &j.content)?;
-        super::super::todos::set_done(conn, &j.todo_id, true, None)?;
+        super::super::todos::set_done(&crate::db::context(conn), &j.todo_id, true, None)?;
         Ok(())
     })?;
     Ok((
@@ -1233,7 +1233,7 @@ mod tests {
         p.content = body("v0.2", "预览后又被改");
         p.reason = "提案被改".into();
         super::super::super::todos::update(
-            &conn,
+            &crate::db::context(&conn),
             &id,
             &super::super::super::model::TodoPatch {
                 note: Some(proposal::build_note(&p).unwrap()),
@@ -1260,7 +1260,7 @@ mod tests {
         })
         .to_string();
         let todo = super::super::super::todos::create(
-            &conn,
+            &crate::db::context(&conn),
             &super::super::super::todos::NewTodo {
                 title: "Skill 修订：逃逸".into(),
                 note: Some(raw.clone()),
@@ -1312,7 +1312,7 @@ mod tests {
         let (conn, _tmp, root) = setup();
         let old = body("v0.1", "旧边界");
         let (id, fp) = prepare(&conn, &root, &old);
-        super::super::super::todos::set_done(&conn, &id, true, None).unwrap();
+        super::super::super::todos::set_done(&crate::db::context(&conn), &id, true, None).unwrap();
         let err = apply(&conn, &id, &fp).unwrap_err().to_string();
         assert!(err.contains("已完成"), "{err}");
         assert_eq!(fs::read_to_string(root.join("工作台速览.md")).unwrap(), old);
@@ -1324,7 +1324,7 @@ mod tests {
         let (conn, _tmp, root) = setup();
         let old = body("v0.1", "旧边界");
         let (id, fp) = prepare(&conn, &root, &old);
-        super::super::super::todos::delete(&conn, &id).unwrap();
+        super::super::super::todos::delete(&crate::db::context(&conn), &id).unwrap();
         assert!(apply(&conn, &id, &fp).is_err());
         assert_eq!(fs::read_to_string(root.join("工作台速览.md")).unwrap(), old);
         assert_eq!(history_count(&root), 0);
@@ -1479,7 +1479,7 @@ mod tests {
         p.content = body("v0.2", "批准后被改的新提案");
         p.reason = "新提案".into();
         super::super::super::todos::update(
-            &conn,
+            &crate::db::context(&conn),
             &id,
             &super::super::super::model::TodoPatch {
                 note: Some(proposal::build_note(&p).unwrap()),
@@ -1553,7 +1553,7 @@ mod tests {
         let conn1 = crate::db::connect(&db_path).unwrap();
         crate::db::migrate::run(&conn1).unwrap();
         let todo = super::super::super::todos::create(
-            &conn1,
+            &crate::db::context(&conn1),
             &super::super::super::todos::NewTodo {
                 title: "事务测试".into(),
                 ..Default::default()

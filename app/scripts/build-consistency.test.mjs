@@ -25,7 +25,9 @@ test("desktop builds keep interface and isolation checks without model runtime p
 	assert.match(wrapper, /installer \? \['--bundles', 'nsis'\] : \['--no-bundle'\]/);
 	assert.match(wrapper, /review \? \['--features', 'desktop-review'\] : \[\]/);
 	assert.match(wrapper, /verifyFile\(join\(release, 'workbench\.exe'\)\)/);
-	assert.match(wrapper, /verifyFile\(join\(release, 'bundle', 'nsis'/);
+	assert.match(wrapper, /verifyInstaller\(setup,/);
+    assert.match(wrapper, /verifyInputs\(\);/);
+    assert.match(tauri.build.beforeBuildCommand, /release-guard\.mjs/);
 });
 
 test("desktop has just the main window, without agent commands, runtime resources or scheduler", () => {
@@ -49,9 +51,20 @@ test("production startup and release checks ignore any stale local SDK", () => {
 		assert.doesNotMatch(pkg.scripts[key], /legacy-runtime|prepare-pi-runtime|prepare-tamper/);
 	}
 	const commands = fs.readFileSync(path.join(appRoot, "src-tauri/src/commands.rs"), "utf8");
-	const change = commands.slice(commands.indexOf("fn change_todo_status("), commands.indexOf("pub fn reorder_todos("));
-	assert.match(change, /todos::set_status\(/);
-	assert.doesNotMatch(change, /apply_board_hook|dispatch_task|assign_agent|cancel_tasks_for_todo/);
+	const body = name => {
+		const start = commands.indexOf("fn " + name + "(");
+		assert.ok(start >= 0, "missing command helper " + name);
+		return commands.slice(start, commands.indexOf("\n}", start));
+	};
+	const change = body("change_todo_status");
+	assert.match(change, /todos::transition_checked\(/);
+	assert.doesNotMatch(commands, /fn toggle_todo\(/);
+	for (const command of ["complete_todo", "set_todo_status"]) {
+		const handler = body(command);
+		assert.match(handler, /expected:\s*model::Todo/);
+		assert.match(handler, /change_todo_status\(/);
+		assert.doesNotMatch(change + handler, /apply_board_hook|dispatch_task|assign_agent|cancel_tasks_for_todo/);
+	}
 });
 
 test("review package contains only the pinned Node launcher and license, no SDK", () => {

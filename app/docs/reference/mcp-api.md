@@ -1,23 +1,27 @@
 # MCP Server 接口参考
 
 > status: active
-> updated: 2026-12-18
+> updated: 2026-12-20
 
 
 > 软件**内置**的 MCP Server——AI agent 是工作台的「第二类用户」。
-> 权威实现：`src-tauri/src/mcp/mod.rs`（工具 `#[tool]`、资源模板、`run_stdio`）。
+> 共享工具、参数和资源见 `workbench-mcp/src/tools.rs`、`params.rs` 和 `resources.rs`。`src-tauri/src/mcp/mod.rs` 注册本机专有的 5 个工具并提供 `run_stdio`。`server/src/mcp.rs` 仅接入共享工具。
 > 请求/返回的 DTO 见 [`data-model.md §7`](./data-model.md#7-dto-清单domainmodelrs共-42-个)；命令侧对应见 [`commands-api.md §3`](./commands-api.md#3-命令签名)。
-> 工具名双向一致性（mcp/mod.rs ⟷ 本文）由 `scripts/static-check.mjs` D9 校验。
+> 工具名双向一致性（共享及本机声明 ⟷ 本文）由 `scripts/static-check.mjs` D9 校验。
 
 ---
 
 ## 1. 概览
 
+本文的 42 项工具描述本机入口。独立服务器的同机 stdio 入口保留日常业务读写及 7 种资源模板，不开放设备设置或旧助理工具。服务端工具发现以实际返回的 37 项为准。可读取的工作流程限已部署的通用任务创建规范，其他工作流不会自动同步。配对、凭据、导入导出原库和恢复不属于 MCP 工具。详情见[自托管说明](./self-hosting.md)。
+
+每个工具声明 `annotations.readOnlyHint`。服务器的 16 个查询工具和资源读取在只读快照内运行。21 个写工具使用独立写事务，可以传 `request_id`（1 至 120 个 Unicode 字符）。重连后按原编号和原参数重试会复用成功结果，编号相同但参数不同会返回 `-32602`。失败不会写入回执。一次实际变更对应一个业务版本，成功但没有变更的写请求仅保留回执。
+
 - **共 42 个工具**（核心 13 + 扩展 17 + 项目/链接 8 + 历史助理记录 4），另有 **7 个 resource 模板** 和 **36 个参数结构体**。
 - **运行模式**：独立 **stdio** 进程——同一二进制以 `--mcp` 启动，由 AI agent 按 MCP 标准配置拉起。
 - **数据访问**：直接读写本地 SQLite（WAL），**不要求主界面运行**；每个 handler 新建短连接。
 - **一致性**　普通业务工具与桌面共用领域函数，依赖本地数据，不依赖内置模型、密钥或桌面窗口。
-- **启动**：`run_stdio()` 先 `db::open_initialized`（确保迁移与默认板块就绪）→ **open_initialized 后、serve 前**写 skill 首启种子（逐文件补齐缺失的预置 skill——缺哪个写哪个、永不覆盖用户已有文件，失败只记 stderr 不阻断）→ `serve(stdio)`。
+- **启动**时仅初始化数据库并启动 stdio 服务。Skill 资源按需读取用户已有文件，不写入预设或恢复已删除的模板。
 - **兼容性**　内置助理已取消。新工作用 `create_decision` 或 `create_todo` 记录。旧助理任务可查，可取消未结束的记录。已连接旧程序的客户端需重新连接以刷新工具清单。
 
 ---
@@ -45,18 +49,21 @@
 ## 3. 调用约定
 
 1. **单边区间报错**：`list_todos` 的 `from` / `to` 必须**同时提供或同时省略**；只给一个 → 报错「from 与 to 必须同时提供」（不做静默降级，避免 AI 拿到非预期数据）。
-2. **空串哨兵 = 清除**：`update_todo` 的 `board_id` / `milestone_id` / `project_id` / `start_date` / `due_date` 传 `""` 表示清除该字段（`start_date=""` 即退回 backlog）。语义与 GUI 一致。
-3. **写后联动导出**：以下写工具会触发 `export_after`（导出相关日期的日/周/月/**季/年** Markdown 链路），与 GUI 同约定，失败只记日志不阻断：`create_todo / update_todo / complete_todo / set_todo_status / add_quick_note / update_quick_note / write_report_section / schedule_todo / unschedule_todo / complete_milestone(done=true；done=false 时重导原达成日) / resolve_decision / drop_decision`。**待办写工具统一经 `todos::export_dates(before, after)` 收集变更前后的 `start_date` / `due_date` / `done_at` 日期 + 今天**（R7，2026-10-21）——完成撤销、改期覆盖、取消排期都不会漏刷旧/新日周月季年文件。其中 `write_report_section`：`day` 走该日期的日/周/月/季/年链路；**非 day 周期（G2，2026-10-14 起）按 `period_key` 直接导出对应周期文件**（周/月/季/年落 `{weekly,monthly,quarterly,yearly}` 子目录）。
+2. **局部更新**　`update_todo` 的 `board_id`、`milestone_id`、`project_id`、`start_date`、`due_date` 省略或传 `null` 时保留当前值，传 `""` 时清除。清除 `start_date` 会把任务退回未排期。
+3. **写后联动导出**　本机 MCP 与 GUI 在提交后共用 `markdown::refresh`，按日、周、月、季、年去重导出，个别文件失败只记日志并继续。服务端 MCP 不生成桌面文件。
+   - `create_todo`、`update_todo`、`complete_todo`、`set_todo_status`、`schedule_todo`、`unschedule_todo` 通过 `todos::export_dates` 收集修改前后的开工日、截止日、完成日和今天。
+   - `add_quick_note`、`update_quick_note` 按手记日期，`resolve_decision`、`drop_decision` 按决定日期，`complete_milestone` 按变更前后的达成日期刷新。取消达成也刷新原达成日。
+   - `write_report_section` 写入日报时刷新当天所属的五种周期，写入周、月、季或年报时只刷新 `period_key` 指定的文件。
 4. **B 层只追加**：`write_report_section` 永不覆盖已有内容。
 5. **日期 / 完成时间格式**：`start_date` / `due_date` 只收规范 `YYYY-MM-DD`；周 key `YYYY-Www`（ISO）；月 key `YYYY-MM`。**全部周期 key 只收补零规范形**（评审修复批 2026-10-13 起）：`2026-1-5`、`2026-W1`、`2026-1`（月）、`2026-Q04`、`26`（短年）等非规范形一律 `invalid_params` 拒绝——全库日期比较与分组依赖补零字符串序，非规范形入库即静默错位。`complete_todo.done_at`（V7/R6）额外接受无歧义写法并归一为 `YYYY-MM-DD HH:MM:SS`：`YYYY-M-D` / `YYYY/M/D` / `YYYY.M.D` / `YYYY年M月D日` / `T` 分隔 / 省略秒，日期简写补 `12:00:00`；`MM/DD/YYYY`、`DD/MM/YYYY`、带时区偏移（`Z` / `+08:00`）、自然语言等歧义值 **一律拒绝、不猜**（历史迁移中此类值原样保留并写入 `migration.v7_report.issues`）。
-6. **三态语义**：`set_todo_status` 的 `status` 仅接受 `todo | doing | done`；`done` 同步写 `done_at`，改回 `todo/doing` 清除——与 GUI 看板拖列同一入口（`todos::set_status`）。
+6. **三态语义**　`set_todo_status` 仅接受 `todo`、`doing`、`done`。进入 `done` 同步写入 `done_at`，回到 `todo` 或 `doing` 清除完成时间。与 GUI 看板共用 `todos::transition`。MCP 以新请求重复设为完成时，未指定时间会使用当前时间。
 7. **project_id 维度**（批 1 起读写对齐）：`list_todos / search_notes / list_backlog / list_decisions` 的 `project_id` 可选过滤，省略 = 全部（旧行为不变）；`create_todo / update_todo / add_quick_note / create_decision` 写工具均可携带 `project_id`（后端校验存在性）。V2 前数据 `project_id` 全 `NULL`，过滤「无项目」请用 GUI 全局视图。
 8. **历史助理记录**　`list_agents / list_agent_tasks / get_agent_task` 只读，`cancel_task` 只用于取消存量任务，不触发联动导出。历史名册摘要中的 `enabled` 恒为 `false`。状态过滤接受 `queued|awaiting_approval|running|done|failed|timeout|cancelled|interrupted`。
 9. **错误码分流（S4 / C9 起）**：工具调用错误按性质区分 JSON-RPC 错误码——参数/状态校验失败（空标题、非法日期/周/月 key、`status`/任务状态、颜色、URL、`done_at`、单边 `from`/`to`、不存在 id、**归档板块 `board_id`**、终态取消、嵌套超 3 层、父文件夹跨项目等）返回 **`invalid_params`（-32602）**，AI 可据此修正参数后重试；数据库、时间换算等真内部错返回 **`internal_error`（-32603）**。错误消息文本与领域层完全一致（GUI 侧展示亦不变）。
 10. **链接文件夹嵌套（C6 / V4）**：`create_link_folder` 可带 `parent_id` 建子文件夹（省略 = 顶层）；嵌套最多 **3 层**、不能跨项目、父链不成环（`domain/links.rs::check_parent`）。`list_link_folders` 返回的 `LinkFolder` 含 `parent_id`（`NULL` = 顶层）。链接 URL 支持 `http/https/file`（`file://` = 本地文件指针，GUI 经系统默认程序打开；MCP 侧只读）。
 11. **会话来源回填**　旧客户端注入的 `WORKBENCH_SESSION_ID` 通过会话存在性校验后可作为 `create_todo` 的来源，未设置或无效时 `session_id` 为空。`list_todos` 仍可按会话过滤。来源只表示关联，不授予权限。
-12. **列表类返回包成对象（2026-10-14）**：MCP 规范与严格客户端要求工具 `outputSchema` 顶层 `type` 为 `object`；rmcp 按返回类型 `Json<T>` 自动生成 schema，裸 `Vec<T>` 会生成顶层 array（曾被客户端判 invalid 致整 server unavailable）。**列表工具的 structured 返回统一为 `{ "items": [...] }`**（`get_setting` 为 `{ "value": ... }`）——消费方取值改 `result.items` / `result.value`。涉及：`list_report_completions / list_todos / list_boards / list_backlog / list_milestones / get_event_stream / get_upcoming / list_decisions / search_notes / list_projects / list_link_folders / list_links / list_agents / list_agent_tasks`。回归防线：`mcp/mod.rs::tool_output_schemas_are_object` 单测（全工具 outputSchema 顶层必须 object）。其中 `list_todos` / `list_decisions` 自 E1 起为 `{ items, truncated }`（多一个截断旗标，见约定 13）。
-13. **关键词检索与截断旗标（E1 跨实体检索，2026-10-15 拍板立项）**：`list_todos` / `list_decisions` 扩 `keyword?`——LIKE **子串**匹配（`%` / `_` / `\` 预转义 + `ESCAPE '\'`，与 `search_notes` 完全同口径；大小写按 SQLite LIKE 默认：ASCII 不敏感、中文无关）。关键词与既有过滤（区间 / 板块 / 项目 / 会话 / backlog / status）是 **AND** 关系；空串 / 纯空白 = 未检索。范围 = T2（`todos.title` / `todos.note` + `decisions.title` / `decisions.context` / `decisions.resolution`）；**零 schema 改动**（无 FTS5、无新表）。带关键词时结果上限 **200 条**，响应**恒定**带 `truncated: bool`——`true` = 命中超过 200、只回了前 200（**不无声截断**；请收窄关键词或分批翻）。不带关键词的查询不设上限，`truncated` 恒 `false`（旧行为不变）。
+12. **列表类返回包成对象（2026-10-14）**：MCP 规范与严格客户端要求工具 `outputSchema` 顶层 `type` 为 `object`；rmcp 按返回类型 `Json<T>` 自动生成 schema，裸 `Vec<T>` 会生成顶层 array（曾被客户端判 invalid 致整 server unavailable）。**列表工具的 structured 返回统一为 `{ "items": [...] }`**（`get_setting` 为 `{ "value": ... }`）——消费方取值改 `result.items` / `result.value`。涉及：`list_report_completions / list_todos / list_boards / list_backlog / list_milestones / get_event_stream / get_upcoming / list_decisions / search_notes / list_projects / list_link_folders / list_links / list_agents / list_agent_tasks`。回归防线：`src-tauri/src/mcp/tests.rs::tool_output_schemas_are_object` 单测（全工具 outputSchema 顶层必须 object）。其中 `list_todos` / `list_decisions` 自 E1 起为 `{ items, truncated }`（多一个截断旗标，见约定 13）。
+13. **关键词检索与截断旗标**：`list_todos` / `list_decisions` 扩 `keyword?`——LIKE **子串**匹配（`%` / `_` / `\` 预转义 + `ESCAPE '\'`，与 `search_notes` 完全同口径；大小写按 SQLite LIKE 默认：ASCII 不敏感、中文无关）。关键词与既有过滤（区间 / 板块 / 项目 / 会话 / backlog / status）是 **AND** 关系；空串 / 纯空白 = 未检索。范围 = T2（`todos.title` / `todos.note` + `decisions.title` / `decisions.context` / `decisions.resolution`）；**零 schema 改动**（无 FTS5、无新表）。带关键词时结果上限 **200 条**，响应**恒定**带 `truncated: bool`——`true` = 命中超过 200、只回了前 200（**不无声截断**；请收窄关键词或分批翻）。不带关键词的查询不设上限，`truncated` 恒 `false`（旧行为不变）。
 
 ---
 
@@ -93,7 +100,7 @@
 按日期范围/板块/项目/会话/关键词查询待办；`from`/`to` 必须成对；可附带 backlog。
 - 参数：`ListTodosParams` → `from?`、`to?`、`board_id?`、`project_id?`、`session_id?`（G5，会话析出查询面）、`include_backlog?: bool`、`keyword?`（E1 跨实体检索：`title` / `note` 子串，与其余过滤 AND；空串 = 未检索）。
 - 返回：`{ items: Todo[], truncated: bool }`（列表包装 + 截断旗标，见 §3 约定 12/13）。
-- 行为：给了区间走 `todos::list_range_ex`；未给区间返回**全部排期待办**（各过滤仍生效）。带 `keyword` 时结果上限 **200 条**，超出则 `truncated=true`（不无声截断）。
+- `todos::TodoQuery::list` 统一按区间和无区间的筛选、排序与截断。省略区间时返回所有满足筛选条件的排期任务。带非空 `keyword` 时最多返回 **200 条**，超出则 `truncated=true`。
 - 区间口径（2026-10-14 梳理补登）：`from`/`to` 只按 **`start_date`** 认领（不认 `due_date`）——`start_date IS NULL` 且 `due_date` 落窗的待办**不在**区间结果里；`include_backlog=true` 附带的是**全部**未排期条目（`start_date IS NULL`，非「窗内 due」）。与日视图 / `get_day`「某日待办」口径（start=当日 或 start 空且 due=当日）**有意不同**——查「某日待办」请用 `get_day` / `workbench://calendar/{date}`（口径总表见 [`data-model.md` §9](./data-model.md#9-a-层统计口径domainreportrsaggregate勿在别处复制)）。
 
 ### `create_todo`
@@ -280,15 +287,17 @@
 
 | URI 模板 | name | MIME | 渲染 |
 |---|---|---|---|
-| `workbench://calendar/{date}` | `calendar-day` | `text/markdown` | `report::get_day` → 日报 Markdown + 「待办清单」（`[x]/[ ]` 勾选，今日 DDL 标注） |
+| `workbench://calendar/{date}` | `calendar-day` | `text/markdown` | `markdown::render_report` → 日报 Markdown + 「待办清单」（`[x]/[ ]` 勾选，今日 DDL 标注） |
 | `workbench://report/{period_type}/{key}` | `report` | `text/markdown` | `markdown::render_report` 完整报告 Markdown |
 | `workbench://skills` | `skill-index` | `text/markdown` | `skills::render_index` → 全部 skill 的元信息表（名称/类/scope/版本/状态/inject） |
 | `workbench://project-skills/{project_id}` | `project-skill-index` | `text/markdown` | delivery 索引（项目 UUID；只读该项目可送达 Skill） |
 | `workbench://project-skill/{project_id}/{name}` | `project-skill` | `text/markdown` | delivery 单项全文（项目 UUID + name；仅该项目 scope） |
 | `workbench://skill/{name}` | `skill` | `text/markdown` | `skills::render_skill` → 单 skill 全文直读文件（`{name}` = 文件 stem，如 `讨论存档`；比较按小写归一） |
-| `workbench://status` | `status` | `text/markdown` | `skills::render_status` → 概览：当前项目 / 进行中任务（普通待办 `doing`）/ 今日日历 / 最近 7 天事件流摘要 / **板块进度与悬置决定计数**（G11） |
+| `workbench://status` | `status` | `text/markdown` | `overview::render_status` → 概览：当前项目 / 进行中任务（普通待办 `doing`）/ 今日日历 / 最近 7 天事件流摘要 / **板块进度与悬置决定计数**（G11） |
 
 > `{period_type}` = `day|week|month|quarter|year`；`{key}` 对应 `YYYY-MM-DD` / `YYYY-Www` / `YYYY-MM` / `YYYY-Qn` / `YYYY`。
+> 项目索引链接使用项目 UUID，文件名按 UTF-8 分段编码。可直接回读返回的链接。路由分段后只解码一次，兼容直接传入中文名称。
+> 日历、报告和概览的每次读取使用同一数据库快照，已有外层事务时复用宿主事务。
 > 未知 URI 返回错误；`workbench://skill/{name}` 未知 name 亦返回错误（同为校验类 `-32602`）。
 > **skill 资源（skill 体系 Slice 1 起）**：内容源 = skill 目录（默认 `文档\个人工作台\skills\`，`settings.skills.dir` 可改），
 > 索引 = 目录扫描（`.history\` 不进索引；`projects\{项目名}\` 项目级通过 project-skills 资源读取）；渲染数据全部复用既有 domain 读函数
@@ -314,11 +323,11 @@
 | get_work_focus | `todos::focus::read` | get_work_focus |
 | get_todo | `todos::get` | get_todo |
 | get_day | `report::get_day` | get_day_bundle |
-| list_todos | `todos::list_range_ex` / `todos::list_all_filtered_ex`（G5 起含 session_id 过滤；E1 起含 keyword 过滤，上限 200 + truncated） | list_todos_range / list_todos_by_date |
+| list_todos | `todos::TodoQuery::list`，支持日期、项目、板块、会话和关键词过滤。关键词命中超过 200 条时返回截断标记 | list_todos_range / list_todos_page（桌面区间必填，无会话筛选） |
 | create_todo | `todos::create` | create_todo |
-| update_todo | `todos::update` | update_todo |
-| complete_todo | `todos::set_done` | complete_todo（定向；toggle_todo 只是翻转） |
-| set_todo_status | `todos::set_status` | set_todo_status |
+| update_todo | `todos::update_checked` | update_todo（桌面快照必填，MCP 可选） |
+| complete_todo | `todos::transition`，`StatusChange::Completion` | complete_todo（桌面另需快照） |
+| set_todo_status | `todos::transition`，`StatusChange::Column` | set_todo_status（桌面另需快照） |
 | add_quick_note | `quick_notes::create_in_project` | add_quick_note |
 | update_quick_note | `quick_notes::update_content` | update_quick_note |
 | list_report_completions | `report::list_completions` | list_report_completions |
@@ -327,12 +336,12 @@
 | create_board | `boards::create` | create_board |
 | list_boards | `boards::list_with_progress`（include_archived=true 时 `boards::list` + `boards::progress`，G9） | list_boards_progress |
 | list_backlog | `todos::list_backlog` | list_backlog |
-| schedule_todo | `todos::schedule` | schedule_todo |
-| unschedule_todo | `todos::schedule(None)` | schedule_todo(date=null) |
+| schedule_todo | `todos::schedule_checked` | schedule_todo（桌面另需快照） |
+| unschedule_todo | `todos::schedule_checked`，日期为 `None` | schedule_todo(date=null)（桌面另需快照） |
 | list_milestones | `milestones::list` | list_milestones |
 | create_milestone | `milestones::create` | create_milestone |
 | update_milestone | `milestones::update` | update_milestone |
-| complete_milestone | `milestones::set_done` | complete_milestone |
+| complete_milestone | `milestones::set_done_with_previous` | complete_milestone |
 | get_event_stream | `event_stream::events` | get_event_stream |
 | get_upcoming | `todos::list_upcoming` | get_upcoming |
 | list_decisions | `decisions::list`（E1 起含 keyword 过滤，上限 200 + truncated） | list_decisions |
@@ -354,7 +363,7 @@
 | get_agent_task | `agent_tasks::get` | — |
 | cancel_task | `pi::cancel::cancel_task` 更新旧记录 | — |
 
-> 差异：MCP 无「删除」类工具（`delete_*` 仅 GUI 提供）；MCP `complete_todo` 是**定向完成/取消**（`done` 可选，`done_at` 可回填且只接受过去/当前），不等价于 GUI `toggle_todo` 的原子翻转；`open_link` 仅 GUI。
+> MCP 无删除类工具。`complete_todo` 可省略 `done`，`done_at` 可回填到过去或当前。桌面状态命令要求 `expected` 快照，MCP 完成及三态工具参数保持不变。`open_link` 仅限 GUI。
 > 历史助理工具保留在 MCP 供兼容和善后。日常版不再提供对应的桌面操作入口。
 
 ---

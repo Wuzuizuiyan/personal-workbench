@@ -3282,7 +3282,7 @@ mod tests {
     fn succeeded_receipt_is_idempotent_and_does_not_duplicate_business_write() {
         let f = Fixture::new(turns::INTERRUPTED);
         let todo = todos::create(
-            &f.conn,
+            &crate::db::context(&f.conn),
             &todos::NewTodo {
                 title: "已提交待办".into(),
                 ..Default::default()

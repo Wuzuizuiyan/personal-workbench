@@ -1,11 +1,13 @@
 # 个人工作台 · 本地开发速查
 
 > status: active
-> updated: 2026-12-18
+> updated: 2026-12-20
 
-0.3.0 是 Windows 桌面应用，采用 Tauri 2、Rust、原生 HTML / CSS / JS 与 SQLite。主窗口默认进入「全景」，可继续正在做的任务、处理截止提醒，或从侧栏进入「待决定」查看问题、记录结论。需要执行时可将结论转成未排期任务。
+0.4.0 是 Windows 桌面应用，采用 Tauri 2、Rust、原生 HTML / CSS / JS 与 SQLite。主窗口默认进入「全景」，可继续正在做的任务、处理截止提醒，或从侧栏进入「待决定」查看问题、记录结论。需要执行时可将结论转成未排期任务。
 
 [项目总览](../README.md) · [项目状态](../STATUS.md) · [开发与排错](./docs/reference/dev-guide.md)
+
+桌面默认使用本机个人空间。如需在多台设备间同步，可按[单人自托管说明](./docs/reference/self-hosting.md)部署服务，并在设置中手动配对。构建桌面端时请保留同级 `workbench-core`、`workbench-mcp` 两个 Rust 包。
 
 ## 在本地启动
 
@@ -65,11 +67,7 @@ node scripts/mcp-edge.mjs
 |---|---|
 | 运行模式、模块与调用关系 | [架构](./docs/reference/architecture.md) |
 | 主窗口、待决定、样式与外部写入刷新 | [前端](./docs/reference/frontend.md) |
-| 94 个桌面命令 | [Tauri API](./docs/reference/commands-api.md) |
+| 97 个桌面命令 | [Tauri API](./docs/reference/commands-api.md) |
 | 42 个 MCP 工具、7 个资源模板 | [MCP API](./docs/reference/mcp-api.md) |
 | 数据结构、历史关联与迁移 | [数据模型](./docs/reference/data-model.md) |
 | 数据目录、备份恢复与安装 | [开发指南](./docs/reference/dev-guide.md) |
-
-## 发行版模板
-
-首次运行时，程序从 `app/templates/` 中嵌入的通用示例补齐缺失文件。用户已有的内容保持原样。接口更新可以在工作台中预览并人工审校。

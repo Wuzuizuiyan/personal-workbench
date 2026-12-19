@@ -1,4 +1,4 @@
-//! Pi 受管宿主（V8）：运行时校验、子进程协议、单许可调度、审批/授权、历史与维护门闩。
+//! 旧版 Pi 受管宿主兼容能力。窗口校验、维护和刷新归桌面及存储层。
 //!
 //! Rust 是业务权限与状态的唯一权威；Node 只管理 SDK/原生会话/模型请求。
 //! 旧 CLI/HTTP 执行器不再注册到生产调度（旧行只读留档）。
@@ -6,20 +6,17 @@
 pub mod acl;
 pub mod approvals;
 pub mod cancel;
-pub mod commands;
 pub mod dispatch;
 pub mod executions;
 pub mod grants;
 pub mod history;
 pub mod host;
-pub mod maintenance;
 pub mod manager;
 pub mod native;
 pub mod paths;
 pub mod protocol;
 pub mod recovery;
 pub mod recovery_host;
-pub mod revision;
 pub mod runtime;
 pub mod scheduler;
 pub mod stream;

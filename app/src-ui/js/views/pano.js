@@ -2,7 +2,7 @@
    日期提醒取自 get_work_focus，未排期不混入今日安排。
    近期安排保留过去两天、未来七天和板块进度。工作历程可切换故事流、
    42 天时间条和里程碑，按实际所选模式取数。项目筛选只在项目、看板、灵感池生效。 */
-Views.pano = (() => {
+window.App.registerView('pano', (model, App) => {
   const UPCOMING_DAYS = 7;
   // 「最近几天」回看窗口：未做 = 前 PAST_DAYS 个往日（不含今天）；已做 = 前 PAST_DAYS 个往日 + 今天
   const PAST_DAYS = 2;
@@ -56,15 +56,13 @@ Views.pano = (() => {
   let doneCollapsed = true;
   // 故事流「已完成(n)」子区展开态：模块级，默认全部收起（已完成收纳，首屏重构）
   const tlDoneOpen = new Set();
-  // 截止密度窗口（0 = 尚未读 settings）：pano.js 只消费这一项设置，故不进 App.state，
+  // 截止密度窗口只供本页使用，尚未读取时为 0。
   // 首次 render 惰性恢复（惯例同 app.js 读 pano_stream_days / pano_mode）
   let ddDays = 0;
   // 宏观窗口档位（'' = 尚未读 settings；'12' | '24' | 'all'，默认 '12'）——惰性恢复同 ddDays；
   // 后端 REGISTRY 的 pano_macro_months（默认 '12'，校验 12/24/all）与 pano_mode 的 'macro' 扩值
   // 已随 S1 落地；读不到 / 写被拒时一律无害回落默认（§4.6）
   let macroWin = '';
-  // 模式兜底恢复是否已尝试（一次性；见 restorePanoMode）
-  let modeRestoreTried = false;
   // 最近一次 getPanoMacro 的全量 lanes：'all' 档自适应窗口据此算最早 / 最晚 target（§4.6）
   let macroAllLanes = [];
   // 宏观默认隐藏归档板块（含其里程碑）；开关仅本次运行记忆（不落 settings），
@@ -77,20 +75,25 @@ Views.pano = (() => {
     if (el) el.onclick = fn;
   };
 
+  // 偏好写入按选择顺序串行。页面立即响应，旧写入完成后不再触发渲染。
+  let saving = Promise.resolve();
+  function savePreference(key, value) {
+    saving = saving.then(() => api.setSetting(key, value)).catch(() => {});
+    return App.renderView('pano');
+  }
+
   function init() {
     window.FocusDesk?.init();
     document.querySelectorAll('#pano-days-seg button').forEach((b) => {
-      b.onclick = async () => {
-        App.state.panoDays = parseInt(b.dataset.days, 10);
-        await api.setSetting('pano_stream_days', String(App.state.panoDays)).catch(() => {});
-        render();
+      b.onclick = () => {
+        model.setDays(parseInt(b.dataset.days, 10));
+        return savePreference('pano_stream_days', String(model.data.days));
       };
     });
     document.querySelectorAll('#pano-mode-seg button').forEach((b) => {
-      b.onclick = async () => {
-        App.state.panoMode = b.dataset.mode;
-        await api.setSetting('pano_mode', App.state.panoMode).catch(() => {});
-        render();
+      b.onclick = () => {
+        model.setMode(b.dataset.mode);
+        return savePreference('pano_mode', model.data.mode);
       };
     });
     // 截止密度窗口 14/30：沿用前端 seg 惯例（持久化 pano_dd_days + 重渲染）
@@ -98,40 +101,38 @@ Views.pano = (() => {
       b.onclick = async () => {
         const n = parseInt(b.dataset.days, 10);
         ddDays = DD_DAYS_OPTS.includes(n) ? n : DD_DAYS;
-        await api.setSetting('pano_dd_days', String(ddDays)).catch(() => {});
-        render();
+        return savePreference('pano_dd_days', String(ddDays));
       };
     });
     // 宏观窗口档位 12/24/全部（§4.6）：持久化 pano_macro_months + 重渲染
     document.querySelectorAll('#pano-macro-win-seg button').forEach((b) => {
       b.onclick = async () => {
         macroWin = MACRO_WIN_OPTS.includes(b.dataset.months) ? b.dataset.months : MACRO_WIN;
-        await api.setSetting('pano_macro_months', macroWin).catch(() => {});
-        render();
+        return savePreference('pano_macro_months', macroWin);
       };
     });
     bind('upcoming-head', () => {
       upcomingCollapsed = !upcomingCollapsed;
-      render();
+      App.renderView('pano');
     });
     bind('undone-head', () => {
       undoneCollapsed = !undoneCollapsed;
-      render();
+      App.renderView('pano');
     });
     bind('done-head', () => {
       doneCollapsed = !doneCollapsed;
-      render();
+      App.renderView('pano');
     });
     // 宏观归档板块开关：只改本次运行内存中的显示集合，不写 settings（重启恢复默认隐藏）
     bind('pano-macro-archived', () => {
       macroShowArchived = !macroShowArchived;
-      render();
+      App.renderView('pano');
     });
   }
 
   function syncDaysSeg() {
     document.querySelectorAll('#pano-days-seg button').forEach((b) =>
-      b.classList.toggle('on', parseInt(b.dataset.days, 10) === (App.state.panoDays || 7)));
+      b.classList.toggle('on', parseInt(b.dataset.days, 10) === (model.data.days || 7)));
   }
 
   function syncModeSeg(mode) {
@@ -148,7 +149,7 @@ Views.pano = (() => {
   async function ddWindowDays() {
     if (!ddDays) {
       const saved = parseInt(await api.getSetting('pano_dd_days').catch(() => null), 10);
-      ddDays = DD_DAYS_OPTS.includes(saved) ? saved : DD_DAYS;
+      if (!ddDays) ddDays = DD_DAYS_OPTS.includes(saved) ? saved : DD_DAYS;
     }
     return ddDays;
   }
@@ -157,7 +158,7 @@ Views.pano = (() => {
   async function macroWindowMode() {
     if (!macroWin) {
       const saved = await api.getSetting('pano_macro_months').catch(() => null);
-      macroWin = MACRO_WIN_OPTS.includes(saved) ? saved : MACRO_WIN;
+      if (!macroWin) macroWin = MACRO_WIN_OPTS.includes(saved) ? saved : MACRO_WIN;
     }
     return macroWin;
   }
@@ -168,26 +169,12 @@ Views.pano = (() => {
       b.classList.toggle('on', b.dataset.months === w));
   }
 
-  // 模式兜底恢复（只尝试一次）：app.js 的启动链目前只认旧值 flow|gantt（该文件的改动不在本批
-  // 所有权内），pano_mode='macro' 重启后会被回落成故事流。这里在首次 render 补读一次——放在 render
-  // 主链首次 await 之前，既不覆盖 boot 已恢复的 flow|gantt，也不覆盖用户本次会话的手动切换。
-  // 若 app.js 后续自行补上 'macro' 分支，本段自动失效（那时 App.state.panoMode 已非默认值）
-  async function restorePanoMode() {
-    if (modeRestoreTried) return;
-    modeRestoreTried = true;
-    if (App.state.panoMode !== 'flow') return;
-    const saved = await api.getSetting('pano_mode').catch(() => null);
-    if (MACRO_MODES.includes(saved)) App.state.panoMode = saved;
-  }
-
-  let renderEpoch = 0;
-  async function render() {
-    const epoch = ++renderEpoch;
-    await restorePanoMode();
-    const days = App.state.panoDays || 7;
-    const mode = MACRO_MODES.includes(App.state.panoMode) ? App.state.panoMode : 'flow';
+  // 全景模式由 app.js 启动时恢复，避免重复读取覆盖刚刚做出的选择。
+  async function render(isCurrent = model.begin()) {
+    const days = model.data.days || 7;
+    const mode = MACRO_MODES.includes(model.data.mode) ? model.data.mode : 'flow';
     const ddN = await ddWindowDays();
-    if (epoch !== renderEpoch) return;
+    if (!isCurrent()) return false;
     syncDaysSeg();
     syncModeSeg(mode);
     syncDdSeg(ddN);
@@ -216,14 +203,14 @@ Views.pano = (() => {
       Promise.all([...pastDates, today].map((d) => api.listTodosByDate(d))),
       mode === 'gantt' ? api.getPanoGantt(null) : null,
     ]);
-    if (epoch !== renderEpoch) return;
+    if (!isCurrent()) return false;
     // 只有空白工作日且没有项目或板块时，才额外确认未排期数量。失败仍显示常规首页。
-    const quiet = !App.state.projects.length && !App.state.boards.length && !summary.boards.length &&
+    const quiet = !App.catalog.projects.length && !App.catalog.boards.length && !summary.boards.length &&
       !summary.today_notes && !summary.pending_decisions?.length &&
       !focus.scheduled.length && !focus.deadlines.length && !focus.doing.length && !focus.recent_done &&
       !upcoming.length && undoneDays.every(items=>!items.length) && doneDays.every(items=>!items.length) &&
       (await api.getBacklogCount(null).catch(()=>null)) === 0;
-    if (epoch !== renderEpoch) return;
+    if (!isCurrent()) return false;
     const agg = aggregateDeadlines(focus.deadlines, today);
     renderStrip(summary.boards);
     window.FocusDesk?.render(focus, summary.pending_decisions || [], quiet);
@@ -238,11 +225,12 @@ Views.pano = (() => {
     if (mode === 'gantt') renderGantt(gantt, agg);
     else if (mode === 'macro') {
       const [macro, win] = await Promise.all([api.getPanoMacro(), macroWindowMode()]);
-      if (epoch === renderEpoch) renderMacro(macro, win);
+      if (isCurrent()) renderMacro(macro, win);
     } else {
       const stream = await api.getEventStream(days);
-      if (epoch === renderEpoch) renderTimeline(stream);
+      if (isCurrent()) renderTimeline(stream);
     }
+    return isCurrent();
   }
 
   // 跳当日日视图（截止密度柱 / 待办行共用同一跳法，与改造前一致）
@@ -295,8 +283,7 @@ Views.pano = (() => {
         <span class="bar"><i style="width:${b.pct}%"></i></span>
         <span class="sub">${b.manual ? '手动校准' : '按完成率'}</span>`;
       row.onclick = () => {
-        App.state.boardId = b.id;
-        App.switchView('board');
+        App.openBoard(b.id);
       };
       group.append(row);
       if (b.manual) {
@@ -309,9 +296,9 @@ Views.pano = (() => {
           reset.disabled = true;
           try {
             await api.setBoardManualProgress(b.id, null);
-            if (App.state.view !== 'pano') return;
+            if (!model.active()) return;
             await App.refreshCurrentView();
-            if (App.state.view === 'pano' && document.activeElement === document.body) {
+            if (model.active() && document.activeElement === document.body) {
               [...box.querySelectorAll('.b-row')].find(n=>n.dataset.fn===row.dataset.fn)?.focus({preventScroll:true});
             }
           } catch { /* api 已提示，保留原控件以便重试 */ }
@@ -328,7 +315,7 @@ Views.pano = (() => {
       </div>`;
       box.querySelector('button').onclick = async () => {
         await App.switchView('settings');
-        if (App.state.view === 'settings') Views.settings.beginBoard();
+        if (App.view === 'settings') Views.settings.beginBoard();
       };
     }
     U.$('boards-note').textContent = '统计所有项目';
@@ -369,6 +356,7 @@ Views.pano = (() => {
   function todoRow(t, date, isPast) {
     const row = document.createElement('div');
     row.className = 'up-item' + (t.done ? ' done' : '');
+    row.dataset.todoId = t.id;
     const dot = t.board_id ? App.boardColor(t.board_id)
       : (t.project_id ? App.projectColor(t.project_id) : 'var(--t3)');
     const overdue = isPast && t.due_date && t.due_date < U.todayStr();
@@ -545,7 +533,7 @@ Views.pano = (() => {
     const tl = U.$('timeline');
     tl.innerHTML = '';
     if (!stream.length) {
-      tl.innerHTML = `<div class="empty">最近 ${App.state.panoDays || 7} 天还没有事件——完成一条待办或写一条随手记，这里就开始有故事了</div>`;
+      tl.innerHTML = `<div class="empty">最近 ${model.data.days || 7} 天还没有事件——完成一条待办或写一条随手记，这里就开始有故事了</div>`;
       return;
     }
     stream.forEach((group) => {
@@ -747,7 +735,7 @@ Views.pano = (() => {
   // 统计与渲染共用这一份过滤结果，保证图例计数与屏幕上的泳道是同一集合。
   const macroVisibleLanes = (lanes) => {
     if (macroShowArchived) return lanes;
-    const archived = new Set((App.state.boards || []).filter((b) => b.archived).map((b) => b.id));
+    const archived = new Set((App.catalog.boards || []).filter((b) => b.archived).map((b) => b.id));
     return lanes.filter((l) => !l.board_id || !archived.has(l.board_id));
   };
   // 该月「月末」日期（to 用：含整天）
@@ -1029,8 +1017,7 @@ Views.pano = (() => {
     // 行 / 节点点击 → 板块详情（§3.2 / §3.4；全景只读，不在此处编辑）
     body.querySelectorAll('.pm-lw.clickable').forEach((el) => {
       makeAction(el, () => {
-        App.state.boardId = el.dataset.board || null;
-        App.switchView('board');
+        App.openBoard(el.dataset.board || null);
       });
     });
     body.querySelectorAll('.pm-ms, .pm-arr, .pm-n').forEach((el) => {
@@ -1042,4 +1029,4 @@ Views.pano = (() => {
   }
 
   return { init, render };
-})();
+});

@@ -127,3 +127,12 @@
   .sr-meta { grid-template-columns: 1fr; }
   .sr-actions { flex-direction: column; }
 }
+
+/* 本机帮助与模板目录 */
+.sr-library .sr-tools { justify-content: space-between; margin-top: 0; }
+.sr-library details { padding: 9px 0; border-top: 1px solid var(--line); }
+.sr-library summary { cursor: pointer; font-size: 14px; }
+.sr-library summary span { display: inline-block; width: 6em; color: var(--t3); font-size: 12px; }
+.sr-library pre { margin: 10px 0; font: inherit; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sr-library .hint { white-space: normal; }
+.sr-library .hint:empty { display: none; }

@@ -18,6 +18,7 @@ fn review_entry_valid() -> bool {
 // 单二进制多模式入口：
 //   默认                 → Tauri GUI（托盘常驻）
 //   --mcp                → stdio MCP Server（独立进程，共享 SQLite）
+//   --sync-admin         → 本机同步管理，一次操作仅走 stdin / stdout
 //   --seed-demo          → 注入《星屑旅人》演示数据后退出
 //   --isolation-probe    → 只打印隔离能力标识与解析根（不打开 DB / 不写文件）
 // release 下无控制台，CLI 模式的成功/失败信息落 workbench.log（与数据库同目录）；
@@ -55,6 +56,9 @@ fn main() {
                 .show();
         }
         std::process::exit(78);
+    }
+    if args.len() == 2 && args[1] == "--sync-admin" {
+        std::process::exit(workbench_lib::sync::maintenance_cli());
     }
     if args.iter().any(|a| a == "--mcp") {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");

@@ -138,7 +138,7 @@ export function assertBinarySupportsIsolation(exe, ws) {
  * 首次启动后的隔离断言（真实产物，不是脚本自拼的恒真比较）：
  * - probe 报告的根与沙盒；
  * - DB 文件真实存在于显式路径；
- * - skill 首启种子真实写入沙盒 skills 根；
+ * - 启动时不写入 Skill 文件；
  * - plugins 根由 probe 报告且不越出沙盒（MCP 面不产插件种子，GUI 侧由 Rust 单测覆盖）。
  * 导出文件由 edge 在写入后另断言实际路径与内容。
  */
@@ -159,8 +159,8 @@ export function startupIsolationChecks(ws, probe, { expectSkills = true } = {}) 
   ];
   if (expectSkills) {
     checks.push({
-      name: `隔离：skill 首启种子真实写入沙盒（${ws.skillsRoot}）`,
-      cond: existsSync(join(ws.skillsRoot, '讨论存档.md')),
+      name: `隔离：新空间未写入预设 Skill（${ws.skillsRoot}）`,
+      cond: ['讨论存档','工作台速览','工作台接口参考','任务创建规范','自我迭代'].every(name => !existsSync(join(ws.skillsRoot, name + '.md'))),
     });
   }
   return checks;

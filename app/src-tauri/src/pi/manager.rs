@@ -351,7 +351,7 @@ impl HostManager {
             std::time::Duration::from_secs(15),
         )?;
         // 凭据文件不是 DB 业务表：显式递增 revision（不含 key），其他窗口轮询能感知。
-        let _ = crate::pi::revision::bump(conn)?;
+        let _ = crate::db::revision::bump(conn)?;
         Ok(())
     }
 
@@ -371,7 +371,7 @@ impl HostManager {
             None,
             std::time::Duration::from_secs(10),
         )?;
-        let _ = crate::pi::revision::bump(conn)?;
+        let _ = crate::db::revision::bump(conn)?;
         Ok(())
     }
 

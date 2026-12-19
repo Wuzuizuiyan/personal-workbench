@@ -77,7 +77,7 @@ pub async fn create_full_backup(
     kind: Option<String>,
     operation_id: u64,
 ) -> Result<BackupCreated, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     let (guard, cancel) = begin_op(operation_id)?;
     let db_path = state.db_path.clone();
     let destination = std::path::PathBuf::from(destination);
@@ -110,7 +110,7 @@ pub async fn preview_backup_file(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<BackupPreview, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     let n = PREVIEWS.fetch_add(1, Ordering::SeqCst);
     if n >= MAX_PREVIEWS {
         PREVIEWS.fetch_sub(1, Ordering::SeqCst);
@@ -135,7 +135,7 @@ pub async fn restore_full_backup(
     package_sha256: String,
     operation_id: u64,
 ) -> Result<RestoreResult, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     let (guard, cancel) = begin_op(operation_id)?;
     let db_path = state.db_path.clone();
     let path = std::path::PathBuf::from(path);
@@ -159,7 +159,7 @@ pub fn backup_progress(
     window: tauri::WebviewWindow,
     operation_id: u64,
 ) -> Result<Option<BackupProgress>, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     let op = OPERATION
         .lock()
         .map_err(|_| "备份操作状态锁中毒".to_string())?;
@@ -178,7 +178,7 @@ pub fn cancel_backup_wait(
     window: tauri::WebviewWindow,
     operation_id: u64,
 ) -> Result<(), String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     cancel_op(operation_id)
 }
 

@@ -29,7 +29,7 @@ window.TaskPanel = (() => {
     const rail = document.querySelector('body > .sidebar');
     const sourceId=origin?.closest('[data-record-id]')?.dataset.recordId;
     const originGroup=origin?.closest('[data-origin]')?.dataset.origin;
-    const f = {layer,pane,origin,scroll,sourceId,originGroup,y:scroll?.scrollTop || 0,view:App.state.view,
+    const f = {layer,pane,origin,scroll,sourceId,originGroup,y:scroll?.scrollTop || 0,view:App.view,
       history:null,todo:null,dirty:false,saving:false,confirm:null,notice:'',undo:null,main,rail};
     layer.addEventListener('click', e => {
       if (frame !== f || !top()) return;
@@ -88,7 +88,7 @@ window.TaskPanel = (() => {
     f.layer.remove(); frame=null;
     if (f.main) f.main.inert=false;
     if (f.rail) f.rail.inert=false;
-    if (f.view===App.state.view && f.scroll) f.scroll.scrollTop=f.y;
+    if (f.view===App.view && f.scroll) f.scroll.scrollTop=f.y;
     const origin=f.origin;
     const related = origin?.dataset?.fn;
     const refocus = origin?.isConnected && origin!==document.body ? origin :
@@ -97,7 +97,7 @@ window.TaskPanel = (() => {
       (f.sourceId && [...document.querySelectorAll('[data-record-id]')].find(el=>el.dataset.recordId===f.sourceId)
         ?.querySelector('.pool-task'));
     if (refocus?.focus) refocus.focus({preventScroll:true});
-    else if (f.view===App.state.view) document.querySelector('.nav.on')?.focus({preventScroll:true});
+    else if (f.view===App.view) document.querySelector('.nav.on')?.focus({preventScroll:true});
     return true;
   }
   function shell(f,heading,content,footer='',side='') {
@@ -194,7 +194,7 @@ window.TaskPanel = (() => {
       if (frame!==f || serial!==epoch) return;
       f.todo=todo;
       syncItem(f,todo);
-      if (!App.isProjectHidden(todo.project_id)) App.state.lastTaskProject=todo.project_id;
+      if (!App.isProjectHidden(todo.project_id)) App.rememberTaskProject(todo.project_id);
       if (edit && !App.isProjectHidden(todo.project_id)) editor(f,todo);
       else display(f);
     } catch {
@@ -210,9 +210,10 @@ window.TaskPanel = (() => {
     return load(mount(),id,opts.edit);
   }
   async function completions(type,key,label,group=null) {
-    const view=App.state.view;
-    const valid=()=>App.state.view===view && (type==='day' ? App.state.selected===key :
-      App.state.reportKey===key && App.state.reportType===type);
+    const source = App.readPage(type === 'day' ? 'day' : 'report');
+    const current = source.current();
+    const valid = () => source.active() && current() && (type === 'day'
+      ? source.data.date === key : source.data.key === key && source.data.type === type);
     if (frame || !valid()) return;
     try {
       const all=await api.listReportCompletions(type,key);
@@ -276,8 +277,8 @@ window.TaskPanel = (() => {
     const content=`<section class="tp-review" hidden></section><form class="tp-editor">
       <label>任务标题<input class="input" name="title" required autocomplete="off" placeholder="这次要完成什么？" value="${esc(t.title)}"></label>
       <div class="tp-pair">
-        <label>所属项目<select class="select" name="project_id">${selectOptions(App.state.projects,t.project_id,'未分项目')}</select></label>
-        <label>板块<select class="select" name="board_id">${selectOptions(App.state.boards,t.board_id,'未分板块')}</select></label>
+        <label>所属项目<select class="select" name="project_id">${selectOptions(App.catalog.projects,t.project_id,'未分项目')}</select></label>
+        <label>板块<select class="select" name="board_id">${selectOptions(App.catalog.boards,t.board_id,'未分板块')}</select></label>
       </div>
       <div class="tp-pair">
         <label>开工日<input type="date" class="input" name="start_date" value="${esc(t.start_date)}"></label>
@@ -324,7 +325,7 @@ window.TaskPanel = (() => {
   function update(f,t,notice,undo=null) {
     f.todo=t;f.notice=notice;f.undo=undo;
     syncItem(f,t);
-    App.state.lastTaskProject=t.project_id;
+    App.rememberTaskProject(t.project_id);
     display(f);
     App.refreshCurrentView();
   }
@@ -474,21 +475,28 @@ window.TaskPanel = (() => {
         '未能保存，已保留输入，请核对后重试。');
     } finally {lock(f,false)}
   }
+  async function reloadAfterFailure(f,t) {
+    try {
+      const latest=await api.getTodo(t.id);
+      if (frame===f && f.todo===t) update(f,latest,'操作未完成，已载入最新任务，请核对后再操作');
+    } catch { /* api 已提示读取失败，保留当前任务 */ }
+  }
   async function transition(f,next,undo=false) {
     if (f.saving) return;
     const t=f.todo;
     if (App.isProjectHidden(t.project_id)) {display(f);return}
     lock(f,true);
     try {
-      const current=await api.getTodo(t.id);
-      if (changed(t,current)) {
-        update(f,current,'其他窗口已更新此任务，请核对后再操作');return;
+      const {task,applied}=await api.setTodoStatus(t,next);
+      if (!applied) {
+        update(f,task,'此任务已经是「'+states[task.status]+'」，已载入最新内容');return;
       }
-      const result=await api.setTodoStatus(t.id,next);
       const tip = undo ? '已撤销上次状态变更' : '状态已更新为「'+states[next]+'」';
       // 已完成任务重开后，撤销会改写原完成时间，因此不提供此操作。
-      update(f,result,tip,!undo && !t.done ? t.status : null);
-    } catch { /* api 负责错误提示，保留当前任务 */ }
+      update(f,task,tip,!undo && !t.done ? t.status : null);
+    } catch {
+      await reloadAfterFailure(f,t);
+    }
     finally {lock(f,false)}
   }
   async function remove(f) {
@@ -496,16 +504,16 @@ window.TaskPanel = (() => {
     if (App.isProjectHidden(t.project_id)) {display(f);return}
     lock(f,true);
     try {
-      const current=await api.getTodo(t.id);
-      if (changed(t,current)) {update(f,current,'其他窗口已更新此任务，请核对后再删除');return}
-      await api.deleteTodo(t.id);
+      await api.deleteTodo(t);
       lock(f,false);
       close();
       U.toast('任务已删除',{actions:[{label:'撤销',onClick:async()=>{
         try {await api.restoreTodo(t.id); await App.refreshCurrentView();U.toast('任务已恢复')}catch{}
       }}]});
       App.refreshCurrentView();
-    } catch { lock(f,false); }
+    } catch {
+      await reloadAfterFailure(f,t);
+    } finally {lock(f,false)}
   }
   function handle(f,action) {
     const [act,arg]=action.split(':');
@@ -542,8 +550,8 @@ window.TaskPanel = (() => {
       case 'project':if (close()) App.openProject(t.project_id);break;
       case 'board':
         if (!close()) return;
-        App.state.boardId=t.board_id;
-        App.setCurrentProject(t.project_id,{rerender:false}).then(()=>App.switchView('board'));break;
+        App.openBoard(t.board_id, t.project_id);
+        break;
     }
   }
 

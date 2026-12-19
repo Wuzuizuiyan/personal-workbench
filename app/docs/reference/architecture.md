@@ -1,23 +1,35 @@
 # 架构与模块边界
 
 > status: active
-> updated: 2026-12-18
+> updated: 2026-12-20
 
 
-> **0.3.0**　工作台只有主窗口 `main`。外部 AI 经独立的 `--mcp` 入口查询和维护业务。桌面保留提醒、托盘、变更同步及备份，不启动内置助理、会话窗口、模型执行队列或模型凭据服务。
-> 本文描述 `app/` 的分层、模块职责、运行模式和数据流。历史会话与旧版数据兼容的说明见 历史会话契约。
+> **0.4.0**　工作台只有主窗口 `main`。外部 AI 经独立的 `--mcp` 入口查询和维护业务。桌面保留提醒、托盘、变更同步及备份，不启动内置助理、会话窗口、模型执行队列或模型凭据服务。
+> 本文描述 `app/` 的分层、模块职责、运行模式和数据流。
 > 相关：[`data-model.md`](./data-model.md) · [`commands-api.md`](./commands-api.md) · [`mcp-api.md`](./mcp-api.md) · [`frontend.md`](./frontend.md)
 
 ---
 
-## 1. 总览：单二进制双模式
+## 1. 桌面与无界面构建
 
-同一个可执行文件（`workbench.exe`）由 `main.rs` 按参数分四种模式：
+桌面程序 `src-tauri` 和无界面服务端 `server` 分别持有 Cargo 清单、锁文件和程序入口。两个宿主通过 Cargo 的本地路径依赖引用下列库。每个库都有自己的清单、锁文件和单测，可以脱离两个宿主编译。
+
+| 包 | 共享内容 | 依赖方向 |
+|---|---|---|
+| `workbench-core` | 业务模型、领域规则、SQLite 迁移、报表渲染、同步协议与记录校验 | 不依赖宿主、Tauri 或 MCP |
+| `workbench-mcp` | 37 个工具的参数和调用、读写标注、7 个资源模板、URI 解析、错误分类 | 依赖 `workbench-core` 与 rmcp，宿主实现 `Host` 和 `SkillSource` |
+
+仅需数据库的查询直接接收 `&Connection`。需要业务时钟或会话校验的操作借用 `db::Context`，其生命周期受连接及访问锁约束。桌面使用本地时钟，可校验历史会话。服务端固定 UTC+8，拒绝历史会话指针。外层事务存在时，领域写入使用保存点。宿主角色由传入的类型和实例决定，同一进程可同时使用两种时钟。平台接口继续使用 `cfg(windows)` 或 `cfg(unix)`。
+
+`server` 默认启用 `unix-service`，在 Linux 通过 Unix 套接字接入 MCP，数据保存在服务端本地磁盘。Windows 可在 `app/server` 执行 `cargo test --locked --no-default-features` 检查服务端存储及适配器。两个共享库的独立测试命令见[开发指南](./dev-guide.md)。发布前还需在 Linux 运行默认 `cargo test --locked` 验证守护进程构建和 Unix 备份轮转，详见[自托管说明](./self-hosting.md)。
+
+同一个可执行文件（`workbench.exe`）由 `main.rs` 按参数分五种模式。
 
 | 模式 | 启动方式 | 入口 | 说明 |
 |---|---|---|---|
 | GUI（默认） | 无参数或 `--login [--tray]` | `workbench_lib::run()` | Tauri 窗口 + 系统托盘常驻 |
 | MCP Server | `--mcp` | `workbench_lib::mcp::run_stdio()`（tokio runtime） | stdio 独立进程，供 AI agent 拉起 |
+| 同步管理 | `--sync-admin` | `sync::maintenance_cli()` | 本机操作员从标准输入提交一次设备管理请求。不提供业务写入或冲突正文读取 |
 | 演示数据 | `--seed-demo` | `workbench_lib::seed_demo_cli()` | 注入《星屑旅人》演示数据后退出 |
 | 隔离探针 | `--isolation-probe` | `main.rs` 最早分支 | 只打印 `WORKBENCH_ISOLATION_V1` + 解析根；不打开 DB、不写文件（测试能力闸） |
 
@@ -25,10 +37,20 @@
 
 两种主要模式（GUI / MCP）**可同时运行**，共享同一 SQLite（WAL 并发），互不依赖对方常驻。正式构建无需随包 Node 或 Pi SDK，验收启动器与日用程序的区别见 [开发指南](./dev-guide.md)。
 
+### 自托管同步
+
+默认没有连接。用户配对并确认预览后，`src/sync` 的后台线程随 GUI 启动。每个数据路径的桌面实例独占登录任务，手动操作和后台交换还共用一把跨进程文件锁。只有托盘或窗口运行时才自动同步。独立桌面 MCP 与旧连接的业务写入由 V10 触发器在本地事务中捕获，暂停和离线也能记录。服务端单独运行，不依赖桌面。
+
+1. `network.rs` 使用 HTTPS。设备凭据放在 Windows 凭据管理器，凭据与当前数据文件路径、空间、代次、设备编号、服务器地址及信任根绑定。地址和公开证书留在同目录的设备配置文件，不在业务数据中。
+2. `sync/mod.rs` 在确认启用前完成本机完整备份及回读。`pairing.rs` 负责预览和核对内容是否改变，`reconcile.rs` 计算需要隔离的关联记录。`engine.rs` 在写事务内重算预览，确认后应用本次比对结果、启用变更捕获。空服务端的首批内容同时固定。网络传输期间不持有写事务。重试时先查回执。本机回执到达前新增的编辑保留待发。
+3. 每轮先拉取固定上界内的完整事务。按页原子提交可见数据、冲突草稿、已确认基线及连续游标。服务端检查上传所基于的版本和已读取上界，过期就返回重读提示。推送成功后再次拉取。工作台沿用本地变更通知刷新视图。
+4. `records.rs` 是双端共用的九类字段白名单。各端的 WAL 与数据库独立，旧会话及设备字段留在原端。单机恢复会断开原绑定，以免复制凭据或自动发送旧队列。详见[自托管说明](./self-hosting.md)及[数据模型](./data-model.md)。
+
 ```
 main.rs
  ├─ --isolation-probe → db::data_root()/db_path() 仅打印（无副作用）
  ├─ --mcp        → mcp::run_stdio()      （tokio 运行时，stdio）
+ ├─ --sync-admin → sync::maintenance_cli() （单次设备管理）
  ├─ --seed-demo  → seed_demo_cli()       （一次性 CLI）
  └─ 默认          → lib::run()            （Tauri GUI + 托盘）
 ```
@@ -43,7 +65,7 @@ main.rs
   api.js 统一封装 invoke                     │ stdio
   │                                          │
   ▼                                          ▼
-Tauri 注册表（94 个命令）                   mcp/mod.rs（42 个工具、7 个资源）
+Tauri 注册表（99 个命令）                   mcp/mod.rs（42 个工具、7 个资源）
   │                                          │
   └──────────────────┬───────────────────────┘
                      ▼
@@ -57,53 +79,94 @@ Tauri 注册表（94 个命令）                   mcp/mod.rs（42 个工具、
           export/ 派生 Markdown 与备份文件
 ```
 
-**依赖方向单向向下**：视图 → 接口 → 领域 → 存储。领域层不反向依赖接口层。
+桌面主路径是视图 → 接口 → 领域 → 存储。桌面接口负责窗口身份、取连接、适配参数和提交后的派生操作。领域代码可以依赖数据库、时间与领域内的其他模块，不经 Tauri 命令或 MCP 工具相互调用。桌面与服务端分别装配数据访问策略。修改共享库后，先运行库内测试，再分别验证两个宿主。
+
+| 服务端入口 | 负责的工作 | 复用的代码 |
+|---|---|---|
+| `server/src/api.rs` | 处理配对和设备同步，校验设备、空间和代次。HTTPS 路由不提供 MCP 工具 | 协议类型和记录白名单来自 `workbench-core/src/records.rs` |
+| `server/src/approved.rs` | 仅提供管理员启用的只读流程模板 | 状态由共享的 `domain/overview.rs` 渲染，服务端不扫描桌面个人目录 |
+| `server/src/mcp.rs`、`server/src/tool_tx.rs` | 按工具声明选择访问模式。读取在只读快照内检查空间状态，写入用立即事务处理请求编号与回执 | `workbench-mcp/src/tools.rs` 定义共享工具，`server` 仅为写工具追加 `request_id` |
+| `server/src/store.rs` | 接受上传、校验上界与对象版本、写日志和回执、按游标提供事务页 | `workbench-core/src/records.rs`、`domain/relations.rs` 约束投影和归属，服务端没有桌面冲突草稿界面 |
 
 ---
 
-## 3. 模块树与职责（`src-tauri/src/`）
+## 3. 模块树与职责
+
+### 共享库
+
+```text
+workbench-core/src/
+  db/clock.rs      时间格式、时间戳规范化、本地和 UTC+8 时钟
+  db/context.rs    借用数据库和时钟，接受可选的会话校验函数
+  db/migrate.rs       V1–V12 增量迁移、旧数据保护及 user_version 管理
+  records.rs       协议类型、同步字段投影、变更校验和基线
+  markdown.rs      从一致快照生成报告文本，定义写后变更类型
+  domain/
+    mod.rs           组合读快照 with_read_snapshot、写事务 with_immediate_tx 及嵌套保存点
+    relations.rs     有效归属与历史引用，统一检查删除、撤销、同步投影的关联
+    model.rs         共享业务 DTO 与序列化字段
+    boards.rs        板块 CRUD / 归档 / 排序 / 进度（manual 优先，否则完成率）
+    todos.rs         待办读写入口、状态与排期校验、保留旧指派字段
+    todos/query.rs   日期列表、区间查询、未排期列表与计数、提醒用的到期查询
+    todos/ordering.rs 看板按可见位置校验并重排，改备注不触发位置冲突
+    todos/focus.rs   工作接续查询，分别提供当天排期、截止窗口和进行中任务
+    quick_notes.rs   随手记 CRUD / 按日期 / 关键词·板块·区间检索（LIKE 转义 + LIMIT）
+    decisions.rs     待决定三态状态机 / 随手记转化 / resolve 生成 backlog（继承 project）/ 来源类别（V7）/ 可组合事务（V8）
+    milestones.rs    里程碑 CRUD / 达成
+    report.rs        A 层聚合（唯一定义）+ B 层只追加 + get_day + list_completions
+    period.rs        周期 key ↔ 日期区间（ISO 周，周一起）
+    event_stream.rs  全景事件流（6 类事件合并）+ pano_summary + pano_gantt（时间条，双模式）
+    projects.rs      项目 CRUD / 归档 / 排序 / 删除守卫（V2）
+    links.rs         链接文件夹 + 链接条目（URL 白名单校验，V2）
+    overview.rs    当前项目、焦点、日历和事件流的概览文本
+workbench-mcp/src/
+  lib.rs           Host、Business 和错误码
+  params.rs        工具参数、列表和分页包装
+  tools.rs         共享工具实现和读写属性
+  resources.rs     模板、URI 路由和 SkillSource 接口
+```
+
+### 桌面宿主（`src-tauri/src/`）
 
 ```
-main.rs            三模式分发入口 + `--isolation-probe`（无 DB 副作用隔离能力探针）
-lib.rs             GUI 入口、94 个命令、窗口恢复与托盘、滚动备份、修订号监听、提醒
-commands.rs        83 个普通 Tauri 命令
-skill_commands.rs  5 个 Skill 审校命令
+main.rs            五种运行模式分发，`--isolation-probe` 不打开数据库
+lib.rs             GUI 入口、99 个命令、窗口恢复与托盘、滚动备份、修订号监听、提醒
+commands.rs        73 个业务命令、1 个多端同步命令
+commands/materials.rs  11 个项目资料命令，批量读取目录、链接与其他设备路径标识
+desktop.rs         主窗口身份与来源校验、get_change_revision 命令
+skill_commands.rs  8 个 Skill 相关命令
 backup.rs          完整备份/恢复：一致快照、JSON 包、恢复 journal/回滚、升级前备份、预览
 backup_commands.rs 5 个完整备份/恢复 GUI 命令（仅可信 main 窗口；异步/后台）
 startup.rs         Windows 当前用户登录项、每个工作空间的主窗口唤回
 tray.rs            系统托盘（菜单 + 左键显示 + 「今天」跳转事件）
 db/
   mod.rs           路径解析（WORKBENCH_DB_PATH > WORKBENCH_DATA_DIR > 平台数据目录）/ 统一数据根 data_root / 短连接+PRAGMA / open_initialized(重试) / today·now_ts·new_id / done_at 无歧义归一
-  migrate.rs       V1–V9 增量迁移（V8：Pi/授权/审批与旧通道退出；V9：恢复批次、条目与执行记录恢复字段）+ user_version 版本管理
-  seed.rs          默认 4 板块（IMMEDIATE 事务）+ 演示数据注入
+  access.rs        数据文件共享访问和独占切换
+  revision.rs      读取触发器维护的 change_revision
+  maintenance.rs   备份、恢复和全量 JSON 的跨进程维护锁
+  seed.rs          新装仅写初始化标记，板块留空。显式注入演示数据时才按需创建四个演示板块
 domain/
-  mod.rs           模块声明（「一个概念只有一个家」）+ 可组合事务 with_immediate_tx（外层无事务= BEGIN，已有= SAVEPOINT）
-  model.rs         DTO（前端/MCP/导出共享线格式；V8 增 Pi 会话/历史/审批 DTO）
-  boards.rs        板块 CRUD / 归档 / 排序 / 进度（manual 优先，否则完成率）
-  todos.rs         待办 CRUD / 三态写入（set_status·set_done 互调 + toggle 原子）/ backlog / 排期 / 保留旧指派字段
-  todos/focus.rs   工作接续查询，分别提供当天排期、截止窗口和进行中任务
-  quick_notes.rs   随手记 CRUD / 按日期 / 关键词·板块·区间检索（LIKE 转义 + LIMIT）
-  decisions.rs     待决定三态状态机 / 随手记转化 / resolve 生成 backlog（继承 project）/ 来源类别（V7）/ 可组合事务（V8）
-  milestones.rs    里程碑 CRUD / 达成
-  report.rs        A 层聚合（唯一定义）+ B 层只追加 + get_day + list_completions
-  period.rs        周期 key ↔ 日期区间（ISO 周，周一起）
-  event_stream.rs  全景事件流（6 类事件合并）+ pano_summary + pano_gantt（时间条，双模式）
-  projects.rs      项目 CRUD / 归档 / 排序 / 删除守卫（V2）
-  links.rs         链接文件夹 + 链接条目（URL 白名单校验，V2）
+  mod.rs           接入共享领域，组合桌面专属模块
+  model.rs         共享 DTO 入口和旧助理、插件、会话的本机类型
+  todos.rs         接入共享任务规则，保留旧版指派逻辑
   agents.rs        旧名册领域逻辑，MCP 仅返回历史摘要
   agent_tasks.rs   旧任务记录、状态查询与取消
   agent_dispatch.rs 历史角色摘要和旧版测试逻辑，生产无派发入口
   sessions.rs      旧会话与来源追溯
   messages.rs      旧消息记录
-  skills.rs        skill 体系：目录扫描 / 元信息解析 / 索引·概览渲染 / 首启种子（只读面）
+  skills.rs        skill 体系：目录扫描 / 元信息解析 / 索引·概览渲染 / 只读帮助与可选模板
   plugins.rs       P2 插件加载器（只读）
   settings.rs      settings 键注册表 + 校验器 + MCP 只读白名单 + 主窗口状态解析
   secrets.rs       历史 BYOK 兼容代码，主窗口不提供设置入口
+sync/
+  mod.rs           启用前备份、确认与解绑、后台同步协调
+  network.rs       网络传输、信任配置与设备凭据
+  pairing.rs       桌面端预览、内容核对与变更清单
+  reconcile.rs     首次核对与增量回放共用的冲突和依赖分析
+  engine.rs        发送批次、接收事务、草稿与冲突处理
+  file_origin.rs   文件路径在接收、回退与选择草稿时的来源标记
 agents/            旧 CLI/HTTP 通道，生产不启动
 pi/                保留与旧记录兼容的领域能力，模型宿主已退役
-  commands.rs      注册 get_change_revision，另为备份和 Skill 命令提供主窗口校验函数
-  revision.rs      读取 change_revision，供外部更新同步
-  maintenance.rs   备份、恢复和全量 JSON 的跨进程维护门
   cancel.rs        外部 MCP 取消旧版未结束的任务，事务内清理关联状态
   paths.rs         旧数据路径，供备份和历史数据兼容
 ```
@@ -143,12 +206,13 @@ pi/                保留与旧记录兼容的领域能力，模型宿主已退�
 
 ```text
 export/
-  markdown.rs      Markdown 导出（派生层）：render_report / export_period / export_chain_for_date / export_after_dates
+  markdown.rs      使用共享渲染器，负责导出目录、文件写入和手动今日导出
+  markdown/refresh.rs 桌面与本机 MCP 共用的写后刷新规则，按周期类型和键去重
   json.rs          旧 export_all_json 兼容入口（export_all_snapshot）；完整 JSON 走 backup::create_backup(kind=json)
 reminder/
   scheduler.rs     GUI 内 60s 定时：DDL 到期/逾期提醒 + 每日 23:50 兜底导出
 mcp/
-  mod.rs           MCP Server（rmcp 3.5.1）：42 工具 + 7 resource + run_stdio
+  mod.rs           本机连接与来源、37 项共享工具和 5 项本机工具的路由、run_stdio
 ```
 
 ---
@@ -156,7 +220,7 @@ mcp/
 ## 4. 双模式运行与生命周期
 
 ### GUI 模式（`lib.rs::run`）
-1. 解析 `db_path`；`setup` 内 `db::open_initialized` 完成迁移 + 默认板块——**失败不 panic 闪退**：`log_line` 落 `workbench.log` + 系统原生错误弹窗（release 无控制台，`eprintln` 不可见）+ `exit(1)`。
+1. 解析 `db_path`；`setup` 内 `db::open_initialized` 完成迁移和初始化标记——**失败不 panic 闪退**：`log_line` 落 `workbench.log` + 系统原生错误弹窗（release 无控制台，`eprintln` 不可见）+ `exit(1)`。
 2. 注册通知、外部链接和系统对话框插件。
 3. `.manage(AppState { db_path })` 注入状态。
 4. `setup`：
@@ -166,8 +230,8 @@ mcp/
    - 主窗移动和调整大小只更新内存缓存。最小化时读 `ui.minimize_to_tray`，缺省隐藏，设为关闭时留在任务栏。退出钩子保存窗口几何。
    - 主程序每秒检查一次修订号。变化时发送 `workbench:changed`，前端也会轮询 `get_change_revision`，按需刷新并保护草稿。
    - `reminder::scheduler::start` 启动到期提醒与报告导出。不会启动模型调度或恢复旧模型任务。
-5. `generate_handler!` 注册 94 个命令（普通业务 83、变更修订号 1、Skill 审校 5、完整备份与恢复 5），调用 `build().run()`。
-   - 启动初始化（迁移 / 默认板块 / skill 与插件种子 / 导出根）统一消费 `db::data_root()`；测试用 `WORKBENCH_DATA_DIR` 在首启前整体隔离。
+5. `generate_handler!` 注册 99 个命令（普通业务 84、多端同步 1、变更修订号 1、Skill 审校 8、完整备份与恢复 5），调用 `build().run()`。
+   - 启动初始化（迁移 / 初始化标记 / 插件种子 / 导出根）统一消费 `db::data_root()`；测试用 `WORKBENCH_DATA_DIR` 在首启前整体隔离。
 
 ### 托盘（`tray.rs`）
 - 菜单：`打开工作台` / `今天` / `退出`；左键单击 = 显示并聚焦主窗口。
@@ -184,7 +248,7 @@ mcp/
 - `db::open_initialized` 先 `backup::recover_pending_restore`：存在未完成 restore journal 时先回滚；失败直接拒绝打开，不继续迁移。
 - 随后用 `connect(path)` 的 shared guard 块探测 `user_version`，块结束即 drop；**不持 guard 跨备份生命周期**。
 - 仅当 `0 < current < LATEST_VERSION` 时，在任何 migration 前调用 `backup::pre_upgrade_backup`；失败阻止升级。新空库（0）与当前版本不生成升级前包，当前版本重开不重复备份。
-- 完整备份/恢复、全量 JSON 共用 `pi/maintenance` 的空闲等待与跨进程写入门；恢复 journal 未清理时普通维护入口 fail closed。
+- 完整备份、恢复、全量 JSON 共用 `db/maintenance` 的空闲等待与跨进程写入门。恢复 journal 未清理时拒绝普通维护。当前桌面窗口校验和变更监听均独立于已退役的助理宿主，备份仍兼容历史会话文件。
 - 恢复期间任何普通 `connect` 先被 access 门阻断，不创建/改 PRAGMA 新库；新库首次打开仍走原有初始化重试。
 
 ### 内置助理的历史边界
@@ -219,20 +283,22 @@ mcp/
 
 
 ### 提醒调度（`reminder/scheduler.rs`）
-- `tokio::time::interval(60s)`，启动即检查一次；取数 = **due_date ≤ 今天且未完成**（2026-10-15 拍板推翻「只提醒今天到期」）：旧逾期项当天首见即提醒一次，当日到期项 `overdue_hour`（settings，默认 21）后发逾期提醒；`reminder_log` 去重；每日 23:50–23:59 兜底导出当日链路。
+- `tokio::time::interval(60s)`，启动即检查一次；取数 = **due_date ≤ 今天且未完成**：旧逾期项当天首见即提醒一次，当日到期项 `overdue_hour`（settings，默认 21）后发逾期提醒；`reminder_log` 去重；每日 23:50–23:59 兜底导出当日链路。
 
 ---
 
 ## 5. 关键架构约定
 
-桌面端和外部 MCP 经同一组领域函数查询。任务详情以 ID 定位。写入 `update_todo` 时可附上 `expected` 任务快照，领域层在同一写事务内核对和更新，避免同秒改动被覆盖。旧客户端可省略该字段。任务详情页收到冲突后重取最新记录，用户只处理自己也改过且与外部结果不同的字段。完成任务回查由 `report::list_completions` 按 `done_at` 选择报告周期。
+桌面端和外部 MCP 经同一组领域函数查询。任务详情以 ID 定位。桌面命令 `update_todo` 必须传入 `expected` 任务快照。外部 MCP 的同名工具仍允许省略该参数。传入快照时，领域层在同一写事务内核对和更新，避免同秒改动被覆盖。任务详情页收到冲突后重取最新记录，用户只处理自己也改过且与外部结果不同的字段。完成任务回查由 `report::list_completions` 按 `done_at` 选择报告周期。
+
+任务列表使用 `todos::TodoQuery` 组合日期范围、是否附带未排期、板块、项目、会话与关键词，区间两端同时存在或同时省略。区间只匹配开工日，附带未排期时包括所有未排期记录。日历与日视图保留各自查询，开工日为空的记录按截止日入格。未排期列表与角标共用条件，包括已完成的记录。
 
 1. **A 层聚合唯一定义**于 `domain/report.rs::aggregate`；前端 / MCP / Markdown 导出三方调用同一函数，**无第二份实现**。
 2. **B 层只 INSERT**：`report.rs` 故意不提供任何 update-content 路径，程序绝不覆盖 AI / 手写内容。
 3. **单二进制双模式 + 短连接 + WAL + busy_timeout=5000**：GUI 与 MCP 进程并发读写安全。
 4. **零构建链前端 + CSP**：`script-src 'self'`，无内联脚本、无 emoji 图标（见 [`frontend.md`](./frontend.md)）。
-5. **软删除 + uuid + `updated_at`**：为 P2 同步预留。
-6. **视图层不含业务规则**：只做数据声明与渲染；Markdown 导出是存储层的**派生能力**，业务层不感知。
+5. **软删除与历史归属**　UUID 标识记录。同步使用已确认版本和协议投影，界面写入按操作核对原始字段或快照，不能仅靠秒级 `updated_at` 识别并发修改。上级删除不自动删除子项。保留历史关系时还要验证对端存在可供外键引用的行。
+6. **视图与写入**　界面提供即时反馈。需要保护数据的前置条件在写事务中复核。桌面独有的交互限制由相应命令执行，例如归档项目下的资料编辑。两端一致的状态、归属和报告规则放在领域层。文件导出在提交后执行。
 
 ---
 
@@ -241,44 +307,45 @@ mcp/
 以「勾选一条待办」为例：
 
 ```
-前端 day.js  →  api.toggleTodo(id)
-  → invoke('toggle_todo')  →  commands.rs::toggle_todo
-      → todos::toggle(conn, id)            [原子 UPDATE: done = 1 - done + CASE 收敛 done_at/status]
-      → export_after(state, [start_date|"", today])
-          → markdown::export_after_dates(conn, dates)   [与 MCP 侧共用的唯一实现]
-              → export_all_periods_for_date(conn, d)
-                  → export_period(DAY/WEEK/MONTH/QUARTER/YEAR)
-                    → 文档/个人工作台/reports/{daily,weekly,monthly,quarterly,yearly}/…
-                  （写操作联动链 = 日/周/月/季/年五文件；export_today 仍只日/周/月三文件）
-  ← Ok(Todo) → 前端 refresh()（重绘日视图 + 日历 + A 层统计）
+前端 day.js、board.js、project.js、pool.js → api.completeTodo(task, !task.done)
+  → invoke('complete_todo') → commands.rs::complete_todo
+      → todos::transition_checked → transition（事务内比较快照并写入目标）
+      → 有实际变更时传递 ReportChange::Todo { before, after }
+          → markdown::refresh 计算日期并按周期类型、周期键去重
+              → export_period(DAY/WEEK/MONTH/QUARTER/YEAR)
+                  → 文档/个人工作台/reports/{daily,weekly,monthly,quarterly,yearly}/…
+  ← Ok({ task, applied }) → 前端刷新，以实际记录为准
 ```
 
 要点：
-- **三态写入只有三个合法点**（`domain/todos.rs`）：`set_status` / `set_done` 是两个**语义写入点**（互调收敛，done/status/done_at 三方同步），`toggle` 是**受限第三条路径**——单条原子 UPDATE，契约「GUI 主线程串行、跨进程靠原子 SQL」（GUI 与 `--mcp` 两进程并发时读-改-写存在 lost-update 窗口）。全库其余地方直写 `todos.done/done_at/status` 由 `static-check.mjs` D7 白名单兜底（seed / migrate / report 测试夹具豁免）。
+- **任务状态写入**统一走 `domain/todos.rs` 的 `transition`。桌面操作必须传入完整快照，已达到目标时保留完成时间并返回 `applied=false`，否则先核对快照再更新。跨列排序和状态同事务生效。MCP 沿用原有定向接口。`static-check.mjs` D7 约束应用层的状态写入点，种子、迁移及报告测试夹具另行处理。
 - **改期场景**同时导出变更前后 `start_date` / `due_date` / `done_at` 日期 + `today`（R7 起统一 `todos::export_dates(before, after)`，GUI / MCP 共用；避免旧周期报告文件过期）。
 - **勾选 / 完成撤销 / 删除 / 恢复场景**同样走上述集合：删除用 before（after 为空），恢复用 after，完成撤销同时覆盖旧/新 `done_at` 日。
-- MCP 侧写工具调**同一个** `export::markdown::export_after_dates`，失败日志按入口分口径（GUI → `workbench.log`，MCP → stderr）。
+- 桌面与本机 MCP 在提交后复用当前连接执行 `markdown::refresh`。任务变更取前后两份记录，里程碑按达成日期处理删除和恢复。写入日报分节刷新五类报告，其余分节只刷新自身。单文件失败不阻断其他周期，桌面记入 `workbench.log`，本机 MCP 记入 stderr。服务端不写本机派生文件。手动 `export_today` 仍只导出日、周、月。
+- 每份报告的环比只查询上一周期的完成数和分母，不读取上一期的分布和附录。同一任务的开工日、截止日、完成日命中同一周期时，分母只计一次。
 
 ---
 
 ## 7. 前端视图层（概述）
 
 `src-ui/js/views/` 设有 `pano`、`decisions`、`calendar`、`day`、`project`、`board`、`pool`、`report`、`settings` 九个内置视图，另有 `plugin` 只读宿主。待决定位于全景之后。灵感池以随手记为主，可以把问题送到独立的决定视图。日视图由日期导航进入。
-全局单例：`window.App`（状态+路由）、`window.U`（工具）、`window.Views`（视图注册表）、`window.api`（invoke 封装）、`window.Dialog`（应用内对话框）、`window.ICO`（SVG 图标）。
-详见 [`frontend.md`](./frontend.md)。
+`app.js` 创建一个 `workspace.js` 工作区和一个 `catalog.js` 目录。`window.App` 提供导航、查询和刷新。每个页面通过 `App.registerView` 取得自己的模型，跨页协作只读取 `App.readPage(name)` 和 `App.catalog` 的只读数据。`window.Views` 保存视图实例，`window.api` 封装命令调用。
+导航、页面内的整页重绘和外部刷新共用 `runViewRender`，在页面内通过 `App.renderView` 调用。视图先在异步结果返回时检查本页的请求序号或筛选条件，再应用到 DOM 并返回 `true`。失败、推迟渲染或被后发请求取代时，宿主不确认本轮版本。启动目录、外部刷新和手工切换必须保护用户最新的项目选择。详见 [前端约定](./frontend.md)。
 
 ---
 
 ## 8. 扩展点与落地清单
 
-**新增一个领域概念**（例：新增「装备系统」）需改动的文件：
-1. 先在 `data-model.md` 确定字段和迁移规则，再在 `db/migrate.rs` 追加迁移。已有版本保持不变。
-2. `domain/model.rs`：加 DTO；
-3. `domain/<概念>.rs`：加业务函数；
-4. `commands.rs` + `lib.rs`：加命令 + 注册；
-5. `mcp/mod.rs`：加工具（可选）；
-6. `src-ui/js/api.js` + 新视图/视图改造；
-7. 文档同步本文、`commands-api.md` 与 `frontend.md`。MCP 变更同时更新 `mcp-api.md` 并重新生成接口参考候选。
+### 修改业务能力时按影响范围选择入口
+
+| 改动 | 核对位置 | 关键验证 |
+|---|---|---|
+| 增加持久字段 | 先改 [数据模型](./data-model.md)，再追加迁移，核对 DTO、查询、写入及备份恢复 | 新建库、升级、旧备份恢复，旧值无需自动猜测 |
+| 修改领域规则 | 在相应 `domain` 模块处理。读多张表要考虑一致快照，读取后决定是否写入需要同一写事务。归属变化同时核对 `relations.rs` | 两连接并发、同秒写入、重复指令与回滚。失败不得留下待发记录 |
+| 修改同步字段或关系 | 区分本机字段和协议字段，核对 `records.rs`、捕获触发器、合并分组与 `reconcile.rs` | 初次配对、重配、增量、恢复、回执丢失和无关修改能否继续提交 |
+| 增加页面 | 在 `workspace.js` 声明本页的数据、操作和项目筛选范围。在 `index.html` 加入容器与脚本，脚本通过 `App.registerView` 注册 | 用 `workspace-test.mjs` 核对加载顺序和只读接口，用 `closeout-ui-test.mjs` 检查导航和过期响应 |
+| 增加桌面操作 | 选择已有命令模块或按业务单独组织，注册到 `lib.rs`，同步 `api.js` 和 [命令文档](./commands-api.md) | 旧页面操作、未提交的编辑、迟到请求和同版本重试。影响报告时核对提交后刷新 |
+| 增加 MCP 工具 | 业务工具写在 `workbench-mcp/src/tools.rs`，本机工具写在 `src-tauri/src/mcp/mod.rs`。标明读写属性。更新 [MCP 文档](./mcp-api.md)并重新生成接口参考候选 | 工具清单、只读连接、重复请求、参数冲突及失败回滚。仅桌面可用的能力不依靠操作系统名称判断 |
 
 **本地插件**　`domain/plugins.rs` 扫描插件目录并解析 `manifest.json`。默认目录为 `文档/个人工作台/plugins`，可通过 `plugins.dir` 覆盖。侧栏为有效的自装插件添加入口，内置 `hello-world` 示例保留在插件页。选中插件后，`read_plugin_entry` 读取入口 HTML，在受限 `sandbox` iframe 中以 `srcdoc` 加载。
 

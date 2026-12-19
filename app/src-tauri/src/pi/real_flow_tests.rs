@@ -201,11 +201,12 @@ impl RealEnv {
             drop(c);
         }
         let conn = crate::db::raw_connect(&db_path).unwrap();
+        let ctx = crate::db::context(&conn);
 
         stage!("create project/todo/agent in real SQLite");
-        let project = projects::create(&conn, &format!("Fixture {tag}"), "#123456", None).unwrap();
+        let project = projects::create(&ctx, &format!("Fixture {tag}"), "#123456", None).unwrap();
         let todo = todos::create(
-            &conn,
+            &ctx,
             &todos::NewTodo {
                 title: format!("Fixture todo {tag}"),
                 project_id: Some(project.id.clone()),

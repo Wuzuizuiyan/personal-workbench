@@ -243,11 +243,12 @@ impl RealEnv {
             drop(c);
         }
         let conn = crate::db::raw_connect(&db_path).unwrap();
+        let ctx = crate::db::context(&conn);
 
         stage!("seed project/todo/agent");
-        let project = projects::create(&conn, &format!("Recovery {tag}"), "#123456", None).unwrap();
+        let project = projects::create(&ctx, &format!("Recovery {tag}"), "#123456", None).unwrap();
         let todo = todos::create(
-            &conn,
+            &ctx,
             &todos::NewTodo {
                 title: format!("Recovery todo {tag}"),
                 project_id: Some(project.id.clone()),

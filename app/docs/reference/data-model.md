@@ -1,15 +1,17 @@
 # 数据模型与 Schema
 
 > status: active
-> updated: 2026-12-18
+> updated: 2026-12-20
 
 
 > 本文是**数据库结构的唯一事实源**（single source of truth）。
 > 产品文档 §6.2 只保留概念视图并指向本文；`commands-api.md` / `mcp-api.md` 只引用「返回 DTO」，不复制字段表。
-> 权威实现：`src-tauri/src/db/migrate.rs`（DDL）、`src-tauri/src/domain/model.rs`（DTO）、`src-tauri/src/domain/report.rs`（聚合口径）。
+> 迁移、共享数据结构和统计口径分别见 `workbench-core/src/db/migrate.rs`、`workbench-core/src/domain/model.rs`、`workbench-core/src/domain/report.rs`。桌面兼容类型在 `src-tauri/src/domain/model.rs`。
 > 口径若变更，需同步更新本文与产品文档 §4.4。
 >
-> **当前版本 V8**（2026-10-21，Pi 受管宿主 / 审批 / 授权 / 变更序号）：20 张表、34 个显式索引。V1 8 张表原文不变，V2–V8 只含增量 DDL（V2：3 张新表 + ALTER + 回填 + 6 个索引；V3：2 张新表 + ALTER + 3 个索引；V4：1 个 ALTER + 1 个索引；V5：2 张新表 + 2 个 ALTER + 5 个索引；V6：1 个 ALTER；V7：2 个 ALTER + 两类回填；V8：5 张新表 + 3 个 ALTER + 11 个索引 + 旧通道退出回填 + revision 触发器），见 §2.9 起与 §5。V3 = agent harness MVP（`agent-harness.md`）；V4 = 链接文件夹真嵌套（C6）；V5 = 会话通道（sessions/messages，`session-model.md`）；V6 = 里程碑阶段 / 期次列；V7 = 待决定来源 + `done_at` 规范化；V8 = Pi 受管宿主、审批、授权、工具幂等与 revision（`../design/pi-host-integration-contract.md`）。
+> **当前版本 V12**，沿用 V1 至 V9 业务结构，新增同步元数据，见 §2.22。下述 V8 是历史基线。
+>
+> **V8**（2026-10-21，Pi 受管宿主 / 审批 / 授权 / 变更序号）：20 张表、34 个显式索引。V1 8 张表原文不变，V2–V8 只含增量 DDL（V2：3 张新表 + ALTER + 回填 + 6 个索引；V3：2 张新表 + ALTER + 3 个索引；V4：1 个 ALTER + 1 个索引；V5：2 张新表 + 2 个 ALTER + 5 个索引；V6：1 个 ALTER；V7：2 个 ALTER + 两类回填；V8：5 张新表 + 3 个 ALTER + 11 个索引 + 旧通道退出回填 + revision 触发器），见 §2.9 起与 §5。V3 = agent harness MVP（`agent-harness.md`）；V4 = 链接文件夹真嵌套（C6）；V5 = 会话通道（sessions/messages，`session-model.md`）；V6 = 里程碑阶段 / 期次列；V7 = 待决定来源 + `done_at` 规范化；V8 = Pi 受管宿主、审批、授权、工具幂等与 revision（`../design/pi-host-integration-contract.md`）。
 >
 > **编号更注（2026-10-11）**：C6 链接区嵌套迁移先行占用 **V4**；原设计文档（`v4-plan.md` / `session-model.md`）中的会话「V4 迁移」是**未实现的设计**，其迁移编号已整体顺延为 **V5**，以本文 §5 的 `MIGRATIONS` 数组为唯一事实。
 
@@ -25,7 +27,7 @@
 - **统一数据根** `db/mod.rs::data_root`：`WORKBENCH_DATA_DIR` 非空时作为全部**可写派生目录**的根
   （`个人工作台/{skills,plugins,reports,json,backups}`）；未设置时保持原行为 = 平台文档目录。
   skills / plugins / Markdown 导出（含 JSON 导出）全部消费该根——测试只设统一根（再显式指定
-  `WORKBENCH_DB_PATH` 与沙盒 HOME/APPDATA）即可在**首启前**完成 DB / 导出 / skill / 插件种子隔离，
+  `WORKBENCH_DB_PATH` 与沙盒 HOME/APPDATA）即可在**首启前**完成 DB / 导出 / Skill 目录 / 插件种子隔离，
   不先污染真实文档目录再改 settings。`WORKBENCH_DB_PATH` 优先于统一根，供旧测试兼容。
 - **隔离能力探针**（`main.rs --isolation-probe`，2026-10-21）：只解析并打印 `WORKBENCH_ISOLATION_V1`
   与 data_root / db_path / skills / plugins / export 根，**不打开 DB、不建目录、不写文件**。测试脚本
@@ -38,7 +40,7 @@
   PRAGMA journal_mode = WAL;      -- 多进程并发读写
   PRAGMA busy_timeout  = 5000;    -- 写锁等待 5s，兜底并发
   PRAGMA foreign_keys  = ON;      -- 外键约束
-  PRAGMA synchronous   = NORMAL;  -- WAL 下的安全/性能折中
+  PRAGMA synchronous   = FULL;    -- 同步队列和业务修改一起持久提交
   ```
 
 - **初始化入口** `db/mod.rs::open_initialized`：跑迁移 + 默认板块种子，对「多进程同时首建同一新库」的竞态做 **20 次 × 100ms 重试**。GUI / MCP / CLI 三入口共用。
@@ -46,7 +48,7 @@
 
 ---
 
-## 2. 表 DDL（V1 8 张 + V2 3 张 + V3 2 张 + V5 2 张 + V8 5 张 = 20 张；V4 / V6 / V7 只增列不增表）
+## 2. 表 DDL（业务及历史表 22 张，V10–V11 同步元数据 7 张）
 
 > 来源：`db/migrate.rs` 常量 `V1`（§2.1–2.8）、`V2`（§2.9–2.12）、`V3`（§2.13–2.15）、`V4`（§2.16 增量 ALTER）
 > 与 `V5`（§2.17 会话通道批次）、`V6`（§2.18 里程碑阶段列）、`V7`（§2.19 决定来源 + done_at 规范化）、
@@ -388,7 +390,7 @@ UPDATE decisions SET source_kind='note', source_ref=COALESCE(NULLIF(source_ref,'
 - 异常原值**可查看**：GUI `get_migration_report()`（只读、不存在 `{}`）或直接查
   `settings['migration.v7_report']`；运行期 `todos::export_dates` 对同类异常只记日志并跳过该日期，
   不短路今天/其他有效周期。**写操作联动链自 2026-10-21 起为日/周/月/季/年五文件**
-  （`export_after_dates` 内 `export_all_periods_for_date`），变更/撤销/删除都会刷新新旧两套周期；
+  （`export_after_dates` 按周期类型与键去重），变更、撤销、删除都会刷新新旧两套周期。
   `export::markdown::historical_done_at_change_refreshes_all_period_files` 只调用该生产入口，
   用实际文件内容覆盖旧/新五周期回归。
 
@@ -594,7 +596,29 @@ CREATE INDEX idx_tool_recovery_state ON tool_recovery_receipts(state, updated_at
 
 ---
 
-## 3. 索引清单（V1–V7：23 个；V8 新增 11 个 → 34 个；V9 新增 5 个 → 39 个）
+### 2.22 V10–V11 私有工作空间同步
+
+保留全部旧业务表。下表列出新增字段与约束。除序号、游标和开关为 INTEGER 外，其他字段为 TEXT。同步表不触发 `change_revision`。
+
+| 表 | 主键及字段 | 用途 |
+|---|---|---|
+| `sync_state` | id 固定 1，workspace、epoch、device、phase、cursor、capture，V11 增加可空 last_success 及 blocked | 未绑定时无行。配对、启用、暂停和失效状态分开，回放时同一事务临时关闭捕获。last_success 仅在没有未确认项和冲突时更新，blocked 只记录需用户核对的固定错误提示。凭据、服务地址和证书不放在此表 |
+| `sync_dirty` | 联合主键 kind、rid | 九类实体插入或更新时由触发器同事务登记，合并对同一 ID 的连续修改。删除沿用软删除，阻止同步期间直接物理删除 |
+| `sync_base` | 联合主键 kind、rid，rev、body | 正版本保存远端已确认的白名单投影，供客户端合并和服务端核对。版本 0 是本机隔离标记，不作为远端基线。初始 `body` 为隐藏行，恢复并进入发送批次后记下当时的活动投影。若尚无回执又删除，只有重配快照包含同一记录时才把这次删除纳入核对，绝不向没有该记录的空间主动补发删除 |
+| `sync_outbox` | id 固定 1，body | 单个待确认请求。首次发送前冻结请求 ID、已拉取上界 after、预期版本和内容。其后写入仍由 dirty 捕获 |
+| `sync_conflicts` | 联合主键 kind、rid，body | 原始值、候选、服务端版本和原因。基线可前进，未决本地内容可取回。文件链接草稿在 `body.local_file_text_only` 保留原路径是否仅供展示的布尔值，只在本机使用。采纳来源未知的旧草稿时按仅展示处理 |
+| `sync_derived` | decision_id 主键，todo_id | 本机落定决定时，在同一事务记录原决定与派生任务 ID。未配对也记录，确认、离线解绑、完整恢复和重配均保留。冲突时若对端未确认该任务，将最新内容随原决定放入草稿，仅此时移除对应关系。协议 1 不传此表，旧库缺失的来源不可按标题推断。 |
+| `sync_external_links`（V11） | rid 主键，url | 按 ID 和完整地址核对异机文件路径，只作文字展示，解绑仍保留防护。采纳原为异机路径的草稿时在同一事务中恢复标记，明确改到其他本机地址不继承原限制。此表和草稿来源标记均不参与协议投影 |
+
+服务端在同库中单独初始化以下内部表，均不进入跨设备业务数据。协议 1 的提交序号按空间单调递增，代次变更时旧客户端必须重新配对。
+
+- `server_log(seq INTEGER PRIMARY KEY, body TEXT, received_at INTEGER)` 保存每次完整原子提交。received_at 从 V11 记录接收时刻的 UTC 秒数，旧事件为空，排序始终依据 seq。基线和删除标记随对象持久化。
+- `server_receipts(actor, op, digest, result)` 联合主键为身份与操作 ID。保存摘要与原应答，复用 ID 但内容不同则拒绝。
+- `server_devices(id, name, digest, revoked INTEGER, created)` 与 `server_codes(digest, expires INTEGER)` 分别以 id、digest 为主键。只存随机凭据的摘要。管理操作不走 MCP。
+
+只投影项目、板块、里程碑、随手记、决定、待办、报告段落、链接文件夹和链接。字段沿用上文各表，待办排除旧 agent 和会话外键。设备专属设置、审批、提示记录、调试信息、历史私有文件与任何认证材料全部排除。备份为恢复保留同步草稿，恢复不带有效连接。服务端还原时切换代次并撤权。
+
+## 3. 索引清单（V1–V7：23 个；V8 新增 11 个 → 34 个；V9 新增 5 个 → 39 个；V12 新增 1 个 → 40 个）
 
 V1（8 个）：
 
@@ -658,6 +682,15 @@ CREATE INDEX idx_tool_recovery_state ON tool_recovery_receipts(state, updated_at
 ```
 > `WHERE deleted=0` 把软删除行排除在索引外，与全部查询「`deleted=0` 前置」的约定一致。
 
+V12 随手记转化唯一性（桌面和服务端共用）
+
+```sql
+CREATE UNIQUE INDEX idx_decisions_live_source ON decisions(source_note_id)
+  WHERE deleted=0 AND source_note_id IS NOT NULL;
+```
+
+同一来源只允许一条未删除的决定，包含已决定和已放弃。普通无来源决定不受限制。迁移前先检查既有重复。若已有重复，保留每条原始决定和关联任务，建立同名同条件的普通索引与 `guard_decision_source_insert`、`guard_decision_source_update` 两个触发器，阻止新增、改来源或恢复时再产生重复。既有重复须人工核对，不自动删改。旧 JSON 在新建的暂存库完成导入后按同一规则安装约束，避免替换掉已有决定。该版本不改变同步字段或协议版本。
+
 ---
 
 ## 4. 枚举域与取值
@@ -688,7 +721,7 @@ CREATE INDEX idx_tool_recovery_state ON tool_recovery_receipts(state, updated_at
 
 ## 5. 迁移机制
 
-- **版本数组**：`MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8]`（V2 于 2026-10-11 S1 落地；V3 于 2026-10-11 H0 落地；V4 于 2026-10-11 C6 落地；V5 于 2026-10-11 会话通道 S0 落地；V6 于 2026-10-15 宏观里程碑视图 S1 落地；V7 于 2026-10-21 决定来源 + done_at 规范化落地；V8 于 2026-10-21 Pi 宿主/审批/授权/变更序号落地），数组下标 + 1 = 版本号，用 `PRAGMA user_version` 记录当前版本。
+- **版本数组**：`MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12]`（V2 于 2026-10-11 S1 落地；V3 于 2026-10-11 H0 落地；V4 于 2026-10-11 C6 落地；V5 于 2026-10-11 会话通道 S0 落地；V6 于 2026-10-15 宏观里程碑视图 S1 落地；V7 于 2026-10-21 决定来源 + done_at 规范化落地；V8 于 2026-10-21 Pi 宿主/审批/授权/变更序号落地），数组下标 + 1 = 版本号，用 `PRAGMA user_version` 记录当前版本。
 - **V8 批次内容**（`const V8`）：5 张新表（`pi_turns` / `session_grants` / `approval_requests` / `tool_executions` / `change_revision`）+ 3 个 `ALTER TABLE agent_tasks ADD COLUMN`（`execution_session_id` / `approval_id` / `scopes_json`）+ 11 个显式索引（含同待办活动任务唯一约束）+ 旧通道退出回填（旧 agent 停用、旧未完成任务中断、旧未完成消息失败）+ 全部业务表 revision 触发器。无 V1–V7 原文修改。
 - **执行**（`migrate::run`）：逐版本比较 `user_version`，低于版本号的迁移在事务内 `execute_batch` 并更新 `user_version`；幂等（重复执行不报错，有单测 `migrate_idempotent`）。
 - **V2 批次内容**（`const V2`，只含增量 DDL，V1 原文不改）：3 张新表（§2.9–2.11）+ 3 个 `ALTER TABLE ADD COLUMN` + `status` 回填 + 6 个部分索引（§3）。
@@ -715,14 +748,14 @@ CREATE INDEX idx_tool_recovery_state ON tool_recovery_receipts(state, updated_at
 3. **时间戳**：全表带 `created_at` / `updated_at`（`YYYY-MM-DD HH:MM:SS`），每次写更新 `updated_at`。
 4. **外键**：`PRAGMA foreign_keys=ON`；`todos.board_id` / `milestone_id`、`milestones.board_id`、`quick_notes.board_id`、`decisions.board_id` / `source_note_id` 均为外键；V2 起 `todos.project_id → projects(id)`、`link_folders.project_id → projects(id)`、`links.folder_id → link_folders(id)` 亦为外键；V3 起 `todos.assigned_agent_id → agent_roster(id)`、`agent_tasks.todo_id → todos(id)`（可空）、`agent_tasks.agent_id → agent_roster(id)` 亦为外键；V4 起 `link_folders.parent_id → link_folders(id)`（可空，自引用）亦为外键；V5 起 `sessions.agent_id → agent_roster(id)`、`sessions.project_id → projects(id)`（可空）、`sessions.todo_id → todos(id)`（可空）、`messages.session_id → sessions(id)`、`todos.session_id → sessions(id)`（可空，V5 ALTER）、`agent_tasks.session_id → sessions(id)`（可空，V5 ALTER）亦为外键。
 5. **backlog**：`todos.start_date IS NULL`（不另建表）；排期 = `UPDATE start_date`；退回 backlog = `start_date = NULL`。
-6. **同步预留**：uuid 主键 + `updated_at` + `deleted` 三件套——为 P2「基于时间戳的合并同步」预留，P0–P2 不实现。
+6. **同步版本**　跨机顺序按服务端序号，日期用于业务显示，UUID 保留身份，软删除保留删除状态。
 7. **查询纪律**：所有查询带 `WHERE deleted=0`；写入一律参数绑定（无字符串拼接注入面）。
 
 ---
 
-## 7. DTO 清单（`domain/model.rs`，共 42 个）
+## 7. 共享与桌面数据结构
 
-> 全部 derive `Serialize/Deserialize/JsonSchema`——前端 / MCP / Markdown 导出共享同一线格式。
+> 共享模型和桌面兼容模型分别定义在两个包的 `domain/model.rs`。另列的 `WorkFocus` 是 `workbench-core/src/domain/todos/focus.rs` 的查询结果。
 > 输入型结构（`NewTodo` / `NewDecision` / `NewMilestone` / `NewAgent` 等）在各 domain 模块内，不在此列。
 > MCP 专有返回结构（`AgentSummary` / `CancelTaskResult`）定义在 `mcp/mod.rs`——有意不进 model.rs：
 > 它们是接口面的收敛形态（config_json 不下发），不是领域线格式。
@@ -732,7 +765,7 @@ CREATE INDEX idx_tool_recovery_state ON tool_recovery_receipts(state, updated_at
 | `Board` | 板块 | id, name, color, sort_order, manual_progress, archived, created_at, updated_at |
 | `BoardWithProgress` | 板块 + 实时进度 | `#[serde(flatten)] Board` + `pct: i64` + `manual: bool` |
 | `Todo` | 待办 | id, board_id, milestone_id, project_id, title, note, start_date, due_date, done, done_at, status, assigned_agent_id（V3，`#[serde(default)]`）, session_id（V5 S7 析出指针，`#[serde(default)]`）, sort_order, … |
-| `TodoPatch` | 待办局部更新 | title/note `Option<String>`；board_id/milestone_id/project_id/start_date/due_date `Option<Option<String>>`；sort_order。桌面和 MCP 的 `update_todo` 另可传 `expected: Todo`，提供最近读取的完整快照。在同一写事务内比对、更新，字段有变则拒绝本次写入。省略时沿用原调用方式。快照不入库，不增加列。 |
+| `TodoPatch` | 待办局部更新 | `title`、`note` 为 `Option<String>`，`board_id`、`milestone_id`、`project_id`、`start_date`、`due_date` 为 `Option<Option<String>>`，另有 `sort_order`。JSON 省略这五个可空字段或传 `null` 时保留当前值，传 `""` 时清除。桌面 `update_todo` 必须另传 `expected: Todo`，MCP 同名工具允许省略。传入快照时在写事务内逐字段比对，冲突时拒绝写入。快照不入库。 |
 | `TodoPage` | 待办分页返回（GUI 新命令 `list_todos_page`） | `items: Vec<Todo>` + `truncated: bool`（口径同 `list_todos_range`：仅关键词面截断 200） |
 | `DecisionPage` | 待决定分页返回（GUI 新命令 `list_decisions_page`） | `items: Vec<Decision>` + `truncated: bool`（口径同 `decisions::list` 关键词面） |
 | `BoardOpenCount` | 板块未完成计数（GUI 新命令 `list_board_open_counts`） | `board_id: String` + `count: i64`（全部未删除板块含归档；status ∈ todo/doing，排期 + backlog，排除 done/deleted） |
@@ -769,7 +802,8 @@ CREATE INDEX idx_tool_recovery_state ON tool_recovery_receipts(state, updated_at
 | `PiTurnInfo` | Pi 轮次状态（V8） | id, status, error? |
 | `PiGrant` | 会话授权（V8） | scopes: String[]（todos/decisions/reports）, active |
 | `PiApproval` | 审批卡（V8） | id, kind(tool/task), session_id, turn_id?, task_id?, project_id?, todo_id?, agent_id, agent_name, prompt?, tool_name?, arguments?, scopes, status, created_at |
-| `PiExecutionRecovery` | 未恢复执行（V8） | id, turn_id, tool_name, status, error?, created_at |`n| `PiHistory` | 历史详情（V8） | session: PiSessionSummary, messages, turns, grant, pending_approvals, unrecovered_executions: PiExecutionRecovery[] |
+| `PiExecutionRecovery` | 未恢复执行（V8） | id, turn_id, tool_name, status, error?, created_at |
+| `PiHistory` | 历史详情（V8） | session: PiSessionSummary, messages, turns, grant, pending_approvals, unrecovered_executions: PiExecutionRecovery[] |
 | `PiSendResult` | 发送/继续结果（V8） | turn_id, status |
 | `PiTaskSnapshot` | 派发审批快照（V8，存 snapshot_json） | action, agent_id, agent_name, prompt, todo_id?, source_session_id?, project_id?, scopes |
 
@@ -903,7 +937,7 @@ MCP / Pi 工具请求（未明确确认）
 
 ## 11. 完整备份格式与恢复 DTO
 
-本契约不新增业务表；业务 schema 仍为 V9。完整备份及全量 JSON 共用
+业务表沿用 V9，当前迁移版本为 V12。完整备份及全量 JSON 共用
 `workbench-full-backup / format_version=1`，`kind=full|json`。包内 `tables`
 包含全部业务行（包括软删除与旧会话），`database_base64` 是同一冻结快照的 SQLite 副本；
 顶层 `app/schema_version/exported_at/tables` 保持旧 JSON 读取兼容。

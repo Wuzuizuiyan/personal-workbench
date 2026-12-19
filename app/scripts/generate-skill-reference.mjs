@@ -3,7 +3,7 @@
  * 生成「工作台接口参考」候选（参考类 skill）。
  *
  * 来源（缺一不可，全部为真实代码/权威文档）：
- * 1. app/src-tauri/src/mcp/mod.rs —— `#[tool(description=...)]` 声明、`Parameters<T>` 结构体字段、
+ * 1. app/workbench-mcp/src 与 app/src-tauri/src/mcp/mod.rs —— `#[tool(description=...)]` 声明、`Parameters<T>` 结构体字段、
  *    `ResourceTemplate::new(...)` resource 模板（工具签名/字段的唯一事实源）；
  * 2. app/docs/reference/mcp-api.md —— 调用约定、安全模型、resource 说明（权威业务口径）；
  * 3. app/docs/reference/data-model.md —— A 层统计口径、agent_tasks 状态机（权威业务口径）；
@@ -29,7 +29,18 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = path.resolve(HERE, '..', '..');
 export const OUT_REL = 'app/generated/工作台接口参考.md';
-const MCP_REL = 'app/src-tauri/src/mcp/mod.rs';
+// Read the same wire declarations used by the shared and desktop routers.
+// This order preserves the published tool list, irrespective of directory order.
+export const MCP_SOURCES = Object.freeze([
+  'app/workbench-mcp/src/params.rs',
+  'app/workbench-mcp/src/tools.rs',
+  'app/workbench-mcp/src/resources.rs',
+  'app/src-tauri/src/mcp/mod.rs',
+]);
+
+export function readMcpSources(root = DEFAULT_ROOT) {
+  return MCP_SOURCES.map((rel) => read(root, rel)).join('\n');
+}
 const MCP_DOC_REL = 'app/docs/reference/mcp-api.md';
 const DATA_DOC_REL = 'app/docs/reference/data-model.md';
 const SKILL_REL = 'app/templates/工作台接口参考.md';
@@ -73,7 +84,7 @@ function assertSame(label, sourceSet, docSet) {
 }
 
 export function parseTools(source) {
-  const re = /#\[tool\(description\s*=\s*("(?:[^"\\]|\\.)*")\s*\)\]\s*async fn\s+([A-Za-z0-9_]+)\s*\(\s*&self\s*(?:,\s*Parameters\(p\)\s*:\s*Parameters<\s*([A-Za-z0-9_]+)\s*>,?)?\s*\)\s*->\s*Result<\s*Json<\s*([\s\S]*?)\s*>\s*,\s*McpError\s*>/g;
+  const re = /^\s*#\[\s*tool\s*\(\s*description\s*=\s*("(?:[^"\\]|\\.)*")\s*,\s*annotations\(\s*read_only_hint\s*=\s*(?:true|false)\s*\)\s*\)\]\s*async fn\s+([A-Za-z0-9_]+)\s*\(\s*&self\s*(?:,\s*Parameters\(p\)\s*:\s*Parameters<\s*([A-Za-z0-9_]+)\s*>,?)?\s*\)\s*->\s*Result<\s*Json<\s*([\s\S]*?)\s*>\s*,\s*McpError\s*>/gm;
   const tools = [];
   let m;
   while ((m = re.exec(source)) !== null) {
@@ -83,14 +94,19 @@ export function parseTools(source) {
     const returns = m[4].replace(/\s+/g, ' ').trim();
     tools.push({ name, description, paramStruct, returns });
   }
-  const attrs = (source.match(/#\[tool\(description/g) || []).length;
+  const attrs = (source.match(/^\s*#\[\s*tool\b/gm) || []).length;
   if (attrs !== tools.length) {
     throw new Error(
-      `发现 ${attrs} 个 #[tool(description=...)] 声明，但只解析出 ${tools.length} 个；` +
+      `发现 ${attrs} 个 #[tool] 声明，但只解析出 ${tools.length} 个；` +
         '工具声明格式非法或生成器未覆盖新写法，拒绝忽略',
     );
   }
-  if (!tools.length) throw new Error('mcp/mod.rs 未解析到任何工具');
+  if (!tools.length) throw new Error('MCP 源码未解析到任何工具');
+  const names = new Set();
+  for (const { name } of tools) {
+    if (names.has(name)) throw new Error(`MCP 工具重复声明：${name}`);
+    names.add(name);
+  }
   return tools;
 }
 
@@ -285,7 +301,7 @@ function paramSection(structs, tools) {
   const names = [...used.keys()].sort((a, b) => a.localeCompare(b));
   const blocks = names.map((name) => {
     const fields = structs.get(name);
-    if (!fields) throw new Error(`工具参数结构 ${name} 在 mcp/mod.rs 中未定义`);
+    if (!fields) throw new Error(`工具参数结构 ${name} 在 MCP 源码中未定义`);
     const rows = fields.map(
       (f) =>
         `| \`${f.name}\` | \`${escapeCell(f.type)}\` | ${requiredLabel(f)} | ${escapeCell(f.doc || '—')} |`,
@@ -314,7 +330,7 @@ function resourceSection(resources) {
 }
 
 export function buildReference({ root = DEFAULT_ROOT } = {}) {
-  const mcpSource = read(root, MCP_REL);
+  const mcpSource = readMcpSources(root);
   const mcpDoc = read(root, MCP_DOC_REL);
   const dataDoc = read(root, DATA_DOC_REL);
   const skillSource = read(root, SKILL_REL);
@@ -365,7 +381,7 @@ export function buildReference({ root = DEFAULT_ROOT } = {}) {
     '> 面向：所有接入个人工作台 MCP 的 agent（参考类；按需读取，不内联进 prompt）',
     '',
     '> 自动生成，勿手改。生成器：`app/scripts/generate-skill-reference.mjs`。',
-    '> 来源：`app/src-tauri/src/mcp/mod.rs`（`#[tool]` 声明/参数结构/resource 模板）+',
+    '> 来源：`app/workbench-mcp/src/` 和 `app/src-tauri/src/mcp/mod.rs`（`#[tool]` 声明/参数结构/resource 模板）+',
     '> `app/docs/reference/mcp-api.md`（调用约定/安全模型/resource 说明）+',
     '> `app/docs/reference/data-model.md`（统计口径/任务状态机）。',
     `> 溯源：源码 SHA-256 \`${sourceHash}\`（仅溯源；正文含完整签名/字段/口径）。`,

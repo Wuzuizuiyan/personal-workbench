@@ -1,12 +1,12 @@
 /* invoke 唯一封装层：所有 Tauri Commands 调用都经过这里，统一错误提示 */
 window.api = (() => {
   const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
-  const call = async (cmd, args = {}) => {
+  const call = async (cmd, args = {}, quiet = false) => {
     try {
       return await invoke(cmd, args);
     } catch (e) {
       const msg = typeof e === 'string' ? e : (e && e.message) || String(e);
-      U.toast('操作失败：' + msg);
+      if (!quiet) U.toast('操作失败：' + msg);
       throw e;
     }
   };
@@ -30,6 +30,8 @@ window.api = (() => {
     // 日历按可见窗口取数（严格契约：返回数组；projectId 缺省 null 与旧口径一致）
     listCalendarTodos: (from, to, projectId = null) =>
       call('list_calendar_todos', { from, to, projectId }),
+    listCalendarNoteDates: (from, to, projectId = null) =>
+      call('list_calendar_note_dates', { from, to, projectId }),
     // 旧数组接口保持兼容（日历以外的既有调用方继续使用）
     listTodosRange: (from, to, boardId = null, includeBacklog = false, projectId = null, keyword = null) =>
       call('list_todos_range', { from, to, boardId, includeBacklog, projectId, keyword }),
@@ -37,17 +39,22 @@ window.api = (() => {
     listTodosPage: (from, to, boardId = null, includeBacklog = false, projectId = null, keyword = null) =>
       call('list_todos_page', { from, to, boardId, includeBacklog, projectId, keyword }),
     createTodo: (input) => call('create_todo', { input }),
-    updateTodo: (id, patch, expected) => call('update_todo', { id, patch, ...(expected && { expected }) }),
-    toggleTodo: (id) => call('toggle_todo', { id }),
-    setTodoStatus: (id, status) => call('set_todo_status', { id, status }),
-    reorderTodos: (status, ids, boardId = null) => call('reorder_todos', { status, boardId, ids }),
-    deleteTodo: (id) => call('delete_todo', { id }),
+    updateTodo: (id, patch, expected) => call('update_todo', { id, patch, expected }),
+    setTodoStatus: (expected, status) =>
+      call('set_todo_status', { id: expected.id, status, expected }),
+    reorderTodos: (status, tasks, boardId = null) => call('reorder_todos', {
+      status, boardId,
+      order: tasks.map(({ id, board_id, project_id, sort_order }) =>
+        ({ id, board_id, project_id, sort_order })),
+    }),
+    deleteTodo: (expected) => call('delete_todo', { id: expected.id, expected }),
     restoreTodo: (id) => call('restore_todo', { id }),
-    completeTodo: (id, done = true, doneAt = null) => call('complete_todo', { id, done, doneAt }),
+    completeTodo: (expected, done, doneAt = null) =>
+      call('complete_todo', { id: expected.id, done, doneAt, expected }),
     listBacklog: (boardId = null, projectId = null) => call('list_backlog', { boardId, projectId }),
     // 独立计数：与 listBacklog 同口径（含 done；后端统计，前端不得改口径）
     getBacklogCount: (projectId = null) => call('get_backlog_count', { projectId }),
-    scheduleTodo: (id, date) => call('schedule_todo', { id, date }),
+    scheduleTodo: (expected, date) => call('schedule_todo', { id: expected.id, date, expected }),
     // 随手记
     addQuickNote: (date, content, boardId = null, projectId = null) =>
       call('add_quick_note', { date, content, boardId, projectId }),
@@ -96,6 +103,8 @@ window.api = (() => {
     getExportDir: () => call('get_export_dir'),
     setExportDir: (dir) => call('set_export_dir', { dir }),
     backupNow: () => call('backup_now'),
+    // The settings page renders its own inline errors. Background checks stay quiet.
+    workspaceSync: (request) => call('workspace_sync', { request }, true),
     createFullBackup: (destination, kind = null, operationId) =>
       call('create_full_backup', { destination, kind, operationId }),
     previewBackupFile: (path) => call('preview_backup_file', { path }),
@@ -108,12 +117,13 @@ window.api = (() => {
     listProjects: (includeArchived = false) => call('list_projects', { includeArchived }),
     createProject: (name, color, description = null) =>
       call('create_project', { name, color, description }),
-    updateProject: (id, name = null, color = null, description = null) =>
-      call('update_project', { id, name, color, description }),
+    updateProject: (expected, {name = null, color = null, description = null}) =>
+      call('update_project', {id: expected.id, expected, name, color, description}),
     archiveProject: (id, archived) => call('archive_project', { id, archived }),
     deleteProject: (id) => call('delete_project', { id }),
     reorderProjects: (ids) => call('reorder_projects', { ids }),
     // 链接文件夹 / 链接（项目相关）
+    getProjectMaterials: (projectId = null) => call('get_project_materials', { projectId }),
     listLinkFolders: (projectId) => call('list_link_folders', { projectId }),
     createLinkFolder: (projectId, name, parentId = null) =>
       call('create_link_folder', { projectId, name, parentId }),
@@ -122,14 +132,17 @@ window.api = (() => {
     listLinks: (folderId) => call('list_links', { folderId }),
     createLink: (folderId, title, url, note = null) =>
       call('create_link', { folderId, title, url, note }),
-    updateLink: (id, title = null, url = null, note = null) =>
-      call('update_link', { id, title, url, note }),
+    updateLink: (expected, {title = null, url = null, note = null}) =>
+      call('update_link', {id: expected.id, expected, title, url, note}),
     deleteLink: (id) => call('delete_link', { id }),
     restoreLink: (id) => call('restore_link', { id }),
     openLink: (id) => call('open_link', { id }),
     getChangeRevision: () => call('get_change_revision'),
     getMigrationReport: () => call('get_migration_report'),
     // Skill 审校闸门（S 模块；批准只回传 todo_id + fingerprint，内容由 Rust 从库内 note 重读）
+    skillCatalog: () => call('skill_catalog'),
+    proposeSkillTemplate: (name) => call('propose_skill_template', { name }),
+    openSkillsDir: () => call('open_skills_dir'),
     listSkillProposals: () => call('list_skill_proposals'),
     previewSkillRevision: (todoId) => call('preview_skill_revision', { todoId }),
     applySkillRevision: (todoId, fingerprint) =>

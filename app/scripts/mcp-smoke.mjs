@@ -120,6 +120,10 @@ try {
   ok(forbiddenApprovalTools.length === 0,
     `MCP 无批准/授权/agent 名册写工具（实际 ${forbiddenApprovalTools.join(',') || '无'}）`);
   ok(names.length === 42, `工具总数=42（实际 ${names.length}）`);
+  const tools = list.result?.tools || [];
+  ok(tools.every(t => typeof t.annotations?.readOnlyHint === 'boolean') &&
+    tools.filter(t => t.annotations.readOnlyHint).length === 20, '所有工具声明读写类型，桌面共 20 个只读工具');
+  ok(tools.every(t => !t.inputSchema?.properties?.request_id), '桌面工具不注入服务端 request_id');
 
   // 真实空库经 MCP 建立板块，确保新装桌面无需预置种子。
   for (const [name,color] of [['程序','#5b8def'],['美术','#e8833a'],['关卡','#5dbb6a'],['音乐','#a678e3']]) {

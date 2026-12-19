@@ -1,4 +1,4 @@
-/* 插件宿主视图（P2 加载器 hello-world）：把当前选中插件（App.state.pluginId）的入口
+/* 插件宿主视图（P2 加载器 hello-world）：把当前选中插件（model.data.id）的入口
    HTML 渲染进 sandbox iframe。外壳照 design/ui/插件宿主-plugin.html 收口——
    宿主外壳卡片化（.plug-card）+ 标题条（.plug-h：名称 / 版本 / 来源目录 / 重新加载），
    iframe 内嵌统一边框（.plug-frame），安全说明常驻底部（.plug-f），空态专页（.plug-empty，
@@ -12,7 +12,7 @@
    「自包含 HTML」清单口径复杂度不成比例，且样式隔离反而更差。
    已知限制：宿主 CSP（script-src 'self'）沿承到 srcdoc 文档 → 插件内联脚本 v1
    不执行，插件内容以声明式 HTML/CSS 为限（清单 v1 也只声明 .html 入口）。 */
-Views.plugin = (() => {
+window.App.registerView('plugin', (model, App) => {
   // 空态图标与侧栏导航同形（app.js PLUGIN_ICON）：同一个插件在侧栏与本页是同一张脸
   const EMPTY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">'
     + '<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/>'
@@ -23,8 +23,8 @@ Views.plugin = (() => {
   const UNSELECTED_DESC = '从列表选择一个本地插件。添加新插件后，点击重新加载即可查看。';
 
   let ui = null;   // 外壳元素引用（首渲染补齐一次，之后各次 render 只填内容）
+  let displayedPlugin = null;
   let reloadSeq = 0; // 插件重新加载请求代次：连点/离开插件页后旧响应不得刷新新视图
-  let renderSeq = 0; // 插件正文读取代次：旧 read_plugin_entry 不得覆盖新空态/其它插件
 
   function ensureShell() {
     if (ui) return ui;
@@ -88,14 +88,17 @@ Views.plugin = (() => {
     reload.onclick = async () => {
       if (reload.disabled) return;
       const seq = ++reloadSeq;
+      const sameVisit = model.guard();
+      // 旧页的清单即使内容未变，也会替换新页读取正文时持有的插件对象。
+      const current = () => seq === reloadSeq && sameVisit() && model.active();
       reload.disabled = true;
       try {
-        const ok = App.reloadPlugins ? await App.reloadPlugins() : true;
+        const ok = App.reloadPlugins ? await App.reloadPlugins(current) : true;
+        if (!current()) return;
         if (ok === false) {
-          if (seq === reloadSeq) U.toast('插件清单加载失败，可重试');
+          U.toast('插件清单加载失败，可重试');
           return;
         }
-        if (seq !== reloadSeq || App.state.view !== 'plugin') return;
         await App.refreshCurrentView();
       } finally {
         if (seq === reloadSeq) reload.disabled = false;
@@ -145,14 +148,11 @@ Views.plugin = (() => {
     if (!none) {
       const choices=document.createElement('div');
       choices.className='plug-choices';
-      for (const p of App.state.plugins) {
+      for (const p of App.catalog.plugins) {
         const b=document.createElement('button');
         b.type='button';
         b.innerHTML='<b>'+U.esc(p.title)+'</b><small>'+ (p.id==='hello-world'?'内置示例':'v'+U.esc(p.version))+'</small>'+(window.ICO?.right || '');
-        b.onclick=()=>{
-          App.state.pluginId=p.id;
-          App.switchView('plugin');
-        };
+        b.onclick = () => App.openPlugin(p.id);
         choices.appendChild(b);
       }
       wrap.appendChild(choices);
@@ -161,12 +161,19 @@ Views.plugin = (() => {
     empty.appendChild(wrap);
   }
 
-  async function render() {
+  async function render(isCurrent = model.begin()) {
     const s = ensureShell();
-    if (!s) return;
-    const seq = ++renderSeq;
-    const plugins = App.state.plugins || [];
-    const p = plugins.find((x) => x.id === App.state.pluginId);
+    if (!s) return false;
+    const plugins = App.catalog.plugins || [];
+    const p = plugins.find((x) => x.id === model.data.id);
+    // 标题、来源目录和正文必须属于同一份清单。换插件时不能沿用旧 iframe。
+    if (!p || p !== displayedPlugin) {
+      displayedPlugin = null;
+      s.frame.style.display = 'none';
+      if (s.frame.removeAttribute) s.frame.removeAttribute('srcdoc');
+      else s.frame.srcdoc = '';
+      s.empty.style.display = 'none';
+    }
     if (s.title) s.title.textContent = p ? p.title : '插件';
     if (!p) {
       // 空态/未选择仍保留标题条与「重新加载」，否则用户没有恢复路径。
@@ -175,12 +182,9 @@ Views.plugin = (() => {
       s.src.textContent = '';
       s.src.title = '';
       s.head.style.display = '';
-      s.frame.style.display = 'none';
-      if (s.frame.removeAttribute) s.frame.removeAttribute('srcdoc');
-      else if (s.frame.srcdoc) s.frame.srcdoc = '';
       s.empty.style.display = '';
       renderEmpty(plugins.length ? 'unselected' : 'none');
-      return;
+      return true;
     }
     s.name.textContent = p.title;
     s.version.textContent = 'v' + p.version;
@@ -191,15 +195,17 @@ Views.plugin = (() => {
     try {
       html = await api.readPluginEntry(p.id);
     } catch (err) {
-      if (seq !== renderSeq) return; // 旧插件请求失败不得覆盖新页面
+      if (!isCurrent()) return false; // 旧插件请求失败不得覆盖新页面
       throw err;
     }
-    if (seq !== renderSeq || App.state.pluginId !== p.id) return;
+    if (!isCurrent() || model.data.id !== p.id || !App.catalog.plugins.includes(p)) return false;
     s.empty.style.display = 'none';
     s.head.style.display = '';
-    s.frame.style.display = '';
     s.frame.srcdoc = html;
+    displayedPlugin = p;
+    s.frame.style.display = '';
+    return true;
   }
 
   return { init() {}, render };
-})();
+});

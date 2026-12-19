@@ -1,17 +1,17 @@
 //! 完整备份/恢复：一致 SQLite 快照 + Pi 原生/队列 + 工作台管理文件。
 //!
 //! 容器是单个 JSON 包（数据库/二进制以 Base64 编码），不手写 ZIP；所有长度、SHA-256、
-//! 相对路径和格式版本在 manifest 中校验。创建/恢复实际使用 `pi::maintenance` 两阶段
+//! 相对路径和格式版本在 manifest 中校验。创建/恢复实际使用 `db::maintenance` 两阶段
 //! 门闩；恢复先自动完整备份，再 staging + journal + 整包替换，失败/崩溃可回滚。
 //!
 //! 安全边界：只读取显式管理根（Pi sessions/queue、skills、plugins、archives），
 //! 不跟随根或任何子目录/文件链接/reparse，不打包 auth/密钥/日志/缓存/外部链接目标；
 //! 恢复不回写包内旧绝对路径设置，不触碰活动锁文件。
 
-use crate::db;
+use crate::db::{self, maintenance};
 use crate::domain::{plugins, skills};
 use crate::export::markdown::export_root;
-use crate::pi::{maintenance, manager, native, paths};
+use crate::pi::{manager, native, paths};
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use rusqlite::Connection;
@@ -1597,6 +1597,10 @@ fn restore_legacy_json(db_path: &Path, v: &Value) -> anyhow::Result<PathBuf> {
     }
     validate_legacy_json_shape(v, &schema)?;
     c.execute_batch("PRAGMA foreign_keys=OFF;")?;
+    // Only this fresh, private staging database is empty. Install V12 after
+    // loading: OR REPLACE on a unique source would silently erase history.
+    let import = c.unchecked_transaction()?;
+    import.execute_batch("DROP INDEX idx_decisions_live_source;")?;
     if let Some(tables) = v.get("tables").and_then(Value::as_object) {
         for (table, rows) in tables {
             if !table.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
@@ -1634,13 +1638,16 @@ fn restore_legacy_json(db_path: &Path, v: &Value) -> anyhow::Result<PathBuf> {
                     .iter()
                     .map(|c| json_to_sql(&obj[*c]))
                     .collect();
-                c.execute(
-                    &format!("INSERT OR REPLACE INTO \"{table}\" ({names}) VALUES ({marks})"),
+                let insert = if table == "decisions" { "INSERT" } else { "INSERT OR REPLACE" };
+                import.execute(
+                    &format!("{insert} INTO \"{table}\" ({names}) VALUES ({marks})"),
                     rusqlite::params_from_iter(vals),
                 )?;
             }
         }
     }
+    db::migrate::install_decision_source_guard(&import)?;
+    import.commit()?;
     // 旧 JSON 可能在 migrate 到 V9 之后才 INSERT agent_roster，不经过 V8 回填；
     // 必须在这里显式执行旧通道停用语义，避免非 pi 旧 agent 被恢复成 enabled。
     c.execute(
@@ -1942,6 +1949,9 @@ pub fn restore_backup(
             std::process::abort();
         }
         sanitize_settings(&c, &root_set)?;
+        // A restored image is never allowed to resume another installation's connection.
+        // Preserve unsent data and conflicts for review, without a usable device binding.
+        c.execute_batch("DELETE FROM sync_state;")?;
         revoke_and_interrupt(&c, pre_revision)?;
         drop(c);
         // 只有 DB/文件/卫生/撤权/revision 全部成功后才允许 committed；此前崩溃走回滚。
@@ -2467,8 +2477,8 @@ mod tests {
     fn full_package_roundtrip_tables_and_managed_files() {
         let _serial = crate::pi::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (tmp, path, conn) = temp_db();
-        let b = boards::create(&conn, "备份板块", "#112233").unwrap();
-        todos::create(&conn, &todos::NewTodo { title: "备份待办".into(), board_id: Some(b.id), ..Default::default() }).unwrap();
+        let b = boards::create(&crate::db::context(&conn), "备份板块", "#112233").unwrap();
+        todos::create(&crate::db::context(&conn), &todos::NewTodo { title: "备份待办".into(), board_id: Some(b.id), ..Default::default() }).unwrap();
         let dir = tmp.path().join("skills");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("x.md"), b"# skill").unwrap();
@@ -2517,7 +2527,7 @@ mod tests {
     fn restore_roundtrip_replaces_db_and_managed_files_and_bumps_revision() {
         let _serial = crate::pi::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (tmp, path, conn) = temp_db();
-        let board = boards::create(&conn, "恢复前板块", "#111111").unwrap();
+        let board = boards::create(&crate::db::context(&conn), "恢复前板块", "#111111").unwrap();
         let skills = tmp.path().join("managed-skills");
         let plugins = tmp.path().join("managed-plugins");
         let exports = tmp.path().join("managed-exports");
@@ -2545,7 +2555,7 @@ mod tests {
         let created = create_backup(&path, &package, "full", "test", Duration::from_secs(10), None)
             .unwrap();
         // 变更当前状态后恢复，必须回到包内状态。
-        boards::create(&conn, "恢复后新增", "#222222").unwrap();
+        boards::create(&crate::db::context(&conn), "恢复后新增", "#222222").unwrap();
         fs::write(skills.join("keep.md"), b"changed").unwrap();
         fs::write(skills.join("extra.md"), b"extra").unwrap();
         drop(conn);
@@ -2587,6 +2597,32 @@ mod tests {
         assert_eq!(fs::read(plugins.join("bin.dat")).unwrap(), [9u8, 8, 7, 0, 255]);
         assert_eq!(fs::read(archive_dir.join("讨论.md")).unwrap(), b"archive-body");
         assert!(r.change_revision >= 1);
+    }
+
+    #[test]
+    fn legacy_json_preserves_both_note_decisions_and_guards_future_inserts() {
+        let (_tmp, path, _conn) = temp_db();
+        let decision = |id: &str, outcome: &str| serde_json::json!({
+            "id":id,"title":"kept","status":"decided","source_note_id":"note","resolution":outcome,
+            "created_date":"2026-10-01","created_at":"t","updated_at":"t"
+        });
+        let v = serde_json::json!({
+            "schema_version": 1,
+            "tables": {
+                "quick_notes":[{"id":"note","date":"2026-10-01","content":"one","created_at":"t","updated_at":"t"}],
+                "decisions":[decision("a","alpha"),decision("b","beta")]
+            }
+        });
+        let stage = restore_legacy_json(&path, &v).unwrap();
+        let c = db::raw_connect(&stage).unwrap();
+        let mut stmt = c.prepare("SELECT resolution FROM decisions ORDER BY id").unwrap();
+        let outcomes = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap()
+            .collect::<Result<Vec<_>, _>>().unwrap();
+        assert_eq!(outcomes, ["alpha", "beta"]);
+        assert!(c.execute(
+            "INSERT INTO decisions(id,title,source_note_id,created_date,created_at,updated_at)
+             VALUES('c','other','note','d','t','t')", []
+        ).is_err());
     }
 
     #[test]
@@ -2634,7 +2670,7 @@ mod tests {
     fn restore_failure_after_db_replace_rolls_back_db_and_files() {
         let _serial = crate::pi::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (tmp, path, conn) = temp_db();
-        let b = boards::create(&conn, "保留", "#111111").unwrap();
+        let b = boards::create(&crate::db::context(&conn), "保留", "#111111").unwrap();
         let skills = tmp.path().join("rb-skills");
         let plugins = tmp.path().join("rb-plugins");
         let exports = tmp.path().join("rb-exports");
@@ -2659,7 +2695,7 @@ mod tests {
         .unwrap();
         let pkg = tmp.path().join("rb.json");
         let created = create_backup(&path, &pkg, "full", "test", Duration::from_secs(10), None).unwrap();
-        boards::create(&conn, "当前新增", "#222222").unwrap();
+        boards::create(&crate::db::context(&conn), "当前新增", "#222222").unwrap();
         fs::write(skills.join("a.md"), b"new").unwrap();
         drop(conn);
         FAIL_AFTER_DB_REPLACE.store(true, Ordering::SeqCst);
@@ -2855,7 +2891,7 @@ mod tests {
     fn pre_upgrade_backup_uses_legacy_snapshot_and_writes_package() {
         let _serial = crate::pi::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (_tmp, path, conn) = temp_db();
-        boards::create(&conn, "升级前", "#123456").unwrap();
+        boards::create(&crate::db::context(&conn), "升级前", "#123456").unwrap();
         drop(conn);
         let p = pre_upgrade_backup(&path).unwrap();
         assert!(p.is_file());

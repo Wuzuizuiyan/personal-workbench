@@ -1,0 +1,293 @@
+// pre-push 校验 Git 对象。以首次公开版本为边界，不允许混入其他根提交或未审阅路径。
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, copyFileSync } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { root, requireSafe, checkText, checkContent, digest, regular, verifyInputs, verifyInstaller, assetDigest } from './release-guard.mjs';
+
+const base = 'a17dd0cad33070e9035006183060e677e072bacf';
+const repo = 'Wuzuizuiyan/personal-workbench';
+const opts = {cwd:root, windowsHide:true, maxBuffer:64*1024*1024};
+const git = (...args) => execFileSync('git',['--no-replace-objects',...args],opts).toString().trimEnd();
+const head = () => git('rev-parse','HEAD');
+const validId = id => /^[a-f0-9]{40}$/.test(id);
+const approvedAdditions = [
+  'app/scripts/release-guard.mjs','app/scripts/release-assets.json',
+  'app/scripts/publish-check.mjs','app/scripts/release-guard.test.mjs',
+  'app/docs/reference/release.md',
+];
+// 0.4.0 首次提交的新增文件须与已审阅的路径和内容同时匹配。
+// 用户配置、部署工具、实际环境验收脚本都不在此列表中。
+const reviewed040 = new Set([
+  'app/docs/reference/self-hosting.md',
+  'app/scripts/revision-test.mjs',
+  'app/scripts/workspace-test.mjs',
+  'app/scripts/test-shared-rust.mjs',
+  'app/src-ui/css/context-menu.css',
+  'app/src-ui/css/sync.css',
+  'app/src-ui/js/catalog.js',
+  'app/src-ui/js/context-menu.js',
+  'app/src-ui/js/revision.js',
+  'app/src-ui/js/sync.js',
+  'app/src-ui/js/workspace.js',
+  'app/src-tauri/src/commands/materials.rs',
+  'app/src-tauri/src/db/maintenance.rs',
+  'app/src-tauri/src/db/revision.rs',
+  'app/src-tauri/src/desktop.rs',
+  'app/src-tauri/src/export/markdown/refresh.rs',
+  'app/src-tauri/src/mcp/tests.rs',
+  'app/src-tauri/src/sync/engine.rs',
+  'app/src-tauri/src/sync/file_origin.rs',
+  'app/src-tauri/src/sync/mod.rs',
+  'app/src-tauri/src/sync/network.rs',
+  'app/src-tauri/src/sync/pairing.rs',
+  'app/src-tauri/src/sync/reconcile.rs',
+  'app/src-tauri/src/sync/tests.rs',
+  'app/src-tauri/src/sync/tests/file_origin.rs',
+  'app/src-tauri/src/sync/tests/ownership.rs',
+  'app/src-tauri/src/sync/tests/pairing.rs',
+  'app/workbench-core/Cargo.toml',
+  'app/workbench-core/Cargo.lock',
+  'app/workbench-core/src/lib.rs',
+  'app/workbench-core/src/db/clock.rs',
+  'app/workbench-core/src/db/context.rs',
+  'app/workbench-core/src/db/migrate.rs',
+  'app/workbench-core/src/db/mod.rs',
+  'app/workbench-core/src/domain/boards.rs',
+  'app/workbench-core/src/domain/decisions.rs',
+  'app/workbench-core/src/domain/event_stream.rs',
+  'app/workbench-core/src/domain/links.rs',
+  'app/workbench-core/src/domain/milestones.rs',
+  'app/workbench-core/src/domain/mod.rs',
+  'app/workbench-core/src/domain/model.rs',
+  'app/workbench-core/src/domain/overview.rs',
+  'app/workbench-core/src/domain/period.rs',
+  'app/workbench-core/src/domain/projects.rs',
+  'app/workbench-core/src/domain/quick_notes.rs',
+  'app/workbench-core/src/domain/relations.rs',
+  'app/workbench-core/src/domain/report.rs',
+  'app/workbench-core/src/domain/todos.rs',
+  'app/workbench-core/src/domain/todos/focus.rs',
+  'app/workbench-core/src/domain/todos/ordering.rs',
+  'app/workbench-core/src/domain/todos/query.rs',
+  'app/workbench-core/src/markdown.rs',
+  'app/workbench-core/src/records.rs',
+  'app/workbench-core/src/records/protocol_v1.rs',
+  'app/workbench-mcp/Cargo.toml',
+  'app/workbench-mcp/Cargo.lock',
+  'app/workbench-mcp/src/lib.rs',
+  'app/workbench-mcp/src/params.rs',
+  'app/workbench-mcp/src/resources.rs',
+  'app/workbench-mcp/src/tools.rs',
+  'app/server/Cargo.toml',
+  'app/server/Cargo.lock',
+  'app/server/src/admin.rs',
+  'app/server/src/api.rs',
+  'app/server/src/approved.rs',
+  'app/server/src/db.rs',
+  'app/server/src/lib.rs',
+  'app/server/src/main.rs',
+  'app/server/src/mcp.rs',
+  'app/server/src/store.rs',
+  'app/server/src/tool_tx.rs',
+  'app/server/src/transfer.rs',
+  'app/server/tests/independent.py',
+  'app/server/tests/resilience.rs',
+  'app/server/tests/tool_policy.rs',
+]);
+const reviewed040Hash = '54469105d3f3908edae3cca017ba73079b16adeeb6ffc4096bc5ce04be94603e';
+function verifyFirst040(tree) {
+  const files = tree.filter(f => reviewed040.has(f.name));
+  if (!files.length) return false;
+  const bytes = readBlobs([...new Set(files.map(f => f.id))]);
+  const entries = files.map(({name, id}) => {
+    const text = bytes.get(id).toString('utf8').replace(/\r\n/g, '\n');
+    return name + ' ' + digest(Buffer.from(text));
+  });
+  requireSafe(files.length === reviewed040.size &&
+    digest(Buffer.from(entries.sort().join('\n'))) === reviewed040Hash,
+    '新增文件与 0.4.0 已复核源码不一致');
+  return true;
+}
+export function validatePath(name, allowed) {
+  requireSafe(allowed.has(name) && !/(?:^|\/)(?:\.env(?:\.|$)|\.git(?:\/|$)|\.codex\/|[.]workbuddy\/|[.]kimi-code\/|AGENTS?(?:\.override)?\.md$|MEMORY\.md$|mcp\.json$)|^skills\/|\.(?:db|sqlite3?|log|key|pem|pfx|pdb|exe|zip)$/i.test(name),
+    '非公开清单路径 ' + name);
+}
+function readTree(ref) {
+  return git('ls-tree','-rz',ref).split('\0').filter(Boolean).map(line=>{
+    const m = /^100(?:644|755) blob ([a-f0-9]{40})\t([^\r\n\t]+)$/.exec(line);
+    requireSafe(m, '禁止链接、子模块或特殊文件名');
+    return { id:m[1], name:m[2] };
+  });
+}
+function readBlobs(ids) {
+  const map = new Map();
+  if (!ids.length) return map;
+  const raw = execFileSync('git',['--no-replace-objects','cat-file','--batch'],{...opts,input:ids.join('\n')+'\n'});
+  let pos=0;
+  for(const id of ids) {
+    const end=raw.indexOf(10,pos);
+    const [hash,type,size]=raw.toString('ascii',pos,end).split(' ');
+    requireSafe(end>pos && hash===id && type==='blob' && Number(size)<=16*1024*1024, '对象异常或文件过大');
+    pos=end+1;
+    map.set(id,raw.subarray(pos,pos+Number(size)));
+    pos+=Number(size)+1;
+  }
+  return map;
+}
+function checkMetadata(id) {
+  const data = git('cat-file','-p',id);
+  checkText('提交或标签说明',data);
+  const authors = data.split('\n\n')[0].split('\n').filter(l=>/^(author|committer|tagger) /.test(l));
+  for (const a of authors) requireSafe(/<[^<>\s]+@(?:users\.noreply\.github\.com|noreply\.github\.com)>/.test(a), '请为公开提交使用 GitHub 隐私邮箱');
+}
+export function verifyHistory(refs) {
+  requireSafe(git('rev-parse','--is-shallow-repository')==='false', '请在完整公开仓库中核对历史');
+  const tips = [];
+  for(const ref of refs) {
+    requireSafe(validId(ref), '无效提交');
+    let id = ref;
+    while(git('cat-file','-t',id)==='tag') {
+      checkMetadata(id);
+      id = git('cat-file','-p',id).split('\n')[0].slice(7);
+      requireSafe(validId(id),'未知标签对象');
+    }
+    requireSafe(git('cat-file','-t',id)==='commit','只能推送提交及其标签');
+    tips.push(id);
+  }
+  if (!tips.length) return;
+  const rows = git('rev-list','--reverse','--parents',...tips).split('\n');
+  requireSafe(rows.filter(r=>!r.includes(' ')).join()===base,'请使用独立的公开仓库，禁止上传开发历史');
+  const original = readTree(base);
+  const allowed = new Set([...original.map(x=>x.name), ...approvedAdditions, ...reviewed040]);
+  const binary = new Map(original.filter(x=>/\.(png|ico)$/.test(x.name)).map(x=>[x.name,x.id]));
+  const contains040 = new Set();
+  const checked = new Set();
+  const assetHashes = new Map();
+  for(const row of rows) {
+    const [id, ...parents] = row.split(' ');
+    if(id===base) continue;
+    checkMetadata(id);
+    const tree = readTree(id);
+    if (parents.some(p => contains040.has(p)) || verifyFirst040(tree)) contains040.add(id);
+    const changed = tree.filter(f=>!checked.has(f.name+'@'+f.id));
+    for(const {name,id:blob} of changed) {
+      validatePath(name, allowed);
+      if(binary.has(name)) requireSafe(binary.get(name)===blob, '图片已更改，须先人工检查像素、元数据和来源 ' + name);
+    }
+    const blobs = readBlobs([...new Set(changed.map(f=>f.id))]);
+    for(const f of changed) {
+      checkContent(f.name,blobs.get(f.id));
+      assetHashes.set(f.id, assetDigest(f.name,blobs.get(f.id)));
+      checked.add(f.name+'@'+f.id);
+    }
+    // 首次引入检查前的过渡提交也会查路径、正文和元数据。
+    if (id !== '4958617aa30ab5e5d5b25e3aedf20278a444ba9f') {
+      const byPath = new Map(tree.map(f => [f.name,f.id]));
+      const policy = byPath.get('app/scripts/release-assets.json');
+      requireSafe(policy, '提交缺少发行清单');
+      const digests = JSON.parse(readBlobs([policy]).get(policy));
+      const embedded = tree.filter(f=>/^app\/(?:templates|src-ui|generated|src-tauri\/(?:icons|capabilities))\/|^plugins\/hello-world\/|^app\/src-tauri\/(?:tauri\.conf\.json|build\.rs)$/.test(f.name));
+      requireSafe(embedded.length === Object.keys(digests).length && embedded.length>0, '提交资源数量与清单不符');
+      for(const f of embedded) requireSafe(assetHashes.get(f.id)===digests[f.name], '提交含未经复核资源 '+f.name);
+    }
+  }
+  console.log('公开历史检查通过，新增提交数',rows.length-1);
+}
+function remoteSlug(url) {
+  const m=/^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)\s*(?:\.git)?$/i.exec(url);
+  requireSafe(m, '仅允许已登记的 GitHub 仓库地址');
+  return m[1];
+}
+function checkDestination(url) {
+  requireSafe(remoteSlug(url).toLowerCase()===repo.toLowerCase(),'目标不是登记的公开仓库');
+}
+export function pushTips(stdin) {
+  const tips = [];
+  for (const row of stdin.trim().split(/\r?\n/).filter(Boolean)) {
+    const parts = row.split(' ');
+    requireSafe(parts.length===4 && validId(parts[1]) && validId(parts[3]),'无法解析待推送引用');
+    checkText('分支或标签',parts[2]);
+    requireSafe(/^refs\/(heads|tags)\//.test(parts[2]),'只允许上传分支和标签');
+    if (!/^0+$/.test(parts[1])) tips.push(parts[1]);
+  }
+  return tips;
+}
+function installHook() {
+  const configured = spawnSync('git',['config','--get','core.hooksPath'],opts);
+  requireSafe(configured.status===1,'已配置其他钩子目录，请先合并检查，保留原钩子');
+  const dir = resolve(root,git('rev-parse','--git-path','hooks'));
+  const hook = join(dir,'pre-push');
+  const remote = remoteSlug(git('remote','get-url','--push','origin'));
+  const mode = remote.toLowerCase()===repo.toLowerCase() ? 'pre-push' : 'private-push ' + remote;
+  const script = '#!/bin/sh\nset -eu\nexec node app/scripts/publish-check.mjs '+mode+' "$2"\n';
+  mkdirSync(dir,{recursive:true});
+  if(existsSync(hook)) requireSafe(regular(hook).toString()===script, '已有其他 pre-push，未覆盖');
+  else writeFileSync(hook,script,{flag:'wx',mode:0o755});
+  console.log('本地 pre-push 已启用',mode.split(' ')[0]);
+}
+function privatePush(expected, url) {
+  requireSafe(remoteSlug(url)===expected && expected.toLowerCase()!==repo.toLowerCase(),'禁止把私有历史推送到其他仓库');
+  const visibility = execFileSync('gh',['repo','view',expected,'--json','visibility','--jq','.visibility'],opts).toString().trim();
+  requireSafe(visibility==='PRIVATE','未确认远端为私有仓库，已停止推送');
+}
+
+// 上传只接收本次从干净公开提交重新构建的两个固定文件，不接收任意目录或通配符。
+function cleanPublic() {
+  checkDestination(git('remote','get-url','--push','origin'));
+  requireSafe(!git('status','--porcelain','--untracked-files=normal'), '公开工作区有未提交文件');
+  const id = head();
+  verifyHistory([id]);
+  verifyInputs();
+  return id;
+}
+function prepare(upload) {
+  const id=cleanPublic();
+  const app=join(root,'app');
+  const cfg=JSON.parse(regular(join(app,'src-tauri/tauri.conf.json')));
+  const tag='v'+cfg.version;
+  requireSafe(/^v\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(tag) &&
+    process.arch==='x64' && process.platform==='win32', '仅支持 Windows x64 发行包');
+  function verifyRemoteTag() {
+    const result = execFileSync('gh',['api','repos/'+repo+'/commits/refs/tags/'+tag,'--jq','.sha'],opts).toString().trim();
+    requireSafe(result===id,'远端发布标签与本地提交不同，禁止上传');
+  }
+  if(upload) verifyRemoteTag();
+  const run = (...args)=>execFileSync(process.execPath,args,{cwd:app,stdio:'inherit',windowsHide:true});
+  run('scripts/generate-skill-reference.mjs','--check');
+  run('scripts/build-consistency.test.mjs');
+  run('scripts/release-guard.test.mjs');
+  run('scripts/build-review.mjs','--installer');
+  requireSafe(cleanPublic()===id, '构建期间源码发生变化');
+  const target = resolve(app,process.env.CARGO_TARGET_DIR || 'src-tauri/target','release');
+  const folder=mkdtempSync(join(target,'publish-'));
+  const name='workbench-'+cfg.version+'-x64-setup.exe';
+  const setup=join(folder,name), sums=join(folder,'SHA256SUMS.txt');
+  copyFileSync(join(target,'bundle/nsis',cfg.productName+'_'+cfg.version+'_x64-setup.exe'),setup);
+  const hash=verifyInstaller(setup,join(target,'workbench.exe'));
+  const checksum=hash+'  '+name+'\n';
+  writeFileSync(sums,checksum,{flag:'wx'});
+  if(upload) {
+    verifyRemoteTag();
+    requireSafe(digest(regular(setup))===hash && regular(sums).toString()===checksum, '上传内容发生变化');
+    execFileSync('gh',['release','upload',tag,setup,sums,'--repo',repo],{...opts,stdio:'inherit'});
+  }
+  console.log(upload?'已上传':'已核对，未上传',folder);
+}
+if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta.url) {
+  const [task, ...args]=process.argv.slice(2);
+  switch(task) {
+    case 'install': installHook(); break;
+    case 'private-push': privatePush(...args); break;
+    case 'pre-push': {
+      checkDestination(args[0]);
+      const tips=pushTips(readFileSync(0,'utf8'));
+      if(tips.length) verifyHistory(tips);
+      break;
+    }
+    case 'source': cleanPublic(); break;
+    case 'prepare': prepare(false); break;
+    case 'upload': prepare(true); break;
+    default: throw new Error('未知的发布检查操作');
+  }
+}

@@ -135,7 +135,8 @@ mod tests {
     #[test]
     fn prompt_assembly_shape() {
         let conn = crate::db::test_conn();
-        let board = boards::create(&conn, "开发", "#5b8def").unwrap();
+        let ctx = crate::db::context(&conn);
+        let board = boards::create(&ctx, "开发", "#5b8def").unwrap();
         let agent = agents::create_legacy_for_test(
             &conn,
             &agents::NewAgent {
@@ -147,7 +148,7 @@ mod tests {
         )
         .unwrap();
         let todo = todos::create(
-            &conn,
+            &ctx,
             &todos::NewTodo {
                 title: "打磨跳跃手感".into(),
                 note: Some("参考 Celeste".into()),
@@ -170,7 +171,7 @@ mod tests {
             &agents::NewAgent { name: "Plain".into(), kind: "cli".into(), ..Default::default() },
         )
         .unwrap();
-        let todo2 = todos::create(&conn, &todos::NewTodo { title: "x".into(), ..Default::default() }).unwrap();
+        let todo2 = todos::create(&ctx, &todos::NewTodo { title: "x".into(), ..Default::default() }).unwrap();
         let p2 = build_dispatch_prompt(&conn, &todo2, &agent2);
         assert!(!p2.contains("【角色】"));
         assert!(!p2.contains("【备注】"));
@@ -185,6 +186,7 @@ mod tests {
     #[test]
     fn dispatch_promotes_session_source() {
         let conn = crate::db::test_conn();
+        let ctx = crate::db::context(&conn);
         let agent = agents::create_legacy_for_test(
             &conn,
             &agents::NewAgent { name: "Kimi".into(), kind: "cli".into(), ..Default::default() },
@@ -203,7 +205,7 @@ mod tests {
 
         // 会话内析出的待办（GUI 手动提升 / agent 经 MCP 自建同一张指针）
         let extracted = todos::create(
-            &conn,
+            &ctx,
             &todos::NewTodo { title: "砍规模出原型".into(), session_id: Some(sid.clone()), ..Default::default() },
         )
         .unwrap();
@@ -215,7 +217,7 @@ mod tests {
         assert!(task.prompt.contains("评估 Boss 战规模"), "会话标题随标注: {}", task.prompt);
 
         // 普通待办：无标注、指针 NULL
-        let plain = todos::create(&conn, &todos::NewTodo { title: "日常维护".into(), ..Default::default() }).unwrap();
+        let plain = todos::create(&ctx, &todos::NewTodo { title: "日常维护".into(), ..Default::default() }).unwrap();
         todos::assign_agent(&conn, &plain.id, Some(&agent.id)).unwrap();
         let p = build_dispatch_prompt(&conn, &plain, &agent);
         assert!(!p.contains("【会话来源】"));

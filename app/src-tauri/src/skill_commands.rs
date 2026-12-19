@@ -18,13 +18,59 @@ fn conn(state: &State<AppState>) -> Result<db::GuardedConnection, String> {
     db::connect(&state.db_path).map_err(|e| e.to_string())
 }
 
+/// 只读目录。帮助和示例不会作为用户的 Skill 暴露给外部客户端。
+#[derive(serde::Serialize)]
+pub struct SkillCatalog {
+    help: &'static [(&'static str, &'static str)],
+    templates: &'static [(&'static str, &'static str)],
+}
+
+#[tauri::command]
+pub fn skill_catalog(window: tauri::WebviewWindow) -> Result<SkillCatalog, String> {
+    crate::desktop::require_main_window(&window)?;
+    Ok(SkillCatalog {
+        help: skills::HELP,
+        templates: skills::TEMPLATES,
+    })
+}
+
+#[tauri::command]
+pub fn propose_skill_template(
+    window: tauri::WebviewWindow,
+    state: State<AppState>,
+    name: String,
+) -> Result<String, String> {
+    crate::desktop::require_main_window(&window)?;
+    skills::propose_template(&*conn(&state)?, &name).map_err(|e| e.to_string())
+}
+
+/// 仅打开设置里解析出的本机目录，调用方不能指定路径。
+#[tauri::command]
+#[allow(deprecated)]
+pub fn open_skills_dir(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<AppState>,
+) -> Result<(), String> {
+    crate::desktop::require_main_window(&window)?;
+    let root = skills::skills_root(&*conn(&state)?);
+    skills::target::check_root(&root).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    skills::target::check_root(&root).map_err(|e| e.to_string())?;
+    let real = root.canonicalize().map_err(|e| e.to_string())?;
+    let path = crate::commands::shell_open_path(&real)?;
+    tauri_plugin_shell::ShellExt::shell(&app)
+        .open(path, None)
+        .map_err(|e| e.to_string())
+}
+
 /// 待审 skill 提案列表（仅未完成待办里的有效 note；note 非法者静默跳过）。
 #[tauri::command]
 pub fn list_skill_proposals(
     window: tauri::WebviewWindow,
     state: State<AppState>,
 ) -> Result<Vec<skills::proposal::SkillProposalSummary>, String> {
-    crate::pi::commands::require_workbench_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     skills::proposal::list(&*conn(&state)?).map_err(|e| e.to_string())
 }
 
@@ -35,7 +81,7 @@ pub fn preview_skill_revision(
     state: State<AppState>,
     todo_id: String,
 ) -> Result<skills::proposal::SkillProposalPreview, String> {
-    crate::pi::commands::require_workbench_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     skills::proposal::preview(&*conn(&state)?, &todo_id).map_err(|e| e.to_string())
 }
 
@@ -47,7 +93,7 @@ pub fn apply_skill_revision(
     todo_id: String,
     fingerprint: String,
 ) -> Result<skills::store::SkillApplyOutcome, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     skills::store::apply(&*conn(&state)?, &todo_id, &fingerprint).map_err(|e| e.to_string())
 }
 
@@ -57,7 +103,7 @@ pub fn recover_skill_transactions(
     window: tauri::WebviewWindow,
     state: State<AppState>,
 ) -> Result<Vec<skills::store::SkillRecoveryReport>, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     skills::store::recover(&*conn(&state)?).map_err(|e| e.to_string())
 }
 
@@ -67,7 +113,7 @@ pub fn ensure_skill_reference_proposal(
     window: tauri::WebviewWindow,
     state: State<AppState>,
 ) -> Result<skills::proposal::ReferenceProposalOutcome, String> {
-    crate::pi::commands::require_main_window(&window)?;
+    crate::desktop::require_main_window(&window)?;
     skills::proposal::ensure_reference_proposal(&*conn(&state)?, REFERENCE_CANDIDATE)
         .map_err(|e| e.to_string())
 }

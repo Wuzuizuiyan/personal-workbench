@@ -99,7 +99,7 @@ window.Find = (() => {
         tasks.value.truncated || decisions.value.truncated || notes.value.length>=500 ? '结果较多，请缩小搜索范围' : '';
       const q=kw.toLowerCase();
       groups = {
-        project:App.state.projects.filter(p=>[p.name,p.description].some(s=>s?.toLowerCase().includes(q)))
+        project:App.catalog.projects.filter(p=>[p.name,p.description].some(s=>s?.toLowerCase().includes(q)))
           .map(p=>item(p.name,p.archived?'已归档':'项目概览',()=>App.openProject(p.id))),
         board:result(tasks,t=>item(t.title,context(t)+' · '+states[t.status],()=>TaskPanel.open(t))),
         note:result(notes,n=>item(n.content,context(n)+' · '+n.date,()=>Capture.note(n))),

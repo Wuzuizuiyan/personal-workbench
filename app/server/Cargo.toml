@@ -1,0 +1,39 @@
+[package]
+name = "workbench-server"
+version = "0.4.0"
+edition = "2021"
+publish = false
+
+# The default executable uses Unix sockets and private directories. The
+# domain, HTTP router, MCP and replication store also run in portable tests.
+[features]
+default = ["unix-service"]
+unix-service = []
+
+[[bin]]
+name = "workbench-server"
+path = "src/main.rs"
+required-features = ["unix-service"]
+
+[dependencies]
+workbench-core = { path = "../workbench-core" }
+workbench-mcp = { path = "../workbench-mcp" }
+anyhow = "1"
+axum = "0.8"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["clock"] }
+hyper-util = { version = "0.1", features = ["server-auto","tokio","service"] }
+rmcp = { version = "=3.5.1", features = ["server","macros","transport-io"] }
+rusqlite = { version = "0.32", features = ["bundled","backup","functions","hooks"] }
+rustls-pemfile = "2"
+serde_json = "1"
+sha2 = "=0.10.9"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring","tls12"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true

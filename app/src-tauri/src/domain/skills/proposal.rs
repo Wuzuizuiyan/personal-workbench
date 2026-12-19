@@ -1,4 +1,4 @@
-//! Skill 修订提案（最终批准计划 §4）：复用 `todo.note` 内的**严格 JSON**，不新增表。
+//! Skill 修订提案：复用 `todo.note` 内的**严格 JSON**，不新增表。
 //!
 //! 固定字段（缺一/多一/类型不符即拒绝，`serde(deny_unknown_fields)`）：
 //! ```json
@@ -216,7 +216,7 @@ pub fn create(
         None => None,
     };
     super::super::todos::create(
-        conn,
+        &crate::db::context(conn),
         &super::super::todos::NewTodo {
             title: format!("Skill 修订：{} {}", t.stem, p.version),
             note: Some(note),
@@ -551,7 +551,7 @@ pub fn ensure_reference(
     })
 }
 
-/// 语义化别名（供集成方按最终批准计划命名调用）；行为与 `ensure_reference` 完全一致。
+/// 语义化别名；行为与 `ensure_reference` 完全一致。
 pub fn ensure_reference_proposal(
     conn: &Connection,
     candidate: &str,
@@ -696,7 +696,7 @@ mod tests {
     #[test]
     fn project_scope_and_version_audit() {
         let (conn, tmp) = setup();
-        let p = super::super::super::projects::create(&conn, "星屑旅人", "#c2843a", None).unwrap();
+        let p = super::super::super::projects::create(&crate::db::context(&conn), "星屑旅人", "#c2843a", None).unwrap();
         let content = "# Skill：项目规矩\n\n> name: 项目规矩\n> class: 约定类\n> scope: 星屑旅人\n> version: v0.1\n> status: active\n> updated: 2026-10-21\n> inject: always\n\n## 用途\n\n项目规矩。\n";
         let todo = create(
             &conn,
@@ -710,6 +710,8 @@ mod tests {
         let pv = preview(&conn, &todo.id).unwrap();
         assert!(pv.is_new);
         assert_eq!(pv.scope, "星屑旅人");
+        // 预览新提案不得在批准前写入目标文件。
+        assert!(!tmp.path().join("skills/projects/星屑旅人/项目规矩.md").exists());
         // 版本与 target 头部不一致 → 拒绝
         assert!(create(&conn, "v0.2", "projects/星屑旅人/项目规矩.md", content, "x").is_err());
     }
