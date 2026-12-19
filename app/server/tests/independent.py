@@ -130,18 +130,26 @@ def exercise(root, binary):
         row["row"]["note"]="客户端补充"
         op={"op":str(uuid.uuid4()),"rows":[row],"after":snap["space"]["cursor"]}
         http("operations",{**op,"after":0},expected=409)
-        # Cut the client's connection without consuming any of the reply.
-        raw=HTTPSConnection(addr,timeout=10,context=ssl.create_default_context(cafile=env["WORKBENCH_CERT"]))
-        raw.request("POST","/v1/operations",body=json.dumps({**bind,"data":op}).encode(),
-                    headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
-        raw.close()
-        ack=None
-        for _ in range(50):
+        assert http("receipt",dict(op=op["op"]))["receipt"] is None
+        # A disconnect can cancel the request before the handler sees it.
+        # Mirror the desktop protocol: check first, retry the identical op
+        # only if missing, then recover the committed result by its receipt.
+        def send_and_drop(wait_for_headers):
+            ctx=ssl.create_default_context(cafile=env["WORKBENCH_CERT"])
+            with contextlib.closing(HTTPSConnection(addr,timeout=10,context=ctx)) as raw:
+                raw.request("POST","/v1/operations",body=json.dumps({**bind,"data":op}).encode(),
+                            headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"})
+                if wait_for_headers:
+                    # Confirm acceptance without consuming the result body.
+                    with raw.getresponse() as accepted:
+                        assert accepted.status == 200, ("operations", accepted.status)
+
+        send_and_drop(False)
+        ack=http("receipt",dict(op=op["op"]))["receipt"]
+        if ack is None:
+            send_and_drop(True)
             ack=http("receipt",dict(op=op["op"]))["receipt"]
-            if ack:
-                break
-            time.sleep(.04)
-        assert ack and ack["op"]==op["op"]
+        assert ack and ack["op"]==op["op"] and ack["seq"]==snap["space"]["cursor"]+1
         assert http("operations",op)==ack
         assert http("receipt",dict(op=op["op"]))["receipt"]==ack
         http("operations",dict(op=str(uuid.uuid4()),rows=[row]),expected=409)
