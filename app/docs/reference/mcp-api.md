@@ -1,13 +1,20 @@
 # MCP Server 接口参考
 
 > status: active
-> updated: 2026-12-20
+> updated: 2026-12-21
 
 本文工具和资源属于个人工作台 `--mcp`。另有独立入口 `--team-mcp <委托编号>`，仅包含 team_snapshot、team_material 和 team_change 三项团队工具。它不载入个人资源和工具，也不能用个人插件权限代替委托。使用方式见[团队资料、工作流与 AI 委托](./team-materials.md)。
 
 ## 本机工作空间操作
 
 `workspace_team` 仅接受工作台主窗口调用。`list_desktop_operations` 不列出这条命令，`desktop_query`、`desktop_action` 和本地扩展均不能借此取得成员会话、读团队快照或代成员写入。个人同步授权与团队授权分开，详见[团队接口](./team-api.md)。
+
+个人 MCP 可以协助接入团队。先用 `list_desktop_operations` 确认当前连接支持以下两项操作。
+
+- 调用 `desktop_query({"action":"team_connection"})` 查看本机登录。`status` 取 `signed_in`、`signed_out`、`expired` 或 `unavailable`。返回 `signed_in`、UTC 格式的 `expires_at` 和下一步提示 `next`，无法核实的字段为 `null`。查询不联网、不清理过期登录，`server_verified` 固定为 `false`。服务器是否接受登录须在团队页查看。
+- 需要本人操作时，可用 `desktop_action({"action":"open_team","params":{"server":"https://team.example:9466"}})` 申请打开团队页。可省略 `server`，填写时限 HTTPS 根地址。每次申请都由本人在主窗口确认。`awaiting_user` 表示仍在等待，用 `desktop_query` 的 `review_status` 按 `request_id` 回查。`completed` 仅表示打开了页面。地址只预填未登录时的空白栏，保留现有输入和登录。
+
+团队地址核对、论坛登录和按项目委托 AI 均由本人完成。项目授权后，使用「我的 AI 授权」提供的独立 `--team-mcp` 参数。个人 MCP 不接收团队令牌。
 
 桌面端初始化的 `serverInfo` 以 `personal-workbench` 和工作台本身的版本识别连接。检查外部流程时，分别确认客户端可见的工具、已批准的扩展、本项目的规则和这项工作的执行编号。状态摘要优先列出可维护执行的扩展，最多列三份。完整授权清单使用 `list_plugin_extensions`。若旧连接看不到插件操作，先刷新工具清单或重连，再读取原任务。启用状态不能证明客户端实际执行过流程。
 

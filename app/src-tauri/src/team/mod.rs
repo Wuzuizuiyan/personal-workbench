@@ -33,6 +33,80 @@ pub(crate) fn private_root() -> Option<std::path::PathBuf> {
     dirs::data_local_dir().map(|p| p.join("WorkBench.Team.Private.v1"))
 }
 
+/// The personal MCP process can report a local expiry only. Do not construct
+/// the desktop client here: active() would clear expired sessions and grants.
+pub(crate) fn local_connection(db_path: &Path) -> Value {
+    connection_status(&Vault::system(db_path))
+}
+
+fn connection_status(vault: &Vault) -> Value {
+    let unavailable = || {
+        json!({"status":"unavailable","signed_in":null,"expires_at":null,
+            "server_verified":false,"next":"无法核实本机登录，请本人在工作台的团队页检查系统凭据和登录状态。"})
+    };
+    let session = match vault.get() {
+        Err(_) => return unavailable(),
+        Ok(None) => {
+            return json!({"status":"signed_out","signed_in":false,"expires_at":null,
+                "server_verified":false,"next":"可申请 open_team，由本人核对团队地址并前往论坛登录。"})
+        }
+        Ok(Some(s)) => s,
+    };
+    let Ok(expiry) = chrono::DateTime::parse_from_rfc3339(&session.expires_at) else {
+        return unavailable();
+    };
+    if Uuid::parse_str(&session.epoch).is_err()
+        || portal::origin(&session.server, false).is_err()
+        || [&session.token, &session.member_id, &session.team_id]
+            .iter()
+            .any(|s| s.trim().is_empty() || s.len() > 512 || s.chars().any(char::is_control))
+    {
+        return unavailable();
+    }
+    let expiry = expiry.with_timezone(&chrono::Utc);
+    let active = expiry > chrono::Utc::now();
+    let (status, next) = if active {
+        ("signed_in", "本机登录尚未到期。可申请 open_team，由本人在团队页联网核实。AI 访问还需本人按项目授权并单独连接 --team-mcp。")
+    } else {
+        (
+            "expired",
+            "本机登录已过期。可申请 open_team，由本人重新登录论坛。",
+        )
+    };
+    json!({"status":status,"signed_in":active,"expires_at":expiry.to_rfc3339(),
+        "server_verified":false,"next":next})
+}
+
+/// A reviewed address must be the literal HTTPS origin shown to the user.
+/// Reject implicit scheme fixes, escaped hosts, shortened IPs and paths that
+/// a URL parser might silently collapse to the root. No DNS lookup here.
+pub(crate) fn is_review_origin(server: &str) -> bool {
+    let Ok(origin) = portal::origin(server, false) else {
+        return false;
+    };
+    let Some(authority) = origin.strip_prefix("https://") else {
+        return false;
+    };
+    let raw = server.strip_suffix('/').unwrap_or(server);
+    if authority.ends_with(":0")
+        || !(raw.eq_ignore_ascii_case(&origin)
+            || raw.eq_ignore_ascii_case(&format!("{origin}:443")))
+    {
+        return false;
+    }
+    if authority.starts_with('[') {
+        return true; // The URL parser has validated the bracketed IPv6 address.
+    }
+    let host = authority.split(':').next().unwrap_or_default();
+    host.len() <= 253
+        && host.split('.').all(|part| {
+            (1..=63).contains(&part.len())
+                && !part.starts_with('-')
+                && !part.ends_with('-')
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        })
+}
+
 #[derive(Serialize, Debug)]
 pub struct Error {
     pub code: &'static str,

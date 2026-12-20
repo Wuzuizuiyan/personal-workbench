@@ -89,6 +89,137 @@ fn desktop_catalog_covers_user_operations_but_not_the_review_channel() {
 }
 
 #[tokio::test]
+async fn team_desktop_boundaries_reject_bad_input_before_creating_a_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("test.db");
+    assert!(!operations::validate("team_connection", &json!({}), false).unwrap());
+    assert!(operations::validate("team_connection", &json!({}), true).is_err());
+    assert!(operations::validate("open_team", &json!({}), false).is_err());
+    for name in [
+        "team_snapshot",
+        "team_material",
+        "team_change",
+        "workspace_team",
+    ] {
+        for write in [true, false] {
+            assert!(operations::validate(name, &json!({}), write).is_err());
+        }
+    }
+    for server in [
+        "https://team.invalid",
+        "https://team.invalid:443/",
+        "https://192.0.2.1:20443",
+        "https://[2001:db8::1]:9443/",
+    ] {
+        assert!(operations::validate("open_team", &json!({"server":server}), true).unwrap());
+    }
+    let mut invalid = vec![
+        json!({"server":null}),
+        json!({"server":42}),
+        json!({"server":{"url":"https://team.invalid"}}),
+        json!({"approved":true}),
+        json!({"login":true,"server":"https://team.invalid"}),
+        json!({"epoch":"sample","token":"sample"}),
+        json!({"request":{"action":"snapshot"}}),
+        json!({"change":{"op":"task_update"}}),
+    ];
+    for bad in [
+        "",
+        " ",
+        "https:team.invalid",
+        "https:///team.invalid",
+        "http://127.0.0.1:48736",
+        "http://team.invalid",
+        "file:///team",
+        "https://member@team.invalid",
+        "https://@team.invalid",
+        "https://team.invalid/oauth",
+        "https://team.invalid/..",
+        "https://team.invalid/x/../",
+        "https://team.invalid//",
+        "https://team.invalid?login",
+        "https://team.invalid/#login",
+        "https://team.invalid\n",
+        " https://team.invalid",
+        "https://team.invalid\\",
+        "https://%74eam.invalid",
+        "https://team.invalid:0",
+        "https://team.invalid:65536",
+        "https://127.1",
+        "https://0177.0.0.1",
+        "https://team..invalid",
+        "https://-bad.invalid",
+        "https://ｔeam.invalid",
+    ] {
+        invalid.push(json!({"server":bad}));
+    }
+    for params in invalid {
+        assert!(operations::validate("team_connection", &params, false).is_err());
+        let request = DesktopCallParams {
+            action: "open_team".into(),
+            params: Some(params.clone()),
+        };
+        assert!(
+            operations::call(db.clone(), request, true).await.is_err(),
+            "{params}"
+        );
+    }
+    assert_eq!(review::exchange(&db, None, None).unwrap(), Value::Null);
+}
+
+#[tokio::test]
+async fn open_team_through_personal_mcp_always_waits_for_a_separate_local_decision() {
+    // The test build suppresses GUI launch. Never approve or run an action here.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workbench.db");
+    drop(db::open_initialized(&path).unwrap());
+    let (mut io, handle) = start(WorkbenchMcp::new(path.clone(), None)).await;
+    let mut ids = Vec::new();
+    for (n, params) in [json!({"server":"https://team.invalid:9443/"}), json!({})]
+        .into_iter()
+        .enumerate()
+    {
+        let seq = 2 + 3 * n as i32;
+        let response = rpc(
+            &mut io,
+            seq,
+            "tools/call",
+            json!({"name":"desktop_action","arguments":{"action":"open_team","params":params}}),
+        )
+        .await;
+        let pending = &response["structuredContent"]["result"];
+        let id = pending["request_id"].as_str().unwrap();
+        assert!(uuid::Uuid::parse_str(id).is_ok());
+        assert_eq!(
+            pending,
+            &json!({"request_id":id,"status":"awaiting_user","expires_in_seconds":600})
+        );
+        assert_eq!(
+            review::exchange(&path, None, None).unwrap(),
+            json!({"request_id":id,"action":"open_team","params":params,"context":null})
+        );
+        assert!(review::exchange(&path, Some(id), Some("completed")).is_err());
+        let status = json!({"name":"desktop_query","arguments":{
+            "action":"review_status","params":{"request_id":id}}});
+        for (offset, expected) in [(1, "awaiting_user"), (2, "declined")] {
+            if expected == "declined" {
+                review::exchange(&path, Some(id), Some("declined")).unwrap();
+            }
+            let read = rpc(&mut io, seq + offset, "tools/call", status.clone()).await;
+            assert_eq!(
+                read["structuredContent"]["result"],
+                json!({"request_id":id,"status":expected})
+            );
+        }
+        assert!(review::exchange(&path, Some(id), Some("running")).is_err());
+        ids.push(id.to_owned());
+    }
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(review::exchange(&path, None, None).unwrap(), Value::Null);
+    stop(io, handle).await;
+}
+
+#[tokio::test]
 async fn project_index_links_roundtrip_through_the_transport() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("wb.db");

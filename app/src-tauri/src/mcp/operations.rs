@@ -52,6 +52,7 @@ const QUERIES: &[&str] = &[
     "preview_backup_file path",
     "list_backups",
     "review_status request_id",
+    "team_connection",
     "plugin_settings id expected",
     "workspace_sync action details?",
     "get_preferences",
@@ -96,6 +97,7 @@ const ACTIONS: &[&str] = &[
 ];
 
 const REVIEW: &[&str] = &[
+    "open_team server?",
     "open_plugins_dir",
     "open_link id",
     "open_skills_dir",
@@ -209,6 +211,8 @@ pub(super) fn catalog() -> Value {
         "create_full_backup 可传正整数 operation_id 供同一连接查进度、取消等待。list_backups 列出本机完整包，预览和恢复请传其 path，恢复还需预览的 package_sha256。",
         "插件 expected 取 inspect_plugin_extension 的 fingerprint。保存设置传当前 revision 和 request {id,values}。Skill 的 fingerprint 来自 preview_skill_revision。",
         "workspace_sync 的 params.action 在查询时取 status、preview、conflicts 或 verify。发起变更可用 pair(address,name，票据由本人填写)、confirm(preview)、pause、resume、run、resolve(token,choice,patch?)、detach(offline?,keep_local?)。",
+        "team_connection 无参数，仅看当前工作区本机登录和期限。status 为 signed_in、signed_out、expired 或 unavailable。server_verified 始终为 false，未联网核实权限或服务。个人 MCP 不能读取团队内容或使用成员身份。",
+        "open_team 申请打开团队页。server 可省略，或填写 HTTPS 根地址，如 https://team.example:9466。主窗口本人确认后，未登录时只预填空白地址，已有登录不切换。completed 仅表示已打开页面，核对、论坛登录及按项目授权 AI 均由本人操作。团队 AI 另接 --team-mcp。",
         "review 为 true 时由工作台展示申请。仅本人能确认。用 desktop_query 的 review_status 传 request_id 回查，超时或不明确时先核对实际状态，不重复执行。"
     ]})
 }
@@ -266,6 +270,14 @@ pub(super) fn validate(action: &str, p: &Value, write: bool) -> Result<bool> {
             "缺少参数 {key}"
         );
     }
+    if action == "open_team" {
+        if let Some(server) = p.get("server") {
+            ensure!(
+                server.as_str().is_some_and(crate::team::is_review_origin),
+                "server 请填写 HTTPS 根地址，仅含协议、主机和可选端口"
+            );
+        }
+    }
     if action == "workspace_sync" {
         let mode = p["action"].as_str().unwrap_or("");
         ensure!(
@@ -294,6 +306,9 @@ pub(super) fn validate(action: &str, p: &Value, write: bool) -> Result<bool> {
 fn execute(db: &Path, action: &str, p: &Value, write: bool) -> Result<Value> {
     if validate(action, p, write)? {
         return review::submit(db, action, p);
+    }
+    if action == "team_connection" {
+        return Ok(crate::team::local_connection(db));
     }
     match action{
         "plugin_inventory"|"list_plugin_records"|"read_plugin_record"|"plugin_receipt"=>return extensions::read_user_data(db,action,p),

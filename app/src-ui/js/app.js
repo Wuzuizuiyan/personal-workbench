@@ -506,6 +506,17 @@ window.App = (() => {
       recover_skill_transactions: ['继续处理上次中断的工作方法修订', '只处理工作台已登记的未完成写入。', () => api.recoverSkillTransactions()],
     };
     if (Object.hasOwn(fixed, action)) return fixed[action];
+    if (action === 'open_team') {
+      const current = workspace.guard();
+      return ['打开团队页',
+        '保留当前账号和已填写的地址。未登录时，申请中的地址只能填入空白栏。请自行核对服务、登录论坛和决定是否授权 AI。',
+        async () => {
+          if (!current() || window.TaskPanel?.isOpen()) throw Error('页面已变化，请先完成当前编辑。');
+          // Keep in-flight sign-in and unsubmitted forms intact on an already open team page.
+          if (workspace.route.view !== 'team' && !await switchView('team')) throw Error('团队页未能打开。');
+          Views.team.prefillAddress(p.server);
+        }, {申请预填的团队服务地址: p.server || '未提供'}];
+    }
     if (action === 'set_plugin_extension' || action === 'plugin_settings') {
       const v = await api.inspectPluginExtension(p.id);
       if (!v.fingerprint || v.fingerprint !== p.expected) throw Error('插件已改变，请重新核对');
@@ -630,7 +641,7 @@ window.App = (() => {
       }
       dialog?.remove();
       reviewing = false;
-      if (outcome === 'completed') {
+      if (outcome === 'completed' && item.action !== 'open_team') {
         await loadPlugins();
         await refreshCurrentView();
       }

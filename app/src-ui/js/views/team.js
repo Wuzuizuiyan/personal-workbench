@@ -52,6 +52,14 @@ window.App.registerView('team',(model,App)=>{
     root()?.replaceChildren();
   }
   const replace=html=>{root().innerHTML=html;};
+  // A reviewed address is a suggestion for the empty form only. The user
+  // submits the form to contact the server and separately chooses to log in.
+  function prefillAddress(server) {
+    if(!server||!model.active()||T.session||T.error||busy||attempting)return;
+    const input=U.$('team-connect')?.elements.server;
+    if(!input||input.disabled||input.value)return;
+    input.value=loginServer=server;
+  }
   function entrance(msg='',inspect=null) {
     const card=inspect?
       `<h2>核对团队和论坛</h2><p>${esc(inspect.team_name)}</p>
@@ -68,11 +76,13 @@ window.App.registerView('team',(model,App)=>{
     replace(`<section class="team-intro"><div class="team-emblem">${ICO.team}</div>${card}
       ${msg?warning(msg):''}</section>`);
     const form=U.$('team-connect');
+    if(form)form.elements.server.oninput=()=>{loginServer=form.elements.server.value;};
     if(form)form.onsubmit=async e=>{
       e.preventDefault();
       if(busy)return;
       const seq=++signin;
       loginServer=form.elements.server.value.trim();
+      form.elements.server.disabled=true;
       form.querySelector('button').disabled=true;
       try{
         const info=await T.inspect(loginServer);
@@ -472,7 +482,8 @@ window.App.registerView('team',(model,App)=>{
   function leave() {
     clearTimeout(timer);
     close();
-    if(attempting){++signin;attempting=false;T.cancel().catch(()=>{});}
+    ++signin;
+    if(attempting){attempting=false;T.cancel().catch(()=>{});}
     root().replaceChildren();
   }
   async function render(current=model.begin()) {
@@ -495,5 +506,5 @@ window.App.registerView('team',(model,App)=>{
     if(!await App.switchView('team')||!T.isCurrent(wanted)||ctx?.project?.id!==pid)return;
     if(id&&ctx.byId.has(id))taskDetail(ctx.byId.get(id));
   }
-  return {init,render,leave,locate};
+  return {init,render,leave,locate,prefillAddress};
 });

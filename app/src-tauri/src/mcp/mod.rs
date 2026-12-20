@@ -190,7 +190,7 @@ impl Local {
     }
 
     #[tool(
-        description = "读取桌面数据，例如全景、日历、项目资料、插件与备份预览。先读 list_desktop_operations 查看 action 与 params。不能写入",
+        description = "读取桌面数据，例如全景、日历、项目资料、插件与备份预览。team_connection 仅看本机团队登录和期限，不联网。先读 list_desktop_operations 查看 action 与 params。不能写入",
         annotations(read_only_hint = true)
     )]
     async fn desktop_query(
@@ -201,7 +201,7 @@ impl Local {
     }
 
     #[tool(
-        description = "按 list_desktop_operations 的 action 和 params 整理、撤销、导出或发起本机操作。涉及覆盖、授权或设备绑定时由用户在工作台确认。awaiting_user 不是成功，用 desktop_query 的 review_status 回查",
+        description = "按 list_desktop_operations 的 action 和 params 整理、撤销、导出或发起本机操作。open_team 申请打开团队页，可预填 HTTPS 根地址，登录仍由本人完成。打开团队页、覆盖、授权和设备绑定需本人确认。awaiting_user 表示等待，用 desktop_query 的 review_status 回查",
         annotations(read_only_hint = false)
     )]
     async fn desktop_action(
@@ -439,6 +439,7 @@ impl ServerHandler for WorkbenchMcp {
              报告 A 层为程序实时聚合，B 层只追加不覆盖。\
              内置助理已经停用。新工作请用 create_decision 或 create_todo 记录，历史助理任务只能查询或取消。\
              整理、备份、设置和本机确认见 list_desktop_operations。开工或接手读 workbench://status，用 desktop_query 的 discover 按需查资料和工具，核对相关说明与授权。\
+             团队接入先用 desktop_query 的 team_connection 查看本机登录期限，需要打开页面可用 desktop_action 的 open_team 申请。本人自行登录并按项目授权，团队 AI 使用独立 --team-mcp。\
              已启用插件时先读说明，接手已有工作先恢复原记录。缺少 plugin_query 或 plugin_action 时重新读取 tools/list，必要时重连，未核实前不要重复开工或声称已执行。{additions}"),
         )
     }

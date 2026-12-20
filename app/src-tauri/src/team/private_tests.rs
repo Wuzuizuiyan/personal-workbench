@@ -12,6 +12,109 @@ fn session() -> Session {
         expires_at: (Utc::now() + Span::hours(1)).to_rfc3339(),
     }
 }
+
+#[test]
+fn personal_mcp_reports_only_local_expiry_without_mutating_the_session() {
+    fn check(s: Option<Session>, status: &str, signed_in: Option<bool>) {
+        let mut vault = Vault::temporary();
+        vault.set(s.clone()).unwrap();
+        let expires = s.as_ref().filter(|_| signed_in.is_some()).map(|v| {
+            chrono::DateTime::parse_from_rfc3339(&v.expires_at)
+                .unwrap()
+                .with_timezone(&Utc)
+                .to_rfc3339()
+        });
+        let result = connection_status(&vault);
+        let next = result["next"].as_str().unwrap();
+        assert!(next.contains("本人"));
+        if status == "signed_in" {
+            assert!(next.contains("--team-mcp"));
+        }
+        assert_eq!(
+            result,
+            json!({"status":status,"signed_in":signed_in,"expires_at":expires,
+                   "server_verified":false,"next":next})
+        );
+        if let Some(v) = &s {
+            for field in [&v.token, &v.server, &v.epoch, &v.member_id, &v.team_id] {
+                assert!(field.is_empty() || !next.contains(field.as_str()));
+            }
+        }
+        assert_eq!(connection_status(&vault), result);
+        assert_eq!(json!(vault.get().unwrap()), json!(s));
+    }
+    check(None, "signed_out", Some(false));
+    let mut s = session();
+    s.expires_at = (Utc::now() + Span::hours(1))
+        .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
+        .to_rfc3339();
+    check(Some(s), "signed_in", Some(true));
+    let mut expired = session();
+    expired.expires_at = (Utc::now() - Span::hours(1)).to_rfc3339();
+    check(Some(expired), "expired", Some(false));
+    for (field, value) in [
+        ("expires_at", "invalid date"),
+        ("server", "http://local.invalid"),
+        ("epoch", "invalid session"),
+        ("token", ""),
+        ("team_id", ""),
+        ("member_id", ""),
+    ] {
+        let mut broken = json!(session());
+        broken[field] = json!(value);
+        check(
+            Some(serde_json::from_value(broken).unwrap()),
+            "unavailable",
+            None,
+        );
+    }
+}
+
+#[tokio::test]
+async fn delegated_mcp_cannot_open_the_desktop_or_read_personal_connection() {
+    // Both the grant and the credential store are synthetic in this test.
+    let grant = Uuid::new_v4().to_string();
+    delegations::synthetic(
+        "https://local.invalid".into(),
+        "test-only".into(),
+        grant.clone(),
+    )
+    .unwrap();
+    let list = agent::rpc(
+        &grant,
+        &json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+    )
+    .await
+    .unwrap();
+    let mut names: Vec<_> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["team_change", "team_material", "team_snapshot"]);
+    for (tool, action) in [
+        ("desktop_query", "team_connection"),
+        ("desktop_action", "open_team"),
+        ("workspace_team", "status"),
+    ] {
+        let answer = agent::rpc(
+            &grant,
+            &json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+            "params":{"name":tool,"arguments":{"action":action,"params":{}}}}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer["result"]["isError"], true);
+        let body: Value =
+            serde_json::from_str(answer["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["code"], "input");
+    }
+    assert!(delegations::load(&grant).is_ok());
+    delegations::clear_invalid(&grant);
+}
+
 fn isolated(root: &Path, workspace: &str, s: &Session) -> Client {
     let mut vault = Vault::temporary();
     vault.set(Some(s.clone())).unwrap();

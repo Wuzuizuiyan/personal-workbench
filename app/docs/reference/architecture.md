@@ -1,7 +1,7 @@
 # 架构与模块边界
 
 > status: active
-> updated: 2026-12-20
+> updated: 2026-12-21
 
 
 > **0.7.0**　工作台只有主窗口 `main`。外部 AI 经独立的 `--mcp` 入口查询和维护业务。桌面保留提醒、托盘、变更同步及备份，不启动内置助理、会话窗口、模型执行队列或模型凭据服务。
@@ -41,6 +41,8 @@
 | 同步管理 | `--sync-admin` | `sync::maintenance_cli()` | 本机操作员从标准输入提交一次设备管理请求。不提供业务写入或冲突正文读取 |
 | 演示数据 | `--seed-demo` | `workbench_lib::seed_demo_cli()` | 注入《星屑旅人》演示数据后退出 |
 | 隔离探针 | `--isolation-probe` | `main.rs` 最早分支 | 只打印 `WORKBENCH_ISOLATION_V1` + 解析根；不打开 DB、不写文件（测试能力闸） |
+
+个人 MCP 的 `team_connection` 仅在本机读取登录是否有效及到期时间，不联网确认令牌，不返回成员、团队或凭据。`open_team` 经主窗口逐次确认后走正常导航，仅可建议 HTTPS 根地址。核对地址、登录和项目授权由本人在团队页完成。详见 [MCP 接口](./mcp-api.md)。
 
 启用 `desktop-review` 编译特性时，隔离探针额外报告 `WORKBENCH_REVIEW_V1`。其他启动模式会在接触数据库、备份或日志之前检查入口版本、数据根目录、数据库、Pi 与 WebView2 目录。缺失或不匹配时返回 78。正式构建默认关闭此特性。隔离验收包使用 [trial-launch.mjs](../../scripts/trial-launch.mjs) 为 sample 和 empty 分开提供环境。样例仅在新目录中经 MCP 创建，重开时保留用户修改。
 

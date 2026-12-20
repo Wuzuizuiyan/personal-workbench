@@ -50,6 +50,7 @@ const approvedAdditions = [
   'app/docs/reference/team-service.md',
   'app/scripts/decision-actions-test.mjs',
   'app/scripts/decision-actions-ui.mjs',
+  'app/scripts/team-connection-test.mjs',
   'app/scripts/team-decision-application-test.mjs',
   'app/scripts/team-desktop-fixture.mjs',
   'app/scripts/team-desktop-test.mjs',
