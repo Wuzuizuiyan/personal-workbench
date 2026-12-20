@@ -19,7 +19,7 @@ static PREVIEWS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 const MAX_PREVIEWS: usize = 2;
 
 /// Guard 必须随 spawn_blocking 闭包移动到真实工作结束；UI future 被丢弃不会释放 BUSY。
-struct OpGuard(u64);
+pub(crate) struct OpGuard(u64);
 
 impl Drop for OpGuard {
     fn drop(&mut self) {
@@ -32,7 +32,7 @@ impl Drop for OpGuard {
     }
 }
 
-fn begin_op(id: u64) -> Result<(OpGuard, Arc<AtomicBool>), String> {
+pub(crate) fn begin_op(id: u64) -> Result<(OpGuard, Arc<AtomicBool>), String> {
     if id == 0 {
         return Err("operationId 不能为 0".into());
     }
@@ -51,7 +51,7 @@ fn begin_op(id: u64) -> Result<(OpGuard, Arc<AtomicBool>), String> {
     Ok((OpGuard(id), cancel))
 }
 
-fn cancel_op(operation_id: u64) -> Result<(), String> {
+pub(crate) fn cancel_op(operation_id: u64) -> Result<(), String> {
     let op = OPERATION
         .lock()
         .map_err(|_| "备份操作状态锁中毒".to_string())?;
@@ -160,6 +160,10 @@ pub fn backup_progress(
     operation_id: u64,
 ) -> Result<Option<BackupProgress>, String> {
     crate::desktop::require_main_window(&window)?;
+    progress(operation_id)
+}
+
+pub(crate) fn progress(operation_id: u64) -> Result<Option<BackupProgress>, String> {
     let op = OPERATION
         .lock()
         .map_err(|_| "备份操作状态锁中毒".to_string())?;

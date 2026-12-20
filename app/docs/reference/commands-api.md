@@ -4,9 +4,9 @@
 > updated: 2026-12-20
 
 
-> **当前源码 · 主窗口 102 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
+> **当前源码 · 主窗口 103 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
 > 业务命令在 `commands.rs` 和 `commands/materials.rs`，跨进程修订号在 `desktop.rs`，Skill 审校在 `skill_commands.rs`，备份恢复在 `backup_commands.rs`。仅创建 `main` 窗口。
-> 0.3.0 已移除助理、会话窗、模型配置、授权和派发命令。外部 AI 的 45 个工具与 9 个资源见 [MCP 接口](./mcp-api.md)。
+> 0.3.0 已移除助理、会话窗、模型配置、授权和派发命令。外部 AI 的 49 个工具与 9 个资源见 [MCP 接口](./mcp-api.md)。
 > 前端封装：`src-ui/js/api.js`（所有 `invoke` 都经此层，统一错误提示）。
 > 返回的 DTO 字段见 [`data-model.md §7`](./data-model.md)。
 > `scripts/static-check.mjs` D8 核对注册表、Rust 命令、`api.js` 与下方现行表格。折叠的旧签名仅用于对应历史版本的代码。
@@ -24,7 +24,7 @@
 
 ---
 
-## 2. 分组索引（13 组 / 102 个）
+## 2. 分组索引（13 组 / 103 个）
 
 | 组 | 数量 | 命令 |
 |---|---|---|
@@ -39,10 +39,10 @@
 | 项目（V2） | 6 | list_projects, create_project, update_project, archive_project, delete_project, reorder_projects |
 | 链接文件夹 / 链接（V2） | 11 | get_project_materials, list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link |
 | 本机插件和授权 | 6 | plugin_settings, list_plugins, read_plugin_entry, inspect_plugin_extension, set_plugin_extension, open_plugins_dir |
-| 跨进程同步 | 1 | get_change_revision |
+| 跨进程同步及本人确认 | 2 | get_change_revision, review_mcp_action |
 | Skill 修订闸门（V8，仅 GUI） | 8 | skill_catalog, propose_skill_template, open_skills_dir, list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
 
-> 表内 102 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
+> 表内 103 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
 > 全景双模式新增 1 个：`get_pano_gantt`（时间条：42 天窗口待办跨度 + 里程碑按板块分组，见 §3.7）。
 > D2 S1 宏观里程碑视图（2026-10-15）新增 1 个：`get_pano_macro`（全景第三模式 `macro`：方向（板块）泳道 × 里程碑节点；无参、窗口策略内置（默认 12 月档）；**不消费项目过滤**，见 §3.7 尾注）。同批 `update_milestone` 扩可选 `phase` 入参（阶段 / 期次，V6 列，见 §3.6）。
 > 全景首屏重构（2026-10-14）新增 1 个：`list_todos_for_day`（日视图口径对外读口，全景「最近几天」未做/要做(今天) 区块消费，见 §3.2）。
@@ -206,7 +206,7 @@
 
 > `export_report` 支持全部五种周期（季/年导出到 `reports/{quarterly,yearly}/`）；`export_today` 只导出今日「日报 + 周报 + 月报」三文件（手动今日导出，不等于写操作联动链）；**写操作联动链自 2026-10-21 起为日/周/月/季/年五文件**（`export_after_dates`，见 [`architecture.md`](./architecture.md)）。`set_export_dir` 空串报错；`seed_demo` 已注入过时报错。
 > `get_migration_report`（2026-10-21）：GUI 只读 V7 迁移报告，普通用户可查看规范化明细与不可解析原值；不存在返回 `{}`；**不**借此开放 MCP settings 全读面。
-> `set_setting` 将持久化偏好交给 `domain/settings.rs` 的 REGISTRY 校验。`ui.launch` 仅接受 `off`、`window`、`tray`，由 `startup.rs` 操作当前用户的工作台登录项。`get_setting` 对该项另可返回 `unavailable` 或 `conflict`。MCP 只读。
+> `set_setting` 将持久化偏好交给 `domain/settings.rs` 的 REGISTRY 校验。`ui.launch` 仅接受 `off`、`window`、`tray`，由 `startup.rs` 操作当前用户的工作台登录项。`get_setting` 对该项另可返回 `unavailable` 或 `conflict`。MCP 更改此项需本人在本机确认。
 > `export_all_json`（兼容旧 GUI 返回 `String`）：可信 main 窗口校验后 `spawn_blocking` 调 `export_all_snapshot`，与完整备份共用一致快照/维护门，导出全部业务表（含软删除行）到 `{export_dir}/json/`；旧 `export_all(conn)` 只留测试/兼容，不再生产接线。
 > `workspace_sync` 限可信主窗口，阻塞操作在后台线程执行。request.action 可取 status、pair、preview、confirm、run、verify、pause、resume、conflicts、resolve、detach。基本参数见[自托管说明](./self-hosting.md)。配对信息只在提交时传入，不记录到设置。预览的 details 请求只对主窗口返回具体差异及文件路径。conflicts 返回修改前、本机、远端和派生草稿。resolve 必须带最新核对 token，choice 可为 remote、local 或 merge，合并时 patch 仅接受指定文字字段。绑定状态下先检查服务器最新进度，草稿已变则拒绝。
 >
@@ -241,16 +241,16 @@
 | `update_link` | `id: String, expected: Link, title?, url?, note?: Option<String>` | `Link` | 原始快照必传，写锁内校验修改字段。`null` 保留最新值 | `api.updateLink` |
 | `delete_link` | `id: String` | `()` | — | `api.deleteLink` |
 | `restore_link` | `id: String` | `Link` | — | `api.restoreLink` |
-| `open_link` | `id: String` | `()` | — | `api.openLink` |
+| `open_link` | `id: String, expected_url?: String` | `()` | — | `api.openLink` |
 
 概览传空项目，返回所有有效项目（含归档）的顶层目录，链接数组为空。详情传项目 ID，在同一读快照内取该项目有效文件夹、链接和跨设备路径标识。按 `folder_id` 分组，不依赖数组下标对应。其他设备的本地路径会标为 `text_only`。实际打开时按当前 URL 重新核对。
 
-桌面新建、修改和删除文件夹或链接时，六个写命令先在写事务里反查当前项目。项目已归档时拒绝操作，避免旧窗口提交到只读项目。归档不影响资料读取和 `restore_link` 撤销。本检查仅限桌面交互，不改变同步回放或外部接口。
+桌面新建、修改和删除文件夹或链接时，六个写命令先在写事务里反查当前项目。项目已归档时拒绝操作，避免旧窗口提交到只读项目。归档不影响资料读取和 `restore_link` 撤销。MCP 的桌面操作复用这里的检查。
 
 > 「链接文件夹」= 项目页左列「**项目相关**」区块的文件夹（C6 改名；V2 时是分组链接列表，**V4/C6 起真嵌套树**：`parent_id`，≤3 层、不跨项目、父链不成环——守卫在 `domain/links.rs::check_parent`）；链接优先，只存标题 + URL + 备注，不抓 favicon。
 > 校验：URL 仅支持 `http/https/file`（≤2048 字符，scheme 白名单在 domain 层收口，`javascript:` 等永远拒绝），标题非空；文件夹下还有链接**或子文件夹**时拒绝删除文件夹。
 > `restore_link`（批 3，C1）：软删除撤销，语义同 `restore_todo`。
-> `DesktopLink` 是展开的 Link 字段加 `text_only: bool`。同步收到的 `file://` 路径仅显示文字。解绑后仍保留此限制。`open_link` 从库中核对最新 URL 和来源标记，拒绝打开外部设备的文件路径。其他链接由系统默认程序打开。本机文件 URI 打开失败时按裸路径尝试。MCP 不提供打开动作。
+> `DesktopLink` 是展开的 Link 字段加 `text_only: bool`。同步收到的 `file://` 路径仅显示文字。解绑后仍保留此限制。`open_link` 从库中核对最新 URL 和来源标记，拒绝打开外部设备的文件路径。其他链接由系统默认程序打开。本机文件 URI 打开失败时按裸路径尝试。MCP 发起打开时，主窗口展示当前目标，用户确认后再次核对 URL。
 
 ### 3.11 历史 · 旧助理和派发
 
@@ -385,6 +385,7 @@
 | 命令 | 参数 | 返回 | 前端 |
 |---|---|---|---|
 | `get_change_revision` | — | `i64` | `api.getChangeRevision()` |
+| `review_mcp_action` | `request_id?, outcome?` | `Value` | `api.reviewMcpAction()` 仅限本机主窗口，读取待核对申请或登记处理状态。外部客户端没有此命令 |
 
 主窗口按修订号检查外部 MCP 写入。取数时通过 `db::connect` 读取 `revision::current`，不启动模型进程。监听 `workbench:changed` 可提前触发检查。完整备份与恢复的维护门继续生效。
 

@@ -70,7 +70,7 @@ node scripts/mcp-edge.mjs
 | 运行模式、模块与调用关系 | [架构](./docs/reference/architecture.md) |
 | 主窗口、待决定、样式与外部写入刷新 | [前端](./docs/reference/frontend.md) |
 | 97 个桌面命令 | [Tauri API](./docs/reference/commands-api.md) |
-| 45 个桌面 MCP 工具、9 个资源模板 | [MCP API](./docs/reference/mcp-api.md) |
+| 49 个桌面 MCP 工具、9 个资源模板 | [MCP API](./docs/reference/mcp-api.md) |
 | 本地插件的说明、权限和外部调用 | [插件扩展](./docs/reference/plugin-extensions.md) |
 | 数据结构、历史关联与迁移 | [数据模型](./docs/reference/data-model.md) |
 | 数据目录、备份恢复与安装 | [开发指南](./docs/reference/dev-guide.md) |

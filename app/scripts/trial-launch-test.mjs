@@ -116,7 +116,7 @@ async function mcp(mode, check) {
     assert.ok(handshake.serverInfo.name);
     send({ method: 'notifications/initialized' });
     const tools = (await request('tools/list', {})).tools;
-    assert.equal(tools.length, 45);
+    assert.equal(tools.length, 49);
     for (const retired of ['assign_todo_agent', 'dispatch_task', 'dispatch_business_task']) {
       assert.ok(!tools.some(tool => tool.name === retired), '验收版不得创建内置派发 ' + retired);
     }

@@ -53,6 +53,32 @@ pub(super) async fn stop(io: BufReader<DuplexStream>, handle: tokio::task::JoinH
         .unwrap();
 }
 
+#[test]
+fn desktop_catalog_covers_user_operations_but_not_the_review_channel() {
+    let data = operations::catalog();
+    let rows = data["items"].as_array().unwrap();
+    let source = std::fs::read_to_string("src/lib.rs").unwrap();
+    let handlers = source.split("generate_handler![").nth(1).unwrap().split(']').next().unwrap();
+    for route in handlers.lines().filter_map(|line| line.split("//").next()?.trim().strip_suffix(',')) {
+        let Some((_, name)) = route.rsplit_once("::") else { continue };
+        if name == "review_mcp_action" { continue; }
+        assert!(rows.iter().any(|v| v["action"] == name), "缺少桌面操作 {name}");
+    }
+    assert!(!rows.iter().any(|v| v["action"] == "review_mcp_action"));
+    assert!(operations::validate("set_plugin_extension", &json!({"id":"example","expected":"version","enabled":true}), true).unwrap());
+    assert!(operations::validate("set_plugin_extension", &json!({"id":"example","expected":"version","enabled":true}), false).is_err());
+    assert!(operations::validate("set_setting", &json!({"key":"ui.launch","value":"off"}), true).unwrap());
+    assert!(operations::validate("workspace_sync", &json!({"action":"run"}), false).is_err());
+    let dir = tempfile::TempDir::new().unwrap();
+    let db = dir.path().join("test.db");
+    let item = review::submit(&db, "open_plugins_dir", &json!({})).unwrap();
+    let id = item["request_id"].as_str().unwrap();
+    assert_eq!(review::exchange(&db, None, None).unwrap()["request_id"], id);
+    review::exchange(&db, Some(id), Some("declined")).unwrap();
+    assert_eq!(review::status(&db, id).unwrap()["status"], "declined");
+    assert!(review::exchange(&db, Some(id), Some("running")).is_err());
+}
+
 #[tokio::test]
 async fn project_index_links_roundtrip_through_the_transport() {
     let dir = tempfile::TempDir::new().unwrap();
@@ -115,7 +141,7 @@ async fn project_index_links_roundtrip_through_the_transport() {
 async fn create_via_mcp(srv: WorkbenchMcp, title: &str) -> model::Todo {
     let (mut io, handle) = start(srv).await;
     let all = rpc(&mut io, 2, "tools/list", json!({})).await;
-    assert_eq!(all["tools"].as_array().unwrap().len(), 45);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 49);
     let local = rpc(
         &mut io,
         3,
@@ -217,7 +243,7 @@ fn tool_output_schemas_are_object() {
     let tools = srv.routes.list_all();
     assert!(tools.windows(2).all(|p| p[0].name < p[1].name));
     assert!(tools.iter().all(|tool| srv.get_tool(&tool.name).is_some()));
-    assert_eq!(tools.len(), 45, "工具面变化时同步本断言与 mcp-api.md");
+    assert_eq!(tools.len(), 49, "工具面变化时同步本断言与 mcp-api.md");
     for name in [
         "dispatch_task",
         "assign_todo_agent",
@@ -234,6 +260,10 @@ fn tool_output_schemas_are_object() {
         "get_agent_task",
         "cancel_task",
         "get_work_focus",
+        "create_full_backup",
+        "list_desktop_operations",
+        "desktop_query",
+        "desktop_action",
         "list_plugin_extensions",
         "plugin_query",
         "plugin_action",

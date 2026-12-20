@@ -1,0 +1,459 @@
+//! Desktop-only, explicit allowlist. Never pass a client-supplied name to
+//! Tauri or to the shared plugin router. Queries and actions are disjoint.
+use super::{extensions, review, DesktopCallParams, DesktopResponse};
+use crate::{
+    backup, backup_commands,
+    commands::{self, materials, AppState, State},
+    db,
+    domain::{plugins, settings, skills},
+};
+use anyhow::{bail, ensure, Context, Result};
+use rmcp::{handler::server::wrapper::Json, ErrorData as McpError};
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const QUERIES: &[&str] = &[
+    "list_boards_progress",
+    "list_board_open_counts",
+    "list_todos_by_date date",
+    "list_todos_for_day date",
+    "list_calendar_todos from to project_id?",
+    "get_backlog_count project_id?",
+    "list_calendar_note_dates from to project_id?",
+    "list_notes_by_date date project_id?",
+    "get_pano_summary project_id?",
+    "get_pano_gantt project_id?",
+    "get_pano_macro",
+    "get_migration_report",
+    "get_export_dir",
+    "get_project_materials project_id?",
+    "list_plugins",
+    "read_plugin_entry id expected?",
+    "inspect_plugin_extension id",
+    "get_change_revision",
+    "skill_catalog",
+    "list_skill_proposals",
+    "preview_skill_revision todo_id",
+    "backup_progress operation_id",
+    "preview_backup_file path",
+    "list_backups",
+    "review_status request_id",
+    "plugin_settings id expected",
+    "workspace_sync action details?",
+    "get_preferences",
+    "get_plugins_dir",
+];
+
+const ACTIONS: &[&str] = &[
+    "update_board id name? color?",
+    "archive_board id archived",
+    "delete_board id",
+    "set_board_manual_progress id pct",
+    "reorder_boards ids",
+    "reorder_todos status board_id? order",
+    "delete_todo id expected",
+    "restore_todo id",
+    "delete_quick_note id",
+    "restore_quick_note id",
+    "note_to_decision note_id",
+    "delete_milestone id",
+    "restore_milestone id",
+    "export_report period_type period_key",
+    "export_today",
+    "export_all_json",
+    "set_setting key value",
+    "cancel_backup_wait operation_id",
+    "delete_project id",
+    "reorder_projects ids",
+    "update_link_folder id name",
+    "delete_link_folder id",
+    "update_link id expected title? url? note?",
+    "delete_link id",
+    "restore_link id",
+    "propose_skill_template name",
+    "ensure_skill_reference_proposal",
+    "backup_now operation_id?",
+    "create_full_backup operation_id?",
+];
+
+const REVIEW: &[&str] = &[
+    "open_plugins_dir",
+    "open_link id",
+    "open_skills_dir",
+    "set_plugin_extension id expected enabled",
+    "apply_skill_revision todo_id fingerprint",
+    "recover_skill_transactions",
+    "restore_full_backup path package_sha256",
+    "plugin_settings id expected revision request",
+    "set_export_dir dir",
+    "seed_demo",
+    "workspace_sync action address? name? preview? token? choice? patch? offline? keep_local?",
+];
+
+const DIRECT: &[&str] = &[
+    "list_boards",
+    "create_board",
+    "get_todo",
+    "create_todo",
+    "update_todo",
+    "set_todo_status",
+    "complete_todo",
+    "list_backlog",
+    "schedule_todo",
+    "add_quick_note",
+    "update_quick_note",
+    "search_notes",
+    "list_decisions",
+    "create_decision",
+    "resolve_decision",
+    "drop_decision",
+    "list_milestones",
+    "create_milestone",
+    "update_milestone",
+    "complete_milestone",
+    "list_report_completions",
+    "get_work_focus",
+    "get_event_stream",
+    "get_upcoming",
+    "get_setting",
+    "list_projects",
+    "create_project",
+    "update_project",
+    "archive_project",
+    "list_link_folders",
+    "create_link_folder",
+    "list_links",
+];
+
+const ALIASES: &[(&str, &str)] = &[
+    ("list_todos_range", "list_todos"),
+    ("list_todos_page", "list_todos"),
+    ("list_decisions_page", "list_decisions"),
+    ("get_report", "read_report"),
+    ("append_report_section", "write_report_section"),
+    ("get_day_bundle", "get_day"),
+    ("create_link", "add_link"),
+];
+const PREFERENCES: &[&str] = &[
+    "theme",
+    "ui.style",
+    "ui.minimize_to_tray",
+    "ui.current_project",
+    "pano_mode",
+    "pano_stream_days",
+    "pano_dd_days",
+    "pano_macro_months",
+    "overdue_hour",
+];
+const PRIVATE: &[&str] = &[
+    "plugins.dir",
+    "skills.dir",
+    "export_dir",
+    "backup.enabled",
+    "ui.launch",
+];
+
+pub(super) fn catalog() -> Value {
+    let mut out = Vec::new();
+    for (names, tool, approval) in [
+        (QUERIES, "desktop_query", false),
+        (ACTIONS, "desktop_action", false),
+        (REVIEW, "desktop_action", true),
+    ] {
+        for spec in names {
+            let mut words = spec.split_ascii_whitespace();
+            let name = words.next().unwrap();
+            let route = if name == "create_full_backup" {
+                name
+            } else {
+                tool
+            };
+            out.push(json!({"action":name,"tool":route,"params":words.collect::<Vec<_>>(),"review":approval}));
+        }
+    }
+    for (name, tool) in DIRECT
+        .iter()
+        .map(|s| (*s, *s))
+        .chain(ALIASES.iter().copied())
+    {
+        out.push(json!({"action":name,"tool":tool}));
+    }
+    json!({"items":out, "preferences":PREFERENCES,"review_preferences":PRIVATE,
+    "guide":[
+        "按 tool 选入口。专用工具直接使用其 schema。通用入口传 {action,params}，? 表示可省略，日期用 YYYY-MM-DD。",
+        "删除待办和编辑链接的 expected 是刚读到的完整记录。排序 ids 为有序 ID 数组，order 每项含 id、board_id、project_id、sort_order。手动进度 pct 为整数或 null。",
+        "set_setting 的 value 为字符串。review_preferences 中的设置需本人确认。get_preferences 可批量查看。内部设置和凭据不可读取。",
+        "create_full_backup 可传正整数 operation_id 供同一连接查进度、取消等待。list_backups 列出本机完整包，预览和恢复请传其 path，恢复还需预览的 package_sha256。",
+        "插件 expected 取 inspect_plugin_extension 的 fingerprint。保存设置传当前 revision 和 request {id,values}。Skill 的 fingerprint 来自 preview_skill_revision。",
+        "workspace_sync 的 params.action 在查询时取 status、preview、conflicts 或 verify。发起变更可用 pair(address,name，票据由本人填写)、confirm(preview)、pause、resume、run、resolve(token,choice,patch?)、detach(offline?,keep_local?)。",
+        "review 为 true 时由工作台展示申请。仅本人能确认。用 desktop_query 的 review_status 传 request_id 回查，超时或不明确时先核对实际状态，不重复执行。"
+    ]})
+}
+
+pub(super) async fn call(
+    db: PathBuf,
+    request: DesktopCallParams,
+    write: bool,
+) -> Result<Json<DesktopResponse>, McpError> {
+    let outcome = tokio::task::spawn_blocking(move || {
+        let params = request.params.unwrap_or_else(|| json!({}));
+        execute(&db, &request.action, &params, write)
+    })
+    .await
+    .map_err(|_| McpError::internal_error("操作中断，请核对工作台状态", None))?;
+    outcome
+        .map(|result| Json(DesktopResponse { result }))
+        .map_err(|e| McpError::invalid_params(format!("{e:#}"), None))
+}
+
+fn field<T: DeserializeOwned>(p: &Value, name: &str) -> Result<T> {
+    serde_json::from_value(p[name].clone()).with_context(|| format!("请核对参数 {name}"))
+}
+
+fn checked(s: Result<impl serde::Serialize, String>) -> Result<Value> {
+    Ok(serde_json::to_value(s.map_err(anyhow::Error::msg)?)?)
+}
+
+pub(super) fn validate(action: &str, p: &Value, write: bool) -> Result<bool> {
+    let fields = p.as_object().context("params 应为对象")?;
+    let find = |list: &'static [&'static str]| {
+        list.iter()
+            .copied()
+            .find(|spec| spec.split_ascii_whitespace().next() == Some(action))
+    };
+    let review = write && find(REVIEW).is_some();
+    let spec = find(if review {
+        REVIEW
+    } else if write {
+        ACTIONS
+    } else {
+        QUERIES
+    })
+    .context("请按 list_desktop_operations 所示入口和操作名调用")?;
+    let args: Vec<_> = spec.split_ascii_whitespace().skip(1).collect();
+    for key in fields.keys() {
+        ensure!(
+            args.iter().any(|s| s.trim_end_matches('?') == key),
+            "未知参数 {key}"
+        );
+    }
+    for key in args {
+        ensure!(
+            key.ends_with('?') || fields.contains_key(key),
+            "缺少参数 {key}"
+        );
+    }
+    if action == "workspace_sync" {
+        let mode = p["action"].as_str().unwrap_or("");
+        ensure!(
+            if write {
+                matches!(
+                    mode,
+                    "pair" | "confirm" | "run" | "pause" | "resume" | "resolve" | "detach"
+                )
+            } else {
+                matches!(mode, "status" | "conflicts" | "preview" | "verify")
+            },
+            "同步操作或读写入口不正确"
+        );
+    }
+    if action == "set_setting" {
+        let key = p["key"].as_str().context("缺少偏好键")?;
+        ensure!(p["value"].is_string(), "偏好值应为字符串");
+        if PRIVATE.contains(&key) {
+            return Ok(true);
+        }
+        ensure!(PREFERENCES.contains(&key), "不支持修改此设置");
+    }
+    Ok(review)
+}
+
+fn execute(db: &Path, action: &str, p: &Value, write: bool) -> Result<Value> {
+    if validate(action, p, write)? {
+        return review::submit(db, action, p);
+    }
+    let app = AppState {
+        db_path: db.to_owned(),
+    };
+    let s = State(&app);
+    macro_rules! param {
+        ($key:ident) => {
+            field(p, stringify!($key))?
+        };
+    }
+    macro_rules! cmd { ($name:ident $(,$key:ident)*)=>{checked(commands::$name(s,$(param!($key)),*))} }
+    macro_rules! material { ($name:ident $(,$key:ident)*)=>{checked(materials::$name(s,$(param!($key)),*))} }
+    match action {
+        "list_boards_progress" => cmd!(list_boards_progress),
+        "list_board_open_counts" => cmd!(list_board_open_counts),
+        "list_todos_by_date" => cmd!(list_todos_by_date, date),
+        "list_todos_for_day" => cmd!(list_todos_for_day, date),
+        "list_calendar_todos" => cmd!(list_calendar_todos, from, to, project_id),
+        "get_backlog_count" => cmd!(get_backlog_count, project_id),
+        "list_calendar_note_dates" => cmd!(list_calendar_note_dates, from, to, project_id),
+        "list_notes_by_date" => cmd!(list_notes_by_date, date, project_id),
+        "get_pano_summary" => cmd!(get_pano_summary, project_id),
+        "get_pano_gantt" => cmd!(get_pano_gantt, project_id),
+        "get_pano_macro" => cmd!(get_pano_macro),
+        "get_migration_report" => cmd!(get_migration_report),
+        "get_export_dir" => cmd!(get_export_dir),
+        "get_project_materials" => material!(get_project_materials, project_id),
+        "list_plugins" => cmd!(list_plugins),
+        "update_board" => cmd!(update_board, id, name, color),
+        "archive_board" => cmd!(archive_board, id, archived),
+        "delete_board" => cmd!(delete_board, id),
+        "set_board_manual_progress" => cmd!(set_board_manual_progress, id, pct),
+        "reorder_boards" => cmd!(reorder_boards, ids),
+        "reorder_todos" => cmd!(reorder_todos, status, board_id, order),
+        "delete_todo" => cmd!(delete_todo, id, expected),
+        "restore_todo" => cmd!(restore_todo, id),
+        "delete_quick_note" => cmd!(delete_quick_note, id),
+        "restore_quick_note" => cmd!(restore_quick_note, id),
+        "note_to_decision" => cmd!(note_to_decision, note_id),
+        "delete_milestone" => cmd!(delete_milestone, id),
+        "restore_milestone" => cmd!(restore_milestone, id),
+        "export_report" => cmd!(export_report, period_type, period_key),
+        "export_today" => cmd!(export_today),
+        "set_setting" => cmd!(set_setting, key, value),
+        "delete_project" => cmd!(delete_project, id),
+        "reorder_projects" => cmd!(reorder_projects, ids),
+        "update_link_folder" => material!(update_link_folder, id, name),
+        "delete_link_folder" => material!(delete_link_folder, id),
+        "update_link" => material!(update_link, id, expected, title, url, note),
+        "delete_link" => material!(delete_link, id),
+        "restore_link" => material!(restore_link, id),
+        "get_preferences" => {
+            let c = db::connect(db)?;
+            let mut values = json!({});
+            for &key in PREFERENCES.iter().chain(PRIVATE) {
+                values[key] = json!(settings::get(&c, key)?);
+            }
+            Ok(values)
+        }
+        "get_change_revision" => Ok(json!(db::revision::current(&*db::connect(db)?)?)),
+        "export_all_json" => Ok(json!(crate::export::json::export_all_snapshot(db, None)?)),
+        "get_plugins_dir" => Ok(json!(plugins::plugins_root(&*db::connect(db)?))),
+        "inspect_plugin_extension" => Ok(serde_json::to_value(extensions::inspect(
+            &*db::connect(db)?,
+            db,
+            &field::<String>(p, "id")?,
+        )?)?),
+        "read_plugin_entry" => Ok(json!(extensions::desktop_entry(
+            db.to_owned(),
+            &field::<String>(p, "id")?,
+            field::<Option<String>>(p, "expected")?.as_deref()
+        )?)),
+        "plugin_settings" => extensions::configure(
+            db.to_owned(),
+            &field::<String>(p, "id")?,
+            &field::<String>(p, "expected")?,
+            None,
+            json!({}),
+        ),
+        "skill_catalog" => Ok(json!({"help":skills::HELP,"templates":skills::TEMPLATES})),
+        "list_skill_proposals" => Ok(json!(skills::proposal::list(&*db::connect(db)?)?)),
+        "preview_skill_revision" => Ok(json!(skills::proposal::preview(
+            &*db::connect(db)?,
+            &field::<String>(p, "todo_id")?
+        )?)),
+        "propose_skill_template" => Ok(json!(skills::propose_template(
+            &*db::connect(db)?,
+            &field::<String>(p, "name")?
+        )?)),
+        "ensure_skill_reference_proposal" => {
+            Ok(json!(skills::proposal::ensure_reference_proposal(
+                &*db::connect(db)?,
+                crate::skill_commands::REFERENCE_CANDIDATE
+            )?))
+        }
+        "workspace_sync" => crate::sync::control(db, p.clone()),
+        "review_status" => review::status(db, &field::<String>(p, "request_id")?),
+        "create_full_backup" | "backup_now" => create(db, param!(operation_id)),
+        "list_backups" => list_backups(db),
+        "preview_backup_file" => Ok(json!(backup::preview_backup(db, &backup_path(db, p)?)?)),
+        "backup_progress" => checked(backup_commands::progress(param!(operation_id))),
+        "cancel_backup_wait" => checked(backup_commands::cancel_op(param!(operation_id))),
+        _ => bail!("未知操作"),
+    }
+}
+
+fn home(db: &Path) -> Result<PathBuf> {
+    let dir = db::backup::backup_dir(db);
+    skills::target::check_root(&dir)?;
+    Ok(dir)
+}
+
+pub(super) fn backup_path(db: &Path, p: &Value) -> Result<PathBuf> {
+    let raw = PathBuf::from(field::<String>(p, "path")?);
+    let name = raw
+        .file_name()
+        .and_then(|s| s.to_str())
+        .context("请选择本机备份目录里的备份文件")?;
+    ensure!(
+        name.ends_with(".json") && !name.contains(':') && !name.contains('\0'),
+        "需要普通 JSON 备份"
+    );
+    let path = home(db)?.join(name);
+    ensure!(
+        (raw == path || raw == Path::new(name))
+            && !skills::target::is_link(&path)
+            && path.is_file(),
+        "请使用 list_backups 返回的本机文件"
+    );
+    Ok(path)
+}
+
+fn list_backups(db: &Path) -> Result<Value> {
+    let dir = home(db)?;
+    let mut items = Vec::new();
+    if dir.try_exists()? {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json")
+                || skills::target::is_link(&path)
+                || !path.is_file()
+            {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            let modified = chrono::DateTime::<chrono::Utc>::from(meta.modified()?).to_rfc3339();
+            items.push(json!({"path":path,"modified":modified,"bytes":meta.len()}));
+        }
+    }
+    items.sort_by(|a, b| b["modified"].as_str().cmp(&a["modified"].as_str()));
+    Ok(json!({"items":items}))
+}
+
+fn create(db: &Path, id: Option<u64>) -> Result<Value> {
+    let id = id.unwrap_or_else(|| (uuid::Uuid::new_v4().as_u128() as u64 & ((1 << 53) - 1)).max(1));
+    let (_guard, cancel) = backup_commands::begin_op(id).map_err(anyhow::Error::msg)?;
+    let dir = home(db)?;
+    fs::create_dir_all(&dir)?;
+    let path = home(db)?.join(format!("workbench-full-{}.json", db::new_id()));
+    let created = backup::create_backup(
+        db,
+        &path,
+        "full",
+        "mcp-backup",
+        Duration::from_secs(300),
+        Some(&cancel),
+    )?;
+    let preview = backup::preview_backup(db, &path)
+        .with_context(|| format!("已写入 {}，回读失败", created.path))?;
+    ensure!(
+        preview.can_restore && preview.package_sha256 == created.package_sha256,
+        "已写入 {}，校验未通过，请勿用于恢复",
+        created.path
+    );
+    let mut out = serde_json::to_value(created)?;
+    out["operation_id"] = json!(id);
+    out["can_restore"] = json!(true);
+    out["warnings"] = json!(preview.warnings);
+    Ok(out)
+}

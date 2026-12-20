@@ -119,13 +119,20 @@ try {
   const forbiddenApprovalTools = names.filter(n => /approve|grant|create_agent|update_agent|delete_agent|set_agent/i.test(n));
   ok(forbiddenApprovalTools.length === 0,
     `MCP 无批准/授权/agent 名册写工具（实际 ${forbiddenApprovalTools.join(',') || '无'}）`);
-  ok(names.length === 45, `工具总数=45（实际 ${names.length}）`);
+  ok(names.length === 49, `工具总数=49（实际 ${names.length}）`);
   const tools = list.result?.tools || [];
   ok(tools.every(t => typeof t.annotations?.readOnlyHint === 'boolean') &&
-    tools.filter(t => t.annotations.readOnlyHint).length === 22, '所有工具声明读写类型，桌面共 22 个只读工具');
+    tools.filter(t => t.annotations.readOnlyHint).length === 24, '所有工具声明读写类型，桌面共 24 个只读工具');
   for (const [name, readOnly] of [['list_plugin_extensions',true],['plugin_query',true],['plugin_action',false]]) {
     ok(tools.find(t=>t.name===name)?.annotations.readOnlyHint===readOnly, '插件操作权限 '+name);
   }
+  const catalog = (await tool('list_desktop_operations', {})).result;
+  ok(catalog.items.some(item => item.action === 'delete_todo' && item.tool === 'desktop_action'),
+    '桌面目录可发现带冲突检查的待办删除');
+  const saved = (await tool('create_full_backup', {})).result;
+  const preview = (await tool('desktop_query', {action:'preview_backup_file', params:{path:saved.path}})).result;
+  ok(saved.can_restore && preview.can_restore && preview.package_sha256 === saved.package_sha256,
+    '完整备份已生成并能回读');
   const extensions = await tool('list_plugin_extensions', {});
   ok(extensions.result.items.length === 0, '新工作台不自动启用扩展');
   ok(tools.every(t => !t.inputSchema?.properties?.request_id), '桌面工具不注入服务端 request_id');

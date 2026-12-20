@@ -30,6 +30,19 @@ pub fn get_change_revision(state: State<AppState>) -> Result<i64, String> {
     revision::current(&conn).map_err(|e| e.to_string())
 }
 
+/// 本机窗口单独核对申请，MCP 只能读取状态。
+#[tauri::command]
+pub fn review_mcp_action(
+    window: tauri::WebviewWindow,
+    state: State<AppState>,
+    request_id: Option<String>,
+    outcome: Option<String>,
+) -> Result<serde_json::Value, String> {
+    require_main_window(&window)?;
+    crate::mcp::review::exchange(&state.db_path, request_id.as_deref(), outcome.as_deref())
+        .map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod window_guard_tests {
     use super::trusted_parts;

@@ -1,5 +1,7 @@
 //! Local stdio transport, desktop-only tools, and guarded database access.
 pub(crate) mod extensions;
+mod operations;
+pub(crate) mod review;
 use crate::{db, domain::*, export::markdown};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::handler::server::{router::tool::ToolRouter, tool::ToolCallContext};
@@ -61,6 +63,28 @@ impl resources::SkillSource for Local {
             Some(_) => Ok(skills::delivery::read_scoped(c, project, name)?.1),
         }
     }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DesktopCallParams {
+    /// 操作名。先读 list_desktop_operations，专用工具直接使用其原名
+    pub action: String,
+    /// 按目录填写的参数对象。无参数时可省略
+    pub params: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FullBackupParams {
+    /// 可选的正整数，供同一连接在等待时查询进度或取消
+    pub operation_id: Option<u64>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct DesktopResponse {
+    /// 桌面操作的结果。awaiting_user 仅表示已提交，必须核实最终状态
+    pub result: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -158,6 +182,50 @@ impl Local {
 #[tool_router(router = desktop_router)]
 impl Local {
     #[tool(
+        description = "列出桌面操作、对应的 MCP 工具、参数和本机确认要求。专用工具直接调用，其他操作用 desktop_query 或 desktop_action",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_desktop_operations(&self) -> Result<Json<DesktopResponse>, McpError> {
+        Ok(Json(DesktopResponse { result: operations::catalog() }))
+    }
+
+    #[tool(
+        description = "读取桌面数据，例如全景、日历、项目资料、插件与备份预览。先读 list_desktop_operations 查看 action 与 params。不能写入",
+        annotations(read_only_hint = true)
+    )]
+    async fn desktop_query(
+        &self,
+        Parameters(p): Parameters<DesktopCallParams>,
+    ) -> Result<Json<DesktopResponse>, McpError> {
+        operations::call(self.db_path.clone(), p, false).await
+    }
+
+    #[tool(
+        description = "按 list_desktop_operations 的 action 和 params 整理、撤销、导出或发起本机操作。涉及覆盖、授权或设备绑定时由用户在工作台确认。awaiting_user 不是成功，用 desktop_query 的 review_status 回查",
+        annotations(read_only_hint = false)
+    )]
+    async fn desktop_action(
+        &self,
+        Parameters(p): Parameters<DesktopCallParams>,
+    ) -> Result<Json<DesktopResponse>, McpError> {
+        operations::call(self.db_path.clone(), p, true).await
+    }
+
+    #[tool(
+        description = "立即创建完整备份。自动保存至本机备份目录并重新校验可恢复性，返回路径、SHA-256 和统计，不返回备份正文。无需打开窗口",
+        annotations(read_only_hint = false)
+    )]
+    async fn create_full_backup(
+        &self,
+        Parameters(p): Parameters<FullBackupParams>,
+    ) -> Result<Json<DesktopResponse>, McpError> {
+        operations::call(self.db_path.clone(), DesktopCallParams {
+            action: "create_full_backup".into(),
+            params: Some(serde_json::json!({"operation_id": p.operation_id})),
+        }, true).await
+    }
+
+    #[tool(
         description = "开工或接手时发现本机已启用的插件。传 plugin_id 同时读取该插件说明。不会执行代码、启用插件或改变授权",
         annotations(read_only_hint = true)
     )]
@@ -193,7 +261,7 @@ impl Local {
     }
 
     #[tool(
-        description = "读取设置值（G10 白名单只读：skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray；null = 未设置即用默认；写面永久不开）",
+        description = "读取设置值（G10 白名单只读：skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray；null = 未设置即用默认；其他偏好及写入范围见 list_desktop_operations）",
         annotations(read_only_hint = true)
     )]
     async fn get_setting(
@@ -369,7 +437,7 @@ impl ServerHandler for WorkbenchMcp {
              典型用法：get_day 读今日 → add_quick_note 写随手记 → write_report_section 写日报 B 层。\
              报告 A 层为程序实时聚合，B 层只追加不覆盖。\
              内置助理已经停用。新工作请用 create_decision 或 create_todo 记录，历史助理任务只能查询或取消。\
-             开工或接手请读取 workbench://status 和工作台已批准的插件说明。{additions}"),
+             整理、备份、设置和本机确认见 list_desktop_operations。开工或接手请读取 workbench://status 和工作台已批准的插件说明。{additions}"),
         )
     }
 

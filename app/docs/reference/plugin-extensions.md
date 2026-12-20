@@ -60,7 +60,7 @@ export async function invoke(port, assets, action, params) {
 
 ## 主窗口表单（桌面 0.5.0 起）
 
-需要可编辑设置的插件在 `extension` 增加 `"settings":true`，并在入口模块导出 `configure(port, assets, request)`。普通操作和配置界面均可通过 `port.settings` 读取这个插件的本机设置，首次为 `{}`。外部客户端不能提交表单。配置调用只有插件已申请的只读权限。
+需要可编辑设置的插件在 `extension` 增加 `"settings":true`，并在入口模块导出 `configure(port, assets, request)`。普通操作和配置界面均可通过 `port.settings` 读取这个插件的本机设置，首次为 `{}`。外部客户端可用 `desktop_query` 读取已启用插件的表单，`desktop_action` 提交设置或授权申请。保存和启用都需用户在主窗口核对，不接受客户端自行批准。配置调用只有插件已申请的只读权限。
 
 首次读取的 `request` 是空对象。返回 `{panel:{tabs:[{id,label,groups}],viewLabel}}`。每组可有标题 `title`、说明 `info`、强调标记 `featured`、操作 `actions` 和行列表 `items`。每行可有标题、说明、标记 `badge`、展开的纯文字列表 `details` 和操作。操作描述为 `{id,label,title,help,fields}`，字段为 `{key,label,type,value,help,required}`。支持单行、多行 `textarea` 和带 `options:[{value,label}]` 的 `select`。保留最后一页用于查看原只读视图。
 

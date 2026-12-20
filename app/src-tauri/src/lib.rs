@@ -393,6 +393,7 @@ pub fn run() {
             skill_commands::recover_skill_transactions,
             skill_commands::ensure_skill_reference_proposal,
             desktop::get_change_revision,
+            desktop::review_mcp_action,
         ])
         .build(tauri::generate_context!());
     match app {

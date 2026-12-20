@@ -12,7 +12,7 @@ use tauri::State;
 
 /// 接口参考候选（自动生成物，编译期嵌入）：发布/升级候选也只能走本入口生成待审提案。
 /// 生成器：`node scripts/generate-skill-reference.mjs`；漂移检查：`--check`。
-const REFERENCE_CANDIDATE: &str = include_str!("../../generated/工作台接口参考.md");
+pub(crate) const REFERENCE_CANDIDATE: &str = include_str!("../../generated/工作台接口参考.md");
 
 fn conn(state: &State<AppState>) -> Result<db::GuardedConnection, String> {
     db::connect(&state.db_path).map_err(|e| e.to_string())

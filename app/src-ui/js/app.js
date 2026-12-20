@@ -490,9 +490,152 @@ window.App = (() => {
     el.onclick = text ? retryRevision : null;
   }
 
+  // Only the main window may confirm these requests. Never evaluate an
+  // operation name, HTML or an approval flag supplied by a client.
+  let reviewing = false;
+  async function describeRequest({ action, params: p, context }) {
+    const fixed = {
+      open_plugins_dir: ['打开本机插件目录', '将在资源管理器中显示当前插件目录。', () => api.openPluginsDir()],
+      open_skills_dir: ['打开工作方法目录', '如目录不存在，工作台会先创建它。', () => api.openSkillsDir()],
+      open_link: ['用系统默认程序打开资料', '请先核对目标。打开不可信文件可能运行其他程序。', () => api.openLink(p.id, context), context],
+      set_setting: ['修改本机设置', '目录、开机启动或自动备份的变更会影响此后的使用。', () => api.setSetting(p.key, p.value)],
+      set_export_dir: ['更改导出目录', '此后的自动报告和手动导出都将写入这个位置。', () => api.setExportDir(p.dir)],
+      seed_demo: ['写入示例数据', '示例记录会出现在当前工作台。', () => api.seedDemo()],
+      recover_skill_transactions: ['继续处理上次中断的工作方法修订', '只处理工作台已登记的未完成写入。', () => api.recoverSkillTransactions()],
+    };
+    if (Object.hasOwn(fixed, action)) return fixed[action];
+    if (action === 'set_plugin_extension' || action === 'plugin_settings') {
+      const v = await api.inspectPluginExtension(p.id);
+      if (!v.fingerprint || v.fingerprint !== p.expected) throw Error('插件已改变，请重新核对');
+      if (action === 'plugin_settings') {
+        if (!v.enabled || !p.request?.values) throw Error('插件未授权或没有要保存的表单');
+        return ['保存「' + v.title + '」的设置', '更改保存在本机，下次调用就会使用新设置。',
+          () => api.pluginSettings(p.id, v.fingerprint, p.revision, p.request), p.request];
+      }
+      if (typeof p.enabled !== 'boolean') throw Error('未指定启用或停用');
+      return [(p.enabled ? '启用' : '停用') + '「' + v.title + '」 ' + v.version,
+        p.enabled ? '外部客户端可按下列权限调用此版本。允许写入后，日常修改不会逐次询问。只批准你信任的插件。'
+          : '外部客户端将无法再调用该插件，原有文件和记录都会保留。',
+        () => api.setPluginExtension(p.id, v.fingerprint, p.enabled),
+        { 读取: v.read, 写入: v.write, 操作: v.actions, 说明: v.guide, 版本指纹: v.fingerprint }];
+    }
+    if (action === 'apply_skill_revision') {
+      const v = await api.previewSkillRevision(p.todo_id);
+      if (!v.can_apply || !v.fingerprint || v.fingerprint !== p.fingerprint) throw Error('修订已变化或存在冲突');
+      return ['应用工作方法修订', '本机工作方法文件将变更。请核对版本和全文。',
+        () => api.applySkillRevision(p.todo_id, v.fingerprint),
+        { 目标: v.target, 版本: v.version, 注意: v.warnings, 原文: v.old_text, 新内容: v.new_text }];
+    }
+    if (action === 'restore_full_backup') {
+      const v = await api.previewBackupFile(context);
+      if (!v.can_restore || v.package_sha256 !== p.package_sha256) throw Error('不能恢复或备份已变化');
+      return ['用这份备份替换当前工作台', '将先备份当前状态，再整包替换数据及受管文件。请先保存未提交的编辑。',
+        () => api.restoreFullBackup(v.path, v.package_sha256, Date.now()),
+        { 来源: v.path, 备份时间: v.created_at, 文件: v.file_counts, 记录: v.table_counts,
+          外部路径: v.external_settings_paths, 注意: v.warnings, SHA256: v.package_sha256 }];
+    }
+    if (action === 'workspace_sync') {
+      const labels = { pair: '连接设备并预览同步范围', confirm: '确认首次同步并发送变更', run: '立即收发同步数据',
+        pause: '暂停同步', resume: '恢复同步并发送变更', resolve: '处理同步冲突', detach: '解除设备绑定' };
+      if (!Object.hasOwn(labels, p.action)) throw Error('不支持的同步操作');
+      const info = await api.workspaceSync({action:'status'});
+      let preview;
+      if (p.action === 'confirm') {
+        preview = await api.workspaceSync({action:'preview'});
+        if (preview.preview !== p.preview) throw Error('同步内容已变更，请重新预览');
+      }
+      if (p.action === 'resolve') {
+        preview = (await api.workspaceSync({action:'conflicts'})).items.find(item => item.token === p.token);
+        if (!preview) throw Error('请重新读取冲突记录');
+      }
+      return [labels[p.action], p.action === 'pair' ? '请核对服务地址后填写配对票据。票据不会返回给外部客户端。'
+        : '请核对目标工作空间、待发送内容和本次操作。确认同步后，变更会影响其他设备。',
+        ticket => api.workspaceSync(ticket ? {...p, ticket} : p), {当前设备: info, 申请: p, 预览: preview}];
+    }
+    throw Error('无法核对的桌面操作');
+  }
+
+  async function checkRequests() {
+    if (reviewing || document.hidden || !document.hasFocus() || overlayOpen() || !api.reviewMcpAction) return;
+    reviewing = true;
+    let item, dialog, outcome;
+    try {
+      item = await api.reviewMcpAction();
+      if (!item || overlayOpen() || !document.hasFocus()) return;
+      const [title, reason, perform, detail] = await describeRequest(item);
+      if (overlayOpen() || !document.hasFocus()) return;
+      dialog = document.createElement('dialog');
+      dialog.className = 'plug-editor';
+      dialog.setAttribute('aria-label', title);
+      const add = (parent, tag, value = '', cls = '') => {
+        const node = document.createElement(tag);
+        node.className = cls;
+        node.textContent = value;
+        parent.append(node);
+        return node;
+      };
+      const form = add(dialog, 'form');
+      form.onsubmit = e => e.preventDefault();
+      const header = add(form, 'header');
+      add(header, 'small', '外部客户端申请 · 仅限这一次');
+      add(header, 'h2', title);
+      add(header, 'p', reason);
+      const body = add(form, 'div', '', 'plug-fields');
+      const data = detail ?? item.params;
+      for (const [label, value] of Object.entries(typeof data === 'string' ? {目标: data} : data)) {
+        if (value == null) continue;
+        const row = add(body, 'div');
+        add(row, 'strong', label);
+        const pre = add(row, 'pre', typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+        Object.assign(pre.style, {whiteSpace:'pre-wrap', overflowWrap:'anywhere', userSelect:'text', marginTop:'6px'});
+      }
+      let ticket;
+      if (item.action === 'workspace_sync' && item.params.action === 'pair') {
+        const label = add(body, 'label');
+        add(label, 'span', '一次性配对票据');
+        ticket = add(label, 'input');
+        ticket.type = 'password';
+        ticket.autocomplete = 'off';
+        ticket.required = true;
+      }
+      const foot = add(form, 'footer');
+      const reject = add(foot, 'button', '拒绝', 'btn');
+      const allow = add(foot, 'button', '确认并执行', 'btn primary');
+      reject.type = allow.type = 'button';
+      reject.autofocus = true;
+      document.body.append(dialog);
+      const approved = await new Promise(resolve => {
+        reject.onclick = () => resolve(false);
+        dialog.oncancel = e => { e.preventDefault(); resolve(false); };
+        allow.onclick = e => { if (e.isTrusted && form.reportValidity()) resolve(true); };
+        dialog.showModal();
+      });
+      if (!approved) { outcome = 'declined'; return; }
+      reject.disabled = allow.disabled = true;
+      allow.textContent = '执行中…';
+      await api.reviewMcpAction(item.request_id, 'running');
+      await perform(ticket?.value);
+      outcome = 'completed';
+      U.toast('已完成 · ' + title);
+    } catch (e) {
+      if (item) { outcome = 'failed'; U.toast('未能确认完成，请核对实际状态。' + (e.message || e)); }
+    } finally {
+      if (item && outcome) {
+        await api.reviewMcpAction(item.request_id, outcome).catch(() => U.toast('回执未保存，请核对实际状态'));
+      }
+      dialog?.remove();
+      reviewing = false;
+      if (outcome === 'completed') {
+        await loadPlugins();
+        await refreshCurrentView();
+      }
+    }
+  }
+
   function startChangePolling() {
     if (revisionTimer) return;
-    revisionTimer = setInterval(() => { pollRevision(); }, 2000);
+    revisionTimer = setInterval(() => { pollRevision(); checkRequests(); }, 2000);
+    window.addEventListener('focus', checkRequests);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) retryRevision();
     });

@@ -2,7 +2,7 @@
 use super::{conn, AppState};
 use crate::domain::{links, model, projects, validation, with_immediate_tx, with_read_snapshot};
 use rusqlite::Connection;
-use tauri::State;
+use super::State;
 
 #[derive(serde::Serialize)]
 pub struct DesktopLink {
@@ -179,11 +179,14 @@ pub fn restore_link(state: State<AppState>, id: String) -> Result<model::Link, S
 /// 失败再试原样 URI——存储侧 scheme 白名单（http/https/file）已在 domain 层收口。
 #[tauri::command]
 #[allow(deprecated)]
-pub fn open_link(app: tauri::AppHandle, state: State<AppState>, id: String) -> Result<(), String> {
+pub fn open_link(app: tauri::AppHandle, state: State<AppState>, id: String, expected_url: Option<String>) -> Result<(), String> {
     let url = {
         let c = conn(&state)?;
         let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
         let url = links::get_url(&tx, &id).map_err(|e| e.to_string())?;
+        if expected_url.as_ref().is_some_and(|expected| expected != &url) {
+            return Err("链接目标已变更，请重新核对".into());
+        }
         if crate::sync::external_file(&tx, &id, &url).map_err(|e| e.to_string())? {
             return Err("其他设备的本机路径仅供查看和复制".into());
         }

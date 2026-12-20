@@ -136,8 +136,9 @@ window.api = (() => {
       call('update_link', {id: expected.id, expected, title, url, note}),
     deleteLink: (id) => call('delete_link', { id }),
     restoreLink: (id) => call('restore_link', { id }),
-    openLink: (id) => call('open_link', { id }),
+    openLink: (id, expectedUrl = null) => call('open_link', { id, expectedUrl }),
     getChangeRevision: () => call('get_change_revision'),
+    reviewMcpAction: (requestId = null, outcome = null) => call('review_mcp_action', { requestId, outcome }, true),
     getMigrationReport: () => call('get_migration_report'),
     // Skill 审校闸门（S 模块；批准只回传 todo_id + fingerprint，内容由 Rust 从库内 note 重读）
     skillCatalog: () => call('skill_catalog'),

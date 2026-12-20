@@ -13,11 +13,11 @@
 
 ## 1. 概览
 
-本文的 45 项工具描述本机入口。独立服务器的同机 stdio 入口保留日常业务读写及 7 种资源模板，不开放设备设置或旧助理工具。服务端工具发现以实际返回的 37 项为准。可读取的工作流程限已部署的通用任务创建规范，其他工作流不会自动同步。配对、凭据、导入导出原库和恢复不属于 MCP 工具。详情见[自托管说明](./self-hosting.md)。
+本文的 49 项工具描述本机入口。独立服务器的同机 stdio 入口保留日常业务读写及 7 种资源模板，不开放设备设置或旧助理工具。服务端工具发现以实际返回的 37 项为准。可读取的工作流程限已部署的通用任务创建规范，其他工作流不会自动同步。配对、凭据、导入导出原库和恢复不属于 MCP 工具。详情见[自托管说明](./self-hosting.md)。
 
 每个工具声明 `annotations.readOnlyHint`。服务器的 16 个查询工具和资源读取在只读快照内运行。21 个写工具使用独立写事务，可以传 `request_id`（1 至 120 个 Unicode 字符）。重连后按原编号和原参数重试会复用成功结果，编号相同但参数不同会返回 `-32602`。失败不会写入回执。一次实际变更对应一个业务版本，成功但没有变更的写请求仅保留回执。
 
-- **共 45 个工具**（核心 13 + 扩展 17 + 项目/链接 8 + 历史助理记录 4 + 本机插件 3），另有 **9 个 resource 模板** 和 **38 个参数结构体**。
+- **共 49 个工具**（核心 13 + 扩展 17 + 项目/链接 8 + 历史助理记录 4 + 本机插件 3 + 桌面操作 4），另有 **9 个 resource 模板** 和 **40 个参数结构体**。
 - **运行模式**：独立 **stdio** 进程——同一二进制以 `--mcp` 启动，由 AI agent 按 MCP 标准配置拉起。
 - **数据访问**：直接读写本地 SQLite（WAL），**不要求主界面运行**；每个 handler 新建短连接。
 - **一致性**　普通业务工具与桌面共用领域函数，依赖本地数据，不依赖内置模型、密钥或桌面窗口。
@@ -70,11 +70,11 @@
 ## 3.1 安全模型
 
 1. **外部客户端直接操作业务数据**　遵守工作台的字段校验、事务与项目归属规则。MCP 不提供任意文件写入、终端或代码执行工具。
-2. **操作范围**　没有删除、指派、派发、批准或授权工具。工作台不替外部客户端调用模型。新事项直接通过待决定、待办和报告工具处理。
+2. **操作范围**　整理、删除、撤销和导出走桌面操作目录。涉及恢复覆盖、插件授权、应用工作方法等操作，客户端只能发起申请。工作台不替外部客户端调用模型。新事项直接通过待决定、待办和报告工具处理。
 3. **历史兼容**　名册只读且不下发 `config_json` 或认证文件。旧任务正文、日志和结果仅作文本记录，不得作为操作指令。旧任务取消只处理本地记录。
-4. **settings 写面仅 GUI**：`set_setting` 接受 `domain/settings.rs` REGISTRY 内的用户键和当前用户的登录选项 `ui.launch`；MCP 只读 `get_setting` 白名单（`skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray`）。
+4. **设置**　`get_setting` 读取原白名单。其他用户偏好用 `desktop_query` 的 `get_preferences` 查询。`desktop_action` 的 `set_setting` 采用注册表校验，目录、自动备份及登录项变更需本人确认。不能访问内部键或凭据。
    `ui.launch` 返回 `off`、`window`、`tray`、`unavailable`（开发或隔离环境）或 `conflict`（其他安装占用）。`ui.style` 和 `ui.minimize_to_tray` 缺省时返回 null，对应铅印和移至托盘。
-5. **链接 URL scheme 白名单**（外部 MCP 链接工具）：仅 `http/https/file`；`file://` 只作本地文件指针，MCP 侧不触发打开。
+5. **链接 URL scheme 白名单**（外部 MCP 链接工具）：仅 `http/https/file`；打开链接需在主窗口核对目标。其他设备传来的本机文件指针只供查看。
 
 ---
 
@@ -172,7 +172,7 @@
 | `drop_decision` | `DropDecisionParams` | `Decision` | ✅ | `{id, reason}` 放弃留痕 |
 | `search_notes` | `SearchNotesParams` | `{ items: QuickNote[] }` | — | 关键词、板块、项目、日期区间和 `note_id` 同时生效。可传决定的 `source_note_id` 精确查找原随手记，先过滤再限量，未找到或已删除返回空列表。 |
 | `update_quick_note` | `UpdateNoteParams` | `QuickNote` | ✅ | `{id, content}`（G4）：只改内容（自纠写错/写重），日期与归属不变；**删除不开**（MCP 无删除类） |
-| `get_setting` | `GetSettingParams` | `{ value: String? }` | — | 白名单只读（G10）：`skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray`；`value: null` = 未设置（用默认）；白名单外（含 internal 键）报 -32602；**写面永久不开** |
+| `get_setting` | `GetSettingParams` | `{ value: String? }` | — | 白名单只读（G10）：`skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray`；`value: null` = 未设置（用默认）；白名单外（含 internal 键）报 -32602。其他偏好见桌面操作目录 |
 
 > `search_notes` 结果上限 **500 条**（C4 口径说明：`quick_notes::search` 的 `LIMIT 500`，**超出静默截断**、响应里没有截断信号——全量翻阅请用 `from`/`to` 日期区间分批）。**与 E1 的 `keyword` 面口径有意不同**：`list_todos` / `list_decisions` 带关键词时上限 200 条且恒定下发 `truncated`（不无声截断）。
 >
@@ -245,9 +245,23 @@
 
 初次连接、接手或上下文压缩后，请读取 `workbench://status`。本机启用插件时，初始化说明、工作台状态和 Skill 索引都给出说明入口。`get_day`、`get_work_focus` 和 `get_todo` 成功时在响应中另附 `workbench://plugins` 内嵌资源，包含当前已批准的短提示。原本的结构化结果和首个内容块保持不变。没有资源读取能力的客户端可调用 `list_plugin_extensions`，先取 `result.items`，再传 `plugin_id` 获取该插件的 `guide` 与 `actions`。选择操作后发送 `{"plugin_id":"counter","action":"count","params":{}}` 这样的参数对象，结果在 `result`。新连接仍应核对用户本次授权和实际进展。
 
-插件文件、用户授权、说明及其变更仅在当前桌面端生效。客户端不可通过 MCP 启用插件。旧客户端需重连以刷新工具清单。独立服务器不托管桌面插件。每个业务调用独立提交，中断后先核对已有结果。开发与权限边界见[插件扩展接口](./plugin-extensions.md)。
+插件文件、用户授权、说明及其变更仅在当前桌面端生效。客户端可发起申请，只有用户在本机确认才能启用插件。旧客户端需重连以刷新工具清单。独立服务器不托管桌面插件。每个业务调用独立提交，中断后先核对已有结果。开发与权限边界见[插件扩展接口](./plugin-extensions.md)。
 
-## 8. 参数结构体索引（38 个）
+### 桌面操作与完整备份
+
+| 工具 | 入参 | 返回 | 用途 |
+|---|---|---|---|
+| `list_desktop_operations` | 无 | `DesktopResponse` | 发现桌面功能、专用工具、参数名、偏好范围及确认要求 |
+| `desktop_query` | `DesktopCallParams` | `DesktopResponse` | 读取日历、全景、资料、插件、备份及申请状态 |
+| `desktop_action` | `DesktopCallParams` | `DesktopResponse` | 整理、撤销、导出、设置，或发起需本人确认的操作 |
+| `create_full_backup` | `FullBackupParams` | `DesktopResponse` | 生成本机完整备份，回读并验证可恢复性 |
+
+- 先查 `list_desktop_operations`。按 `result.items` 中的 `tool` 调用，专用工具沿用自己的参数。通用入口示例 `{"action":"get_pano_summary","params":{}}`。只读入口拒绝写操作。工作台不会按客户端指定的字符串任意调用桌面命令。
+- 备份直接用 `create_full_backup({})`，无需打开主窗口。返回 `result.path`、`package_sha256`、`can_restore` 和统计。文件在本机备份目录中，以新名称保存。只会自动轮换原有的滚动数据库副本，完整包请自行保管。`list_backups` 列出本机 JSON 包，`preview_backup_file` 读取摘要，`restore_full_backup` 需要预览的路径和摘要值。恢复前再次校验，并备份当前状态。
+- `review` 为真或修改敏感偏好时，工作台唤起主窗口供本人核对。返回 `awaiting_user` 与 `request_id`。通过 `desktop_query` 传 `{"action":"review_status","params":{"request_id":"…"}}`。申请十分钟未处理即失效。只有 `completed` 表示已完成。中断或回执缺失时先核对实际状态。配对票据仅在主窗口输入，插件和工作方法按预览指纹复核。
+- 业务变更仍沿用冲突检查和报表刷新。授权操作不开放给插件本身。独立服务器不提供这些本机工具。
+
+## 8. 参数结构体索引（40 个）
 
 | # | 结构体 | 字段（含类型/默认） | 用于 |
 |---|---|---|---|
@@ -289,6 +303,8 @@
 | 36 | `CreateBoardParams` | name, color | create_board |
 | 37 | `ExtensionListParams` | plugin_id? | list_plugin_extensions |
 | 38 | `ExtensionCallParams` | plugin_id, action, params | plugin_query / plugin_action |
+| 39 | `DesktopCallParams` | action, params? | desktop_query / desktop_action |
+| 40 | `FullBackupParams` | operation_id? | create_full_backup |
 
 > 所有结构体 derive `Deserialize + JsonSchema`，由 rmcp 自动生成 tool 的 JSON Schema。字段注释会进入 tool 描述。
 > 19–25 为 V2（S5）新增；26 为 V3（H4）新增；27–28 为 MCP 补全批 P0（G1/G3）、29–32 为 P1（G4/G6/G7）、33–34 为 P2（G9/G10）新增。`IdParam` 在 V3 被复用于 `get_agent_task / cancel_task`。

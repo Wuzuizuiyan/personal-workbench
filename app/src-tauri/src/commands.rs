@@ -9,7 +9,21 @@ use crate::export::markdown::{self, Change as ReportChange};
 use crate::log_line;
 use rusqlite::Connection;
 use std::path::{Path, PathBuf};
-use tauri::State;
+/// GUI 一律从 Tauri 取得受管理的状态。本机 MCP 仅能传入自己的工作台路径，
+/// 复用同一套冲突检查、归档限制与报表刷新，不接受调用方提供的数据库。
+pub struct State<'a, T>(pub(crate) &'a T);
+
+impl<T> std::ops::Deref for State<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T { self.0 }
+}
+
+impl<'a, 'de: 'a, T: Send + Sync + 'static, R: tauri::Runtime>
+    tauri::ipc::CommandArg<'de, R> for State<'a, T> {
+    fn from_command(item: tauri::ipc::CommandItem<'de, R>) -> Result<Self, tauri::ipc::InvokeError> {
+        Ok(Self(tauri::State::<T>::from_command(item)?.inner()))
+    }
+}
 
 pub struct AppState {
     pub db_path: PathBuf,
@@ -914,7 +928,7 @@ pub fn inspect_plugin_extension(
         .map_err(|e| e.to_string())
 }
 
-/// 启用必须与主窗口刚才展示的内容完全一致。没有对应的 MCP 写权限。
+/// 启用必须与主窗口刚才展示的内容完全一致。MCP 只能提交待本人确认的请求。
 #[tauri::command]
 pub fn set_plugin_extension(
     window: tauri::WebviewWindow,

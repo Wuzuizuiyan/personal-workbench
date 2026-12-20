@@ -387,7 +387,7 @@ function fixtureRoot() {
 
 test('生成器：真实仓库可生成完整工具签名/字段/口径与 resource', () => {
   const built = buildReference({ root: REPO });
-  assert.equal(built.tools.length, 45);
+  assert.equal(built.tools.length, 49);
   for (const name of ['assign_todo_agent','dispatch_task','dispatch_business_task']) {
     assert.ok(!built.tools.some(t => t.name === name), '已停用的派发入口仍在工具清单中 ' + name);
   }

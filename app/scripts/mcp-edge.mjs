@@ -102,7 +102,7 @@ try {
   const edgeTools = (await S.req('tools/list', {})).result?.tools || [];
   const edgeNames = edgeTools.map(t => t.name);
   for (const n of ['get_work_focus', 'get_todo']) ok(edgeNames.includes(n), '工作接续接口 ' + n);
-  ok(edgeNames.length === 45, `工具总数=45（实际 ${edgeNames.length}）`);
+  ok(edgeNames.length === 49, `工具总数=49（实际 ${edgeNames.length}）`);
   for (const n of ['assign_todo_agent','dispatch_task','dispatch_business_task']) {
     ok(!edgeNames.includes(n), '派发工具已撤下 ' + n);
   }
