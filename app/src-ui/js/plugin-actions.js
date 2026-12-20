@@ -15,12 +15,26 @@ window.PluginActions = (() => {
     };
     root.append(b);
   }
-  const present=(title,message)=>Dialog.form({title,message,fields:[],okText:'关闭',
+  const present=(title,message,runs=[])=>Dialog.form({title,message,fields:[],okText:'关闭',
     onReady:root=>{
       Object.assign(root.querySelector('.dlg-message').style,{
         whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:'55vh',overflow:'auto',userSelect:'text'
       });
       root.querySelector('[data-act="cancel"]').hidden=true;
+      const body=root.querySelector('.dlg-message');
+      for(const row of runs.slice(0,12)){
+        const link=document.createElement('div');
+        button(link,'打开原任务 · '+String(row.goal||row.at||row.run_id).slice(0,46),async()=>{
+          const {current}=await api.readRun({run_id:row.run_id});
+          if(!current.todo_id||!current.task_status){
+            link.textContent='原任务已不可用，保留执行记录';
+            return;
+          }
+          root.querySelector('[data-act="cancel"]').click();
+          await window.TaskPanel.open(current.todo_id);
+        });
+        body.append(link);
+      }
     }});
 
   async function invoke(plugin,preview,control,action,live,App){
@@ -40,7 +54,9 @@ window.PluginActions = (() => {
     }
     if(write&&live())await App.refreshCurrentView();
     const summary=typeof result==='string'?result:result?.message||JSON.stringify(result,null,2);
-    await present(control.label,String(summary||'操作完成')+(write?'\n\n请求编号　'+request.request_id:''));
+    const rows=plugin.id==='retrospective'&&!write?(result?.coverage?.rows||result?.runs):null;
+    await present(control.label,String(summary||'操作完成')+(write?'\n\n请求编号　'+request.request_id:''),
+      Array.isArray(rows)?rows.filter(r=>typeof r?.run_id==='string'):[]);
   }
 
   async function show(shell,plugin,preview,isCurrent,App){

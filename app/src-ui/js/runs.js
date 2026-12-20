@@ -55,6 +55,96 @@ window.RunList = (() => {
     return panel;
   }
 
+  // A verified read control is the only path into an optional plugin.
+  async function inspect(id,action,params){
+    const installed=(await api.listPlugins()).find(p=>p.id===id&&p.has_extension);
+    if(!installed)return;
+    const ext=await api.inspectPluginExtension(id);
+    if(!ext.enabled||!ext.controls?.some(c=>c.action===action)||
+      !ext.actions?.some(a=>a.name===action&&!a.write))return;
+    return (await api.executePlugin({plugin_id:id,action,params,expected:ext.fingerprint},false)).result;
+  }
+  function fold(parent,label){
+    const d=node('details','run-facts'),content=node('div','');
+    d.append(node('summary','',label),content);
+    parent.append(d);
+    return content;
+  }
+  function evidence(run,details){
+    return run.provider==='plugin/workflow'?(details.evidence||[]).filter(s=>!s.startsWith('wbq1:')):details.evidence;
+  }
+  function auditPanel(parent,run){
+    const out=fold(parent,'这次用了哪些经验 · 任务审计');
+    const panel=out.parentNode;
+    let current=0;
+    panel.ontoggle=async()=>{
+      const seq=++current;
+      if(!panel.open)return;
+      out.textContent='核对原任务与审计版本…';
+      try{
+        const a=await inspect('workflow','audit',{project_id:run.project_id,work_id:run.todo_id,run_id:run.run_id});
+        if(seq!==current)return;
+        if(!a?.dimensions){
+          out.textContent='当前版本或权限无法读取审计。仍可查看原执行历史。';
+          return;
+        }
+        out.replaceChildren();
+        const q=a.task_quality;
+        const missing=Object.values(a.dimensions).filter(g=>g.status==='insufficient').map(g=>g.label);
+        const summary=[q?.items?.length?'带入 '+q.items.length+' 项':q?.status==='none'?'已查，未命中':'开工依据不足',
+          a.violations_total?'已知违规 '+a.violations_total+' 次':'未记录违规',
+          missing.length?missing.length+' 项证据不足':'',a.retrospective?.state==='saved'?'复盘已回传':
+            a.retrospective?'复盘待核对':''].filter(Boolean);
+        out.append(node('strong','',summary.join(' · ')));
+        if(a.task_run_id!==run.run_id)field(out,'当前执行',a.task_run_id);
+        field(out,'待核对',[...(a.gaps||[]),...(q?.note?[q.note]:[])]);
+        for(const item of q?.items||[]){
+          const b=fold(out,item.subject+' · v'+item.version);
+          field(b,'适用',item.scope);
+          field(b,'要求',item.after);
+          field(b,'原依据',[item.basis,item.source].filter(Boolean));
+          for(const c of q.checkpoints||[]){
+            const s=c.checks.find(x=>x.change_id===item.change_id);
+            if(!s)continue;
+            const origin=({user:'用户纠正',self:'自行修正',first:'首次',unknown:'来源未知'})[c.origin];
+            field(b,'事件 '+c.revision,[c.at+' · '+origin+' · '+(c.timing==='after'?'事后补记':'事前检查'),c.proposal,
+              ...s.covered.map(x=>x.item+' · '+x.evidence),...s.exceptions.map(x=>'本次排除 '+x.item+' · '+x.source),
+              ...s.missing.map(x=>'缺少 '+x)]);
+            const event=c.action_record;
+            if(!c.omitted)field(b,'实际行动',event?[event.summary,'事件 '+event.revision+' · '+event.actor,
+              event.proof?'已登记依据':'尚缺行动依据',...(event.evidence||[])]:['未找到对应行动记录']);
+          }
+          const result=node('div','');
+          b.append(button('查看这项改进的复盘',async()=>{
+            result.textContent='读取中…';
+            try{
+              const detail=await inspect('retrospective','change',{change_id:item.change_id});
+              result.textContent=detail?.message||'工作复盘未启用或原记录不可读';
+            }catch{result.textContent='未能核对这项改进';}
+          }),result);
+          result.className='run-audit-text';
+        }
+        const status={observed:'有记录',insufficient:'证据不足',violation:'有违规记录'};
+        for(const key of ['understanding','boundary','execution','verification','learning']){
+          const g=a.dimensions[key];
+          const b=fold(out,g.label+' · '+status[g.status]);
+          for(const r of [...g.violations,...g.evidence]){
+            field(b,r.feedback_revision?'反馈 '+r.feedback_revision:'事件 '+r.revision,[r.text,r.patch,
+              [r.actor,r.at,r.run_id].filter(Boolean).join(' · ')].filter(Boolean));
+          }
+          if(!b.childElementCount)b.textContent='没有可核实的记录';
+        }
+        const doc=fold(out,'查阅与导出原审计');
+        doc.append(node('pre','run-audit-text',a.markdown));
+        const copy=button('复制 Markdown',async()=>{
+          try{await navigator.clipboard.writeText(a.markdown);copy.textContent='已复制';}
+          catch{copy.textContent='请选择上方原文复制';}
+        });
+        doc.append(copy);
+      }catch{if(seq===current)out.textContent='审计暂时无法读取，重新展开可重试。';}
+    };
+  }
+
   function card(item,project) {
     const root=node('details','run-row');
     const head=node('summary','');
@@ -96,7 +186,9 @@ window.RunList = (() => {
         field(body,'当前行动',current.action);
         field(body,'对应交付',current.deliverable);
         field(body,'待处理',current.blockers);
-        field(body,'最新依据',latest.details.evidence);
+        field(body,'最新依据',evidence(current,latest.details));
+        if(current.provider==='plugin/workflow'&&current.todo_id&&current.project_id&&api.executePlugin)
+          auditPanel(body,current);
         const method=origin.method;
         if(method?.object)field(body,'采用方法',[method.object.id,method.version].filter(Boolean).join(' · '));
         field(body,'提供方',current.provider);
@@ -111,7 +203,7 @@ window.RunList = (() => {
             for(const e of batch.history) {
               const event=node('div','run-event');
               event.append(node('small','',e.at+' · '+e.actor+' · '+states[e.state]),node('p','',e.summary));
-              field(event,'依据',e.details.evidence);
+              field(event,'依据',evidence(current,e.details));
               field(event,'关联',e.details.refs.map(r=>r.object.kind+' · '+r.object.id));
               field(event,'下一步',e.details.next);
               events.append(event);

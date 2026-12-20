@@ -9,9 +9,9 @@
 .run-connection[open]{flex-basis:100%}
 .run-connection .run-field{grid-template-columns:minmax(5em,auto) 1fr}
 .run-row{border-top:1px solid var(--line);margin-top:10px;padding-top:12px}
-.run-row summary{list-style:none;position:relative;cursor:pointer;padding-right:18px;outline-offset:4px}
-.run-row summary:after{content:"＋";position:absolute;top:0;right:0;color:var(--t2)}
-.run-row[open] summary:after{content:"−"}
+.run-row>summary{list-style:none;position:relative;cursor:pointer;padding-right:18px;outline-offset:4px}
+.run-row>summary:after{content:"＋";position:absolute;top:0;right:0;color:var(--t2)}
+.run-row[open]>summary:after{content:"−"}
 .run-meta{font-size:11px;color:var(--t2);margin-bottom:7px;font-variant-numeric:tabular-nums}
 .run-meta time{color:var(--t3)}
 .run-state{font-weight:600;display:inline-flex;align-items:center;gap:5px}
@@ -26,3 +26,8 @@
 .run-event{padding:10px 0;border-bottom:1px dashed var(--line);font-size:13px}
 .run-event p{margin:4px 0 0;line-height:1.6}
 .run-detail button,.run-list>.btn{margin:10px 10px 0 0}
+.run-facts{margin:10px 0;padding:8px 0;border-top:1px solid var(--line);font-size:13px}
+.run-facts summary{cursor:pointer;color:var(--t2);line-height:1.7}
+.run-facts[open]>summary{font-weight:600;margin-bottom:8px;color:var(--t1)}
+.run-facts .run-facts{padding:6px 0;margin:4px 0}
+.run-audit-text{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;user-select:text}
