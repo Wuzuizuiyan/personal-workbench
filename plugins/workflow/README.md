@@ -78,4 +78,4 @@
 
 ## 验证
 
-在含测试文件的源码目录运行 `node --test test/*.test.mjs`。命令行授权检查用 `node test/install.mjs <程序绝对路径>`，另有 `test/handoff.mjs` 和 `test/decisions.mjs` 使用同样参数。它们先验证隔离探针，使用全新的临时工作区，不在日常工作台写测试数据。
+在「工作进展」中展开一项工作，接手时用 `resume` 核对同一目标、未结分工和交回依据。普通安装无需运行测试。开发者在[公开源码](https://github.com/Wuzuizuiyan/personal-workbench/tree/workflow-v2.1.0)根目录运行 `node plugins/workflow/test/collaboration.mjs <工作台程序绝对路径>`，可在隔离工作区验证分工和跨会话接续。插件 ZIP 不包含测试和工作台源码。
