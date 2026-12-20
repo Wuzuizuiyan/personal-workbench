@@ -45,7 +45,7 @@ export function preferenceText(flows, projectName, raw, version='v1.0') {
     '> name: '+preferenceName,'> class: 流程类','> scope: '+projectName,
     '> version: '+version,'> status: active','> updated: '+today(),'> inject: on-demand','',
     '使用已启用的工作流插件时，本项目新工作默认使用「'+name+'」。'+(s.require_review?'交付前提醒独立复核。':'需要时发起复核。'),
-    '已经开始的工作遵守原任务备注中保留的版本。',...s.extra_checks.map(t=>'- '+t),'',
+    '已经开始的工作继续遵守开工时记录的版本。',...s.extra_checks.map(t=>'- '+t),'',
     configStart,JSON.stringify(s),configEnd,''
   ].join('\n');
 }

@@ -11,30 +11,69 @@ const opts = {cwd:root, windowsHide:true, maxBuffer:64*1024*1024};
 const git = (...args) => execFileSync('git',['--no-replace-objects',...args],opts).toString().trimEnd();
 const head = () => git('rev-parse','HEAD');
 const validId = id => /^[a-f0-9]{40}$/.test(id);
-const workflowFiles = [
-  'plugins/workflow/manifest.json',
-  'plugins/workflow/entry.mjs',
-  'plugins/workflow/options.mjs',
-  'plugins/workflow/record.mjs',
-  'plugins/workflow/rules.mjs',
-  'plugins/workflow/context.mjs',
-  'plugins/workflow/workflow.mjs',
-  'plugins/workflow/view.mjs',
-  'plugins/workflow/decisions.mjs',
-  'plugins/workflow/proposal.mjs',
-  'plugins/workflow/index.html',
-  'plugins/workflow/flows.json',
-  'plugins/workflow/工作台协作.md',
-  'plugins/workflow/README.md',
-  'plugins/workflow/images/library.png',
-  'plugins/workflow/images/project.png',
+const pluginFiles = {
+  workflow: [
+    'manifest.json', 'README.md', 'cli.mjs', 'stdio.mjs',
+    'entry.mjs', 'options.mjs', 'record.mjs', 'rules.mjs', 'context.mjs',
+    'workflow.mjs', 'view.mjs', 'decisions.mjs', 'proposal.mjs', 'runs.mjs',
+    'direction.mjs', 'collaboration.mjs', 'methods.mjs', 'method-panel.mjs',
+    'steps.mjs', 'program.mjs', 'transitions.mjs', 'instances.mjs', 'launcher.mjs',
+    'assessment.mjs', 'index.html', 'flows.json', '工作台协作.md', '组合执行.md',
+  ],
+  library: [
+    'manifest.json', 'README.md', 'entry.mjs', 'guide.md', 'index.html',
+  ],
+  retrospective: [
+    'manifest.json', 'README.md', 'entry.mjs', 'evidence.mjs', 'review.mjs',
+    'view.mjs', 'changes.mjs', 'skill.mjs', 'effects.mjs', 'guide.md', 'index.html',
+  ],
+};
+const kitFiles = [
+  'plugins/author-kit/README.md',
+  'app/docs/reference/plugin-extensions.md',
+  'app/docs/reference/mcp-api.md',
+  ...pluginFiles.library.map(name=>'plugins/library/'+name),
 ];
+const pluginPaths = key=>pluginFiles[key].map(name=>'plugins/'+key+'/'+name);
 const workflowImages = new Map([
   ['plugins/workflow/images/library.png','918de49cd1f5b5491b929165dceb28ebfbcef76c1135bd18c2a91a9034add72c'],
   ['plugins/workflow/images/project.png','ec31ec8253544ccbb2ebd11519c3de0b68dc40b9fd7d394f50c66aca6b53ee3d'],
 ]);
 const approvedAdditions = [
-  'app/scripts/workflow-package.ps1', ...workflowFiles,
+  'app/scripts/workflow-package.ps1',
+  ...pluginPaths('workflow'), ...pluginPaths('library'), ...pluginPaths('retrospective'),
+  ...workflowImages.keys(), 'plugins/README.md', 'plugins/author-kit/README.md',
+  'plugins/workflow/test/collaboration.mjs',
+  // 0.6.0 受复核的工作空间、执行接续、能力发现和插件数据模块。
+  'app/src-tauri/src/commands/workspace.rs',
+  'app/src-tauri/src/mcp/extensions/contract.rs',
+  'app/src-tauri/src/mcp/extensions/data.rs',
+  'app/src-tauri/src/mcp/extensions/discovery.rs',
+  'app/src-tauri/src/mcp/extensions/exchange.rs',
+  'app/src-tauri/src/mcp/extensions/method_tests.rs',
+  'app/src-tauri/src/mcp/extensions/procedure_tests.rs',
+  'app/src-tauri/src/mcp/extensions/retrospective_tests.rs',
+  'app/src-tauri/src/mcp/extensions/workspace_tests.rs',
+  'app/src-ui/css/runs.css',
+  'app/src-ui/js/runs.js',
+  'app/src-ui/js/plugin-actions.js',
+  'app/workbench-core/src/domain/catalog/index.rs',
+  'app/workbench-core/src/domain/catalog/links.rs',
+  'app/workbench-core/src/domain/catalog/lookup.rs',
+  'app/workbench-core/src/domain/catalog/mod.rs',
+  'app/workbench-core/src/domain/catalog/model.rs',
+  'app/workbench-core/src/domain/catalog/register.rs',
+  'app/workbench-core/src/domain/catalog/tests.rs',
+  'app/workbench-core/src/domain/plugin_data/mod.rs',
+  'app/workbench-core/src/domain/plugin_data/receipts.rs',
+  'app/workbench-core/src/domain/plugin_data/records.rs',
+  'app/workbench-core/src/domain/plugin_data/tests.rs',
+  'app/workbench-core/src/domain/runs/mod.rs',
+  'app/workbench-core/src/domain/runs/model.rs',
+  'app/workbench-core/src/domain/runs/read.rs',
+  'app/workbench-core/src/domain/runs/tests.rs',
+  'app/workbench-core/src/domain/runs/write.rs',
+  'app/workbench-mcp/src/workspace.rs',
   // 本机 MCP 的操作目录和主窗口确认请求，不含运行时申请或回执。
   'app/src-tauri/src/mcp/operations.rs',
   'app/src-tauri/src/mcp/review.rs',
@@ -310,45 +349,65 @@ function prepare(upload) {
   }
   console.log(upload?'已上传':'已核对，未上传',folder);
 }
-// The plugin is offered under its own tag. Only Git objects from the verified
-// public commit enter the staging folder. No local preferences or task records.
-function prepareWorkflow(upload) {
-  const id = cleanPublic();
-  const tree = readTree(id).filter(f=>f.name.startsWith('plugins/workflow/'));
-  requireSafe(tree.length===workflowFiles.length && tree.every(f=>workflowFiles.includes(f.name)), '工作流清单不一致');
-  const blobs = readBlobs(tree.map(f=>f.id));
-  const entry = JSON.parse(blobs.get(tree.find(f=>f.name==='plugins/workflow/manifest.json').id));
-  requireSafe(entry.name==='workflow' && /^\d+\.\d+\.\d+$/.test(entry.version),'插件版本无效');
-  const tag='workflow-v'+entry.version;
+// Only explicitly reviewed blobs from the verified public commit enter each ZIP.
+// Source-only screenshots, tests and local settings are never copied.
+function verifyPlugin(key, entry) {
+  const ext=entry.extension;
+  requireSafe(entry.name===key && /^\d+\.\d+\.\d+$/.test(entry.version) &&
+    ext?.api===2 && Array.isArray(ext.modules) && Array.isArray(ext.assets) &&
+    ext.modules.includes(ext.module) && ext.assets.includes(entry.entry) &&
+    ext.assets.includes(ext.guide),'插件名称、版本或入口无效');
+  const files=['manifest.json','README.md',...ext.modules,...ext.assets];
+  if(key==='workflow')files.push('cli.mjs','stdio.mjs');
+  requireSafe(files.length===pluginFiles[key].length && new Set(files).size===files.length &&
+    files.every(name=>pluginFiles[key].includes(name)), '插件声明与已审核的发行文件不符');
+}
+function preparePackage(key, upload) {
+  const id=cleanPublic();
+  const kit=key==='plugin-author-kit';
+  const paths=kit?kitFiles:pluginPaths(key);
+  const tree=new Map(readTree(id).map(f=>[f.name,f.id]));
+  const config='app/src-tauri/tauri.conf.json';
+  const sources=kit?[...paths,config]:paths;
+  requireSafe(new Set(paths).size===paths.length && sources.every(p=>tree.has(p)), '发行清单缺少文件或存在重复项');
+  const blobs=readBlobs([...new Set(sources.map(p=>tree.get(p)))]);
+  const bytes=path=>blobs.get(tree.get(path));
+  const plugin=kit?'library':key;
+  const entry=JSON.parse(bytes('plugins/'+plugin+'/manifest.json'));
+  verifyPlugin(plugin,entry);
+  const version=kit?JSON.parse(bytes(config)).version:entry.version;
+  requireSafe(/^\d+\.\d+\.\d+$/.test(version),'发行版本无效');
+  const tag=key+'-v'+version;
   const verifyTag=()=>requireSafe(execFileSync('gh',['api','repos/'+repo+'/commits/refs/tags/'+tag,'--jq','.sha'],opts)
-    .toString().trim()===id,'请先核实远端插件标签');
-  if (upload) verifyTag();
+    .toString().trim()===id,'请先核实远端发行标签');
+  if(upload)verifyTag();
   const target=join(root,'app/src-tauri/target');
   mkdirSync(target,{recursive:true});
-  const source=mkdtempSync(join(target,'workflow-input-'));
-  for(const item of tree) {
-    const bytes=blobs.get(item.id);
-    checkContent(item.name,bytes);
-    if(workflowImages.has(item.name))requireSafe(digest(bytes)===workflowImages.get(item.name),'说明图片未经核对');
-    const out=join(source,item.name);
+  const source=mkdtempSync(join(target,key+'-input-'));
+  const inputs=paths.map(path=>{
+    const name=kit?(path==='plugins/author-kit/README.md'?'README.md':path):path.slice('plugins/'.length);
+    checkContent(path,bytes(path));
+    const out=join(source,name);
     mkdirSync(dirname(out),{recursive:true});
-    writeFileSync(out,bytes,{flag:'wx'});
-  }
-  const folder=mkdtempSync(join(target,'workflow-release-'));
-  const name='workflow-'+entry.version+'.zip';
+    writeFileSync(out,bytes(path),{flag:'wx'});
+    return {path,name,out};
+  });
+  const folder=mkdtempSync(join(target,key+'-release-'));
+  const name=key+'-'+version+'.zip';
   const archive=join(folder,name), sums=join(folder,'SHA256SUMS.txt');
   execFileSync('pwsh',['-NoProfile','-NonInteractive','-File',join(root,'app/scripts/workflow-package.ps1'),
-    '-Root',join(source,'plugins/workflow'),'-Archive',archive],{...opts,windowsHide:true,stdio:'inherit'});
-  for (const f of tree) requireSafe(regular(join(source,f.name)).equals(blobs.get(f.id)),'打包输入发生变化');
+    '-Package',key,'-Root',source,'-Archive',archive,'-Entries',JSON.stringify(inputs.map(i=>i.name))],
+    {...opts,windowsHide:true,stdio:'inherit'});
+  for(const f of inputs)requireSafe(regular(f.out).equals(bytes(f.path)),'打包输入发生变化');
   const hash=digest(regular(archive)), checksum=hash+'  '+name+'\n';
   writeFileSync(sums,checksum,{flag:'wx'});
-  requireSafe(cleanPublic()===id, '插件打包期间源码发生变化');
+  requireSafe(cleanPublic()===id, '打包期间源码发生变化');
   if(upload) {
     verifyTag();
     requireSafe(digest(regular(archive))===hash && regular(sums).toString()===checksum,'上传内容发生变化');
     execFileSync('gh',['release','upload',tag,archive,sums,'--repo',repo],{...opts,stdio:'inherit'});
   }
-  console.log(upload?'插件已上传':'插件已核对，未上传',folder);
+  console.log(upload?'已上传':'已核对，未上传',folder);
 }
 
 if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta.url) {
@@ -364,9 +423,11 @@ if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta
     }
     case 'source': cleanPublic(); break;
     case 'prepare': case 'upload': {
-      requireSafe(!args.length || args.length===1 && args[0]==='--workflow', '不支持的发行目标');
-      const run=args.length ? prepareWorkflow : prepare;
-      run(task==='upload'); break;
+      requireSafe(!args.length || args.length===1 && ['--workflow','--library','--retrospective','--plugin-author-kit'].includes(args[0]),
+        '不支持的发行目标');
+      if(args.length)preparePackage(args[0].slice(2),task==='upload');
+      else prepare(task==='upload');
+      break;
     }
     default: throw new Error('未知的发布检查操作');
   }

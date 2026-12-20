@@ -186,6 +186,10 @@ window.App.registerView('plugin', (model, App) => {
   }
 
   const rights = {
+    discover:'搜索可见对象和工具', describe_object:'对象来源、依赖和关联', register_object:'登记可检索的公开摘要',
+    list_runs:'项目执行与进展摘要', read_run:'执行历史与依据', start_run:'新建执行', append_run:'续写自身执行',
+    store_get:'本插件记录及旧版',store_list:'本插件目录',store_commit:'保存或升级本插件数据',
+    call_plugin:'查询获准的其他插件',run_plugin:'向获准的其他插件提交写入',get_receipt:'查询本插件调用回执',
     get_todo: '待办详情和备注', list_todos: '待办列表和备注', list_backlog: '未排期待办',
     list_projects: '项目列表', list_decisions: '决定和背景', list_link_folders: '项目资料分组',
     list_links: '资料地址和备注', read_report: '报告', 'project-skills': '项目规则索引',
@@ -236,6 +240,10 @@ window.App.registerView('plugin', (model, App) => {
       };
       list('可读取', preview.read);
       list('可写入', preview.write);
+      if(preview.storage_version) add(body,'p','本插件可独立保存资料。存储格式 v'+preview.storage_version+'，停用后仍可导出。');
+      for(const entry of preview.imports||[])add(body,'p','可向 '+entry.plugin_id+' v'+entry.version+
+        (entry.write?' 提交写入 ':' 发起查询 ')+entry.action+'。需要双方均已获准。');
+      for(const a of preview.actions)if(a.callers?.length)add(body,'p','允许 '+a.callers.join('、')+' 调用 '+a.name+'，'+(a.write?'可写入':'只读')+'。');
       add(body, 'p', preview.write.length
         ? '打开页面只允许读取。外部客户端发起写入时，工作台不会逐次弹窗。停用后，已写入的记录会保留。'
         : '此版本没有申请写入权限。停用后，将撤下插件操作和说明。');
@@ -424,6 +432,7 @@ window.App.registerView('plugin', (model, App) => {
     const s = ensureShell();
     if (!s) return false;
     removePanel();
+    window.PluginActions?.clear();
     const plugins = App.catalog.plugins || [];
     const p = plugins.find((x) => x.id === model.data.id);
     // 标题、来源目录和正文必须属于同一份清单。换插件时不能沿用旧 iframe。
@@ -445,6 +454,7 @@ window.App.registerView('plugin', (model, App) => {
       s.head.style.display = '';
       s.empty.style.display = '';
       renderEmpty(plugins.length ? 'unselected' : 'none');
+      window.PluginActions?.show(s,null,null,isCurrent,App);
       return true;
     }
     s.name.textContent = p.title;
@@ -459,6 +469,7 @@ window.App.registerView('plugin', (model, App) => {
       if (!isCurrent() || model.data.id !== p.id || !App.catalog.plugins.includes(p)) return false;
       showConsent(s, p, preview, isCurrent);
     }
+    window.PluginActions?.show(s,p,preview,isCurrent,App);
     if (preview?.enabled && preview.settings) {
       try {
         const reply = await api.pluginSettings(p.id, preview.fingerprint);

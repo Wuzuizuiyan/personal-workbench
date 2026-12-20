@@ -1,4 +1,6 @@
 // Project-bound views are rebuilt from the workbench on every read.
+import {direction} from './direction.mjs';
+import {collaboration,collaborationNotices} from './collaboration.mjs';
 import {outside,digest, requireThat, strings, text, unique, keys} from './record.mjs';
 
 export const groups=['todo_ids','decision_ids','link_ids'];
@@ -14,6 +16,8 @@ export function references(record) {
     for(const k of groups) for(const id of ids(e[k])) sets[k].add(id);
     for(const pair of e.detached||[]) {
       const [key,id]=pair.split('/');
+      requireThat(key!=='decision_ids'||!record.events.some(item=>item.change?.decision_id===id),
+        '方向调整必须保留决定和依据。要修订请另提变更');
       requireThat(groups.includes(key) && sets[key].delete(id),'解除的关联不存在，请先重新读取');
     }
   }
@@ -83,13 +87,16 @@ export function stateOf(record) {
   const last=events.at(-1);
   const point=events.findLast(e=>['begin','pause','progress'].includes(e.kind));
   const sealed=last.kind==='finish';
+  const stopped=last.kind==='stop';
   const [state,next]=({
+    stop:[last.outcome==='failed'?'尝试失败':'已中止',last.next],
     pause:['已暂停',point.next],request:['待复核','将工作编号交给独立复核者'],
     pass:['已复核','核对证据并交付'],return:['需修正','根据复核意见修正并重新送审'],
     finish:['已交付','回看交付记录'],
-  })[last.kind]||['进行中',point.next];
+  })[last.kind]||[point.kind==='pause'?'已暂停':'进行中',point.next];
   return {
-    state,actor:sealed?last.actor:point.actor,latest:sealed?last.result:point.summary,next,
+    state,actor:last.actor,latest:sealed?last.result:stopped?last.summary:point.summary,next,
+    action:point.action,deliverable:point.deliverable,warning:point.warning,blockers:point.blockers,
     reported_at:sealed?last.at:point.at,updated_at:last.at,
     alignment:point.alignment,corrections:events.filter(e=>e.correction).map(e=>e.correction),
     assumptions:point.assumptions||[], evidence:point.evidence||[],changes:point.changes||[],
@@ -100,14 +107,20 @@ export function stateOf(record) {
 export async function packet(todo,record,refs,history=false) {
   const {plan,events}=record, last=events.at(-1);
   const current=stateOf(record);
+  const team=collaboration(record);
   const request=events.findLast(e=>e.kind==='request');
   const review=events.findLast(e=>e.kind==='return'||e.kind==='pass');
   const basis=await digest(refs);
   const stale=['pass','request'].includes(last.kind) && basis!==last.basis;
   const blockers=[];
+  const change=record.run?direction(record,refs):null;
   if(last.kind!=='finish') {
+    blockers.push(...collaborationNotices(team));
+    if(current.warning)blockers.push(current.warning);
+    if(current.blockers)blockers.push(...current.blockers);
+    if(change?.changes.some(c=>c.status==='verify'))blockers.push('改向结论与原决定尚未核实，继续沿用原约定');
     if(todo.status!=='doing') blockers.push('工作台待办状态为 '+todo.status+'，请人工核对实际进度');
-    if(last.kind==='pause')blockers.push('这项工作已暂停，请先重新核对目标');
+    if(current.state==='已暂停')blockers.push('这项工作已暂停，请先重新核对目标');
     if(current.assumptions.length)blockers.push('还有未验证的假设');
     if(current.evidence.length!==plan.checks.length)blockers.push('请按验收问题逐项给出证据');
     const extra=outside(plan,current.changes);
@@ -130,13 +143,18 @@ export async function packet(todo,record,refs,history=false) {
     current.state='待收口';
     current.next=last.basis===basis?'核对原待办状态后按原参数重试交付':'交付时资料有变化，请用 progress 重新核对原目标、证据与复核要求';
   }
+  if(last.kind==='finish'&&todo.done&&record.run?.state==='waiting'){
+    current.state='待收口';current.next='请核对当日报告并按相同参数重试交付';
+  }
   const decided=refs.filter(r=>r.kind==='decision' && ['decided','dropped'].includes(r.status));
   const pending=refs.filter(r=>r.kind==='decision' && r.status==='pending');
   return {
-    project_id:todo.project_id,work_id:todo.id,title:todo.title,head:await digest([todo,refs]),
+    project_id:todo.project_id,work_id:todo.id,title:todo.title,head:await digest(record.run?[todo,refs,record.run.run_id,record.run.revision]:[todo,refs]),
+    ...(record.run?{run_id:record.run.run_id,revision:record.run.revision,...change}:{}),
     plan,decided,pending,current,related:refs,blockers,
+    ...(team?{collaboration:team}:{}),
     notices:last.kind==='finish'?(last.notices||[]):blockers,
-    ready:!blockers.length,can_finish:last.kind!=='finish'&&todo.status==='doing',
+    ready:!blockers.length,can_finish:!['finish','stop'].includes(last.kind)&&todo.status==='doing',
     review:request?{request,response:review&&events.lastIndexOf(review)>events.lastIndexOf(request)?review:null,
       stale:stale || !['pass','request','return','finish'].includes(last.kind)}:null,
     task_status:todo.status,original_note:record.original,

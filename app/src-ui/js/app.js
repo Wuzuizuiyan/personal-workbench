@@ -517,7 +517,10 @@ window.App = (() => {
         p.enabled ? '外部客户端可按下列权限调用此版本。允许写入后，日常修改不会逐次询问。只批准你信任的插件。'
           : '外部客户端将无法再调用该插件，原有文件和记录都会保留。',
         () => api.setPluginExtension(p.id, v.fingerprint, p.enabled),
-        { 读取: v.read, 写入: v.write, 操作: v.actions, 说明: v.guide, 版本指纹: v.fingerprint }];
+        { 读取: v.read, 写入: v.write, 存储版本: v.storage_version || '未声明',
+          可调用的其他插件: (v.imports || []).map(i=>i.plugin_id+' v'+i.version+' · '+i.action+(i.write?' · 写入':' · 查询')),
+          允许其他插件调用: v.actions.filter(a=>a.callers?.length).map(a=>a.name+' ← '+a.callers.join('、')),
+          界面操作: (v.controls||[]).map(c=>c.label+' · '+c.action), 操作: v.actions, 说明: v.guide, 版本指纹: v.fingerprint }];
     }
     if (action === 'apply_skill_revision') {
       const v = await api.previewSkillRevision(p.todo_id);

@@ -12,6 +12,9 @@ window.api = (() => {
   };
 
   return {
+    searchWorkspace: (query, detail = false) => call('search_workspace', { query, detail }),
+    listRuns: (filter) => call('list_runs', { filter }),
+    readRun: (query) => call('read_run', { query }),
     // 板块
     listBoards: (includeArchived = false) => call('list_boards', { includeArchived }),
     listBoardsProgress: () => call('list_boards_progress'),
@@ -151,6 +154,9 @@ window.api = (() => {
     recoverSkillTransactions: () => call('recover_skill_transactions'),
     ensureSkillReferenceProposal: () => call('ensure_skill_reference_proposal'),
     // 本机插件。只读视图和主窗口内的扩展授权分开。
+    executePlugin: (request, write) => call('execute_plugin', { request, write }),
+    pluginInventory: () => call('plugin_inventory'),
+    exportPluginData: pluginId => call('export_plugin_data', { pluginId }),
     listPlugins: () => call('list_plugins'),
     readPluginEntry: (id, expected = null) => call('read_plugin_entry', { id, expected }),
     pluginSettings: (id, expected, revision = null, request = {}) => call('plugin_settings', { id, expected, revision, request }),

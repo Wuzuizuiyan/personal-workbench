@@ -28,11 +28,22 @@ pub struct Action {
     pub name: String,
     pub description: String,
     pub write: bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub capability: Option<workbench_core::domain::catalog::Capability>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub keywords: Vec<String>,
+    #[serde(default, skip_serializing_if="Vec::is_empty")]
+    pub callers: Vec<String>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Definition {
-    api: u32,
+    pub api: u32,
+    pub storage_version: Option<i64>,
+    #[serde(default)]
+    pub imports: Vec<super::contract::Import>,
+    #[serde(default)]
+    pub controls: Vec<super::contract::Control>,
     guide: String,
     #[serde(default)]
     pub hint: Option<String>,
@@ -66,6 +77,10 @@ pub(super) struct Package {
 
 #[derive(Clone, Serialize)]
 pub struct Preview {
+    pub api: u32,
+    pub storage_version: Option<i64>,
+    pub imports: Vec<super::contract::Import>,
+    pub controls: Vec<super::contract::Control>,
     pub id: String,
     pub title: String,
     pub version: String,
@@ -123,8 +138,10 @@ fn valid_text(s: &str, max: usize) -> bool {
 }
 pub(super) fn method_write(name: &str) -> Option<bool> {
     match name {
+        "store_get" | "store_list" | "get_receipt" | "call_plugin" => Some(false),
+        "store_commit" | "run_plugin" => Some(true),
         "project-skill" | "project-skills" => Some(false),
-        _ => Business::<Local>::plugin_method_is_write(name),
+        _ => workbench_mcp::workspace::is_write(name).or_else(|| Business::<Local>::plugin_method_is_write(name)),
     }
 }
 
@@ -146,10 +163,10 @@ impl Package {
         );
         ensure!(
             manifest.name == id
-                && def.api == 1
+                && matches!(def.api,1|2)
                 && valid_text(&manifest.title, 128)
                 && valid_text(&manifest.version, 48),
-            "扩展名称须与文件夹一致，使用 API 1 并填写名称和版本"
+            "扩展名称须与文件夹一致，使用 API 1 或 2 并填写名称和版本"
         );
         ensure!(
             (1..=24).contains(&def.modules.len())
@@ -167,6 +184,9 @@ impl Package {
         );
         let mut seen = BTreeSet::new();
         for a in &def.actions {
+            ensure!(a.keywords.len()<=16 && a.keywords.iter().all(|v|valid_text(v,128)) &&
+                a.capability.as_ref().is_none_or(|v|v.dependencies.len()<=16 && serde_json::to_vec(v).is_ok_and(|data|data.len()<=8192)),
+                "能力说明或关键词过长");
             ensure!(
                 identifier(&a.name) && seen.insert(&a.name) && valid_text(&a.description, 768),
                 "扩展操作名重复、无效或缺少说明"
@@ -188,6 +208,7 @@ impl Package {
             }
         }
 
+        super::contract::validate(id,&def)?;
         let mut modules = BTreeMap::new();
         let mut assets = BTreeMap::new();
         let mut names = BTreeSet::new();
@@ -251,6 +272,10 @@ impl Package {
         let saved = approval(db, &self.id)?;
         let enabled = saved.as_deref() == Some(&self.fingerprint);
         Ok(Preview {
+            api:self.definition.api,
+            storage_version:self.definition.storage_version,
+            imports:self.definition.imports.clone(),
+            controls:self.definition.controls.clone(),
             id: self.id.clone(),
             title: self.title.clone(),
             version: self.version.clone(),

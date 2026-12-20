@@ -2,7 +2,7 @@
 window.Dialog = (() => {
   /**
    * 表单对话框
-   * @param {{title:string, fields:Array<{key,label,value?,placeholder?,type?,options?,required?,hint?,min?,max?}>, okText?, danger?, message?}} opts
+   * @param {{title:string, fields:Array<{key,label,value?,placeholder?,type?,options?,required?,hint?,min?,max?,preserveWhitespace?}>, okText?, danger?, message?}} opts
    *        opts.onReady(overlay)：挂载后回调，供调用方做条件显隐/动态校验
    *        opts.onSubmit(values, changes)：可选异步写入，分别传全量与修改项。调用方提示错误并抛出，失败时保留表单。
    * @returns {Promise<Object<string,string>|null>} 确认=各字段值；取消/关闭=null
@@ -46,9 +46,11 @@ window.Dialog = (() => {
       if (typeof opts.onReady === 'function') opts.onReady(overlay);
 
       // 以控件的实际初值为准，避免换行、颜色和空白规范化被误判为用户修改。
+      const preserve = new Set(opts.fields.filter(f=>f.preserveWhitespace).map(f=>f.key));
+      const valueOfInput = el => preserve.has(el.dataset.key) ? el.value : el.value.trim();
       const initial = new Map();
       if (opts.onSubmit) {
-        overlay.querySelectorAll('[data-key]').forEach(el => initial.set(el.dataset.key, el.value.trim()));
+        overlay.querySelectorAll('[data-key]').forEach(el => initial.set(el.dataset.key, valueOfInput(el)));
       }
       let finished = false, submitting = false;
       const close = (val) => {
@@ -63,9 +65,8 @@ window.Dialog = (() => {
         const values = {};
         const missing = [];
         overlay.querySelectorAll('[data-key]').forEach((inp) => {
-          const v = inp.value.trim();
-          values[inp.dataset.key] = v;
-          if (inp.required && !v) missing.push(inp.dataset.key);
+          values[inp.dataset.key] = valueOfInput(inp);
+          if (inp.required && !inp.value.trim()) missing.push(inp.dataset.key);
         });
         if (missing.length) {
           // 必填校验失败：toast 提示并保持对话框打开（此前静默返回 null，Enter 无任何反馈）

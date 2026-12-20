@@ -1,0 +1,132 @@
+{
+  "name": "library",
+  "title": "资料索引",
+  "version": "1.0.0",
+  "description": "为项目保留可复用资料的来源、用途和版本。正文仍由来源管理。",
+  "entry": "index.html",
+  "extension": {
+    "api": 2,
+    "storage_version": 1,
+    "settings": true,
+    "module": "entry.mjs",
+    "modules": [
+      "entry.mjs"
+    ],
+    "guide": "guide.md",
+    "assets": [
+      "guide.md",
+      "index.html"
+    ],
+    "view": "view",
+    "read": [
+      "store_list",
+      "store_get",
+      "list_projects",
+      "describe_object",
+      "list_runs"
+    ],
+    "write": [
+      "store_commit",
+      "register_object",
+      "start_run"
+    ],
+    "actions": [
+      {
+        "name": "capture",
+        "description": "收录项目资料，保存摘要并登记来源、用途和处理依据。相同位置沿用原编号。",
+        "write": true,
+        "keywords": [
+          "资料",
+          "来源",
+          "归集",
+          "收藏"
+        ],
+        "capability": {
+          "inputs": [
+            "project",
+            "title",
+            "locator",
+            "purpose",
+            "expected_revision?"
+          ],
+          "outputs": [
+            "object",
+            "revision",
+            "run_id"
+          ],
+          "scope": "本机未归档项目"
+        }
+      },
+      {
+        "name": "lookup",
+        "description": "按项目名称与资料位置读回自己保存的说明和版本。",
+        "write": false,
+        "capability": {
+          "inputs": [
+            "project",
+            "locator"
+          ],
+          "outputs": [
+            "title",
+            "purpose",
+            "revision"
+          ]
+        }
+      },
+      {
+        "name": "view",
+        "description": "查看最近收录的资料。",
+        "write": false
+      }
+    ],
+    "controls": [
+      {
+        "action": "capture",
+        "label": "收录资料",
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目名称或编号",
+            "required": true
+          },
+          {
+            "key": "title",
+            "label": "资料名称",
+            "required": true
+          },
+          {
+            "key": "locator",
+            "label": "原始位置",
+            "required": true
+          },
+          {
+            "key": "purpose",
+            "label": "什么工作会用到它，使用时有哪些限制",
+            "multiline": true,
+            "required": true
+          },
+          {
+            "key": "expected_revision",
+            "label": "修改已有资料时填当前版本"
+          }
+        ]
+      },
+      {
+        "action": "lookup",
+        "label": "查阅资料",
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目名称或编号",
+            "required": true
+          },
+          {
+            "key": "locator",
+            "label": "原始位置",
+            "required": true
+          }
+        ]
+      }
+    ]
+  }
+}

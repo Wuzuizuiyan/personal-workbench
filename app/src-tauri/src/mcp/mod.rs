@@ -163,7 +163,7 @@ pub struct SettingValue {
 impl Local {
     fn plugin_index(&self) -> String {
         self.access().ok()
-            .map(|conn| extensions::index(&conn, &self.db_path))
+            .map(|conn| extensions::entry(&conn, &self.db_path))
             .unwrap_or_default()
     }
 
@@ -437,7 +437,7 @@ impl ServerHandler for WorkbenchMcp {
              典型用法：get_day 读今日 → add_quick_note 写随手记 → write_report_section 写日报 B 层。\
              报告 A 层为程序实时聚合，B 层只追加不覆盖。\
              内置助理已经停用。新工作请用 create_decision 或 create_todo 记录，历史助理任务只能查询或取消。\
-             整理、备份、设置和本机确认见 list_desktop_operations。开工或接手请读取 workbench://status 和工作台已批准的插件说明。{additions}"),
+             整理、备份、设置和本机确认见 list_desktop_operations。开工或接手读 workbench://status，用 desktop_query 的 discover 按需查资料和工具，核对相关说明与授权。{additions}"),
         )
     }
 
@@ -480,7 +480,7 @@ impl ServerHandler for WorkbenchMcp {
                 if matches!(uri, "workbench://status" | "workbench://skills")
                     || uri.starts_with("workbench://project-skills/")
                 {
-                    text.push_str(&extensions::index(&c, &host.db_path));
+                    text.push_str(&extensions::entry(&c, &host.db_path));
                 }
                 text
             }

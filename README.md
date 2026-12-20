@@ -7,11 +7,20 @@
 
 ![铅印风格的全景页，展示截止提醒、上次的工作和今天的任务](./app/docs/design/decisions-20261218/press.png)
 
-## 0.5.0 桌面版
+## 0.6.0 桌面版
 
-[下载 Windows 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.5.0) · [单独下载工作流插件](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v1.0.0)
+[下载 Windows x64 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.6.0) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
 
-在「插件」中打开目录，把解压后的完整文件夹放进去并重新加载。在插件页面核对权限后启用。外部 AI 重新连接桌面 MCP 后可以发现规则、按项目接续任务。是否采用工作流由客户端控制。插件单独安装，原有静态插件仍可用。
+在项目或任务中查看各次执行、目标、最近结果和下一步。用全局查找定位资料、关联工作与已授权的工具。换会话时，外部 AI 可通过本机 MCP 按需接续。
+
+| 可选下载 | 用途 |
+| --- | --- |
+| [工作流 2.1.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v2.1.0) | 采用个人方法，组合稳定的流程。复杂工作可由主会话统筹，分别交给独立参与者实现、测试和验收 |
+| [资料索引 1.0.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/library-v1.0.0) | 按原始位置、用途和适用范围找回资料 |
+| [工作复盘 1.0.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/retrospective-v1.0.0) | 从原始依据定位重复问题，跟进改进建议和使用效果 |
+| [插件开发包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/plugin-author-kit-v0.6.0) | 根据公开接口制作带数据、表单和操作的独立插件，无需编译桌面程序 |
+
+在「插件」中打开目录，解压需要的插件，重新加载并核对权限后启用。更换版本需要本人再次确认。客户端决定是否以及怎样调用外部 Agent。工作台不会启动模型，也不会改动客户端配置。
 
 ## 项目和多设备
 
@@ -19,14 +28,9 @@
 
 在项目或板块内右键新建任务、随手记或待决定，能沿用当前页面的归属。全局页面不会把上次筛选的项目填进新记录。[版本说明和升级前准备](./STATUS.md)
 
-## 从一个问题开始
+## 从待决定接续工作
 
-例如，夜间靠岸时，玩家连续错过了第二个泊位。要给转向加辅助线吗？
-
-1. 进入 **待决定**，写下问题、试玩反馈和来源。也可以直接把灵感池里的随手记转成问题。
-2. 按项目或板块筛选，左侧用 ↑ ↓ 浏览，右侧核对背景和原始记录。
-3. 选择 **做出决定**，写下「低速转向时显示短辅助线」。默认同时生成一条未排期任务，可以把标题改成「实现低速辅助线并试玩」。
-4. 只需留档时，取消勾选即可。选择 **放弃并留痕** 也能保留原因。以后通过问题、背景或结论检索。
+在「待决定」留下需要判断的问题、背景和依据。决定后写下结论及理由，可同时创建一条待办。仅需留档时取消创建待办，已放弃的选项仍可保留依据。后续工作按项目或原始问题查找。
 
 ![待决定页，左侧列出问题，右侧展示选中的问题和来源](./app/docs/design/decisions-20261218/decisions.png)
 

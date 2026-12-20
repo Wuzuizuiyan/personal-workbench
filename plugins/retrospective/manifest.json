@@ -1,0 +1,415 @@
+{
+  "name": "retrospective",
+  "title": "工作复盘",
+  "version": "1.0.0",
+  "entry": "index.html",
+  "description": "按工作、对象和方法回查事实，识别重复问题，核对改进是否减少返工。",
+  "extension": {
+    "api": 2,
+    "storage_version": 1,
+    "guide": "guide.md",
+    "module": "entry.mjs",
+    "modules": [
+      "entry.mjs",
+      "evidence.mjs",
+      "review.mjs",
+      "view.mjs",
+      "changes.mjs",
+      "skill.mjs",
+      "effects.mjs"
+    ],
+    "assets": [
+      "guide.md",
+      "index.html"
+    ],
+    "view": "view",
+    "read": [
+      "store_list",
+      "store_get",
+      "read_run",
+      "list_runs",
+      "list_projects",
+      "list_decisions",
+      "get_todo",
+      "list_backlog",
+      "project-skill",
+      "project-skills"
+    ],
+    "write": [
+      "store_commit",
+      "create_todo",
+      "create_decision"
+    ],
+    "hint": "只在有依据的收尾或需要回顾时调用。用 review 按对象或方法找重复现象，用 evidence 查原事件。无依据保留未知，长期修改须本人确认。",
+    "actions": [
+      {
+        "name": "review",
+        "write": false,
+        "description": "按对象或方法、项目和日期范围回顾执行。同一执行中的多条反馈只计一次。",
+        "capability": {
+          "inputs": [
+            "object?",
+            "method?",
+            "project_id?",
+            "from?",
+            "to?",
+            "offset?"
+          ],
+          "outputs": [
+            "runs",
+            "cases",
+            "repeated",
+            "unknown",
+            "next_offset"
+          ]
+        },
+        "keywords": [
+          "复盘",
+          "回顾",
+          "精简",
+          "审计",
+          "经验"
+        ]
+      },
+      {
+        "name": "record",
+        "write": true,
+        "description": "为一条真实事件保留观察、原因、适用条件和反例。没有证据保持未知。",
+        "capability": {
+          "inputs": [
+            "run_id",
+            "revision",
+            "actor",
+            "subject",
+            "scope",
+            "category",
+            "finding",
+            "basis?",
+            "metrics?",
+            "metrics_basis?",
+            "evidence_index?"
+          ],
+          "outputs": [
+            "case",
+            "category"
+          ]
+        },
+        "keywords": [
+          "复核",
+          "反馈",
+          "经验"
+        ]
+      },
+      {
+        "name": "evidence",
+        "write": false,
+        "description": "按执行编号与事件版本回查公开事实和证据。",
+        "capability": {
+          "inputs": [
+            "run_id",
+            "revision"
+          ],
+          "outputs": [
+            "at",
+            "actor",
+            "goal",
+            "summary",
+            "evidence",
+            "refs"
+          ]
+        }
+      },
+      {
+        "name": "finding",
+        "write": false,
+        "description": "读取一条发现及其原始依据，区分复核意见与实际事实。",
+        "capability": {
+          "inputs": [
+            "run_id",
+            "id"
+          ],
+          "outputs": [
+            "fact",
+            "source"
+          ]
+        }
+      },
+      {
+        "name": "view",
+        "write": false,
+        "description": "查看近期执行的复盘摘要和可回查的依据。"
+      },
+      {
+        "name": "suggest",
+        "write": true,
+        "description": "引用原发现，比较改进前后、代价和例外。保存建议，不切换工作方法。",
+        "keywords": [
+          "改进",
+          "合并",
+          "减负"
+        ],
+        "capability": {
+          "inputs": [
+            "cases",
+            "kind",
+            "before",
+            "after",
+            "reason",
+            "impact",
+            "decision_id?"
+          ],
+          "outputs": [
+            "change_id",
+            "revision",
+            "effect"
+          ]
+        }
+      },
+      {
+        "name": "changes",
+        "write": false,
+        "description": "分页查看已保留的改进记录。",
+        "capability": {
+          "inputs": [
+            "offset?",
+            "limit?"
+          ],
+          "outputs": [
+            "items",
+            "next_offset"
+          ]
+        }
+      },
+      {
+        "name": "change",
+        "write": false,
+        "description": "按编号查看依据、前后差异、采用情况和后续结果。",
+        "capability": {
+          "inputs": [
+            "change_id"
+          ],
+          "outputs": [
+            "state",
+            "cases",
+            "before",
+            "after",
+            "effect",
+            "followups"
+          ]
+        }
+      },
+      {
+        "name": "skill_base",
+        "write": false,
+        "description": "读取指定项目已有 Skill 的原文、版本与摘要，供核对修订。",
+        "capability": {
+          "inputs": [
+            "project_id",
+            "name"
+          ],
+          "outputs": [
+            "content",
+            "version",
+            "base_sha256"
+          ]
+        }
+      },
+      {
+        "name": "submit_skill",
+        "write": true,
+        "description": "将改进送入原有 Skill 审校，不能自行批准或写入文件。",
+        "keywords": [
+          "修订",
+          "审校"
+        ],
+        "capability": {
+          "inputs": [
+            "change_id",
+            "expected_revision",
+            "name",
+            "base_sha256",
+            "content"
+          ],
+          "outputs": [
+            "skill",
+            "revision"
+          ]
+        }
+      },
+      {
+        "name": "adopted",
+        "write": true,
+        "description": "记录真实采用依据。项目 Skill 需已完成本人审校且生效内容匹配。不会写入设置。",
+        "capability": {
+          "inputs": [
+            "change_id",
+            "expected_revision",
+            "decision_id?",
+            "proof?",
+            "method?",
+            "baseline_method?",
+            "actor?",
+            "resolution?"
+          ],
+          "outputs": [
+            "adoption",
+            "effect",
+            "revision"
+          ]
+        }
+      },
+      {
+        "name": "followup",
+        "write": true,
+        "description": "引用采用以后新的同类执行，比较观察到的提醒、额外读取与返工。",
+        "keywords": [
+          "效果",
+          "后续观察"
+        ],
+        "capability": {
+          "inputs": [
+            "change_id",
+            "expected_revision",
+            "case",
+            "proof"
+          ],
+          "outputs": [
+            "effect",
+            "followups",
+            "revision"
+          ]
+        }
+      },
+      {
+        "name": "request_decision",
+        "write": true,
+        "description": "为具体改进登记完整对比与影响，等待本人明确选择。不会自行批准或修改方法。",
+        "capability": {
+          "inputs": [
+            "change_id",
+            "expected_revision"
+          ],
+          "outputs": [
+            "request",
+            "revision"
+          ]
+        }
+      }
+    ],
+    "controls": [
+      {
+        "action": "review",
+        "label": "回顾工作",
+        "fields": [
+          {
+            "key": "project_id",
+            "label": "项目编号，可留空",
+            "required": false,
+            "multiline": false
+          },
+          {
+            "key": "from",
+            "label": "开始日期，年-月-日",
+            "required": false,
+            "multiline": false
+          },
+          {
+            "key": "to",
+            "label": "结束日期，年-月-日",
+            "required": false,
+            "multiline": false
+          }
+        ]
+      },
+      {
+        "action": "record",
+        "label": "记录发现",
+        "fields": [
+          {
+            "key": "run_id",
+            "label": "原执行编号",
+            "required": true,
+            "multiline": false
+          },
+          {
+            "key": "revision",
+            "label": "原事件版本",
+            "required": true,
+            "multiline": false
+          },
+          {
+            "key": "actor",
+            "label": "记录人",
+            "required": true,
+            "multiline": false
+          },
+          {
+            "key": "subject",
+            "label": "问题或有效做法",
+            "required": true,
+            "multiline": false
+          },
+          {
+            "key": "category",
+            "label": "没找到入口、已有方法未遵循、缺少工具、约束过多、目标变化、有效做法、其他、依据不足",
+            "required": true,
+            "multiline": false
+          },
+          {
+            "key": "scope",
+            "label": "何时适用",
+            "required": true,
+            "multiline": false
+          },
+          {
+            "key": "finding",
+            "label": "实际观察",
+            "required": true,
+            "multiline": true
+          },
+          {
+            "key": "basis",
+            "label": "支持判断的可查依据，留空则按未知处理",
+            "required": false,
+            "multiline": true
+          },
+          {
+            "key": "counterexample",
+            "label": "已知反例或不适用范围",
+            "required": false,
+            "multiline": true
+          }
+        ]
+      },
+      {
+        "action": "finding",
+        "label": "查看依据",
+        "fields": [
+          {
+            "key": "run_id",
+            "label": "执行编号",
+            "required": true,
+            "multiline": false
+          },
+          {
+            "key": "id",
+            "label": "发现编号",
+            "required": true,
+            "multiline": false
+          }
+        ]
+      },
+      {
+        "action": "change",
+        "label": "查看改进",
+        "fields": [
+          {
+            "key": "change_id",
+            "label": "改进编号",
+            "required": true
+          }
+        ]
+      }
+    ]
+  }
+}

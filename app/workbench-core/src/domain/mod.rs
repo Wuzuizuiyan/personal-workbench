@@ -4,6 +4,7 @@ use rusqlite::Connection;
 use rusqlite::Error as SqliteError;
 
 pub mod boards;
+pub mod catalog;
 pub mod decisions;
 pub mod event_stream;
 pub mod links;
@@ -11,10 +12,12 @@ pub mod milestones;
 pub mod model;
 pub mod overview;
 pub mod period;
+pub mod plugin_data;
 pub mod projects;
 pub mod quick_notes;
 pub mod relations;
 pub mod report;
+pub mod runs;
 pub mod todos;
 
 /// 校验类错误标记（C9）：参数/状态校验失败——空标题、非法日期/status/颜色/URL/key、

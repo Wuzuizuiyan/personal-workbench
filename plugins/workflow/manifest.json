@@ -1,14 +1,14 @@
 {
   "name": "workflow",
   "title": "工作流",
-  "version": "1.0.0",
+  "version": "2.1.0",
   "entry": "index.html",
-  "description": "核对目标，按成果记录阶段进展，供外部 Agent 通过工作台接续、复核和交付。",
+  "description": "供外部 Agent 核对目标、分工协作、接续阶段进展，按依据复核和交付。",
   "extension": {
-    "api": 1,
+    "api": 2,
     "settings": true,
     "guide": "工作台协作.md",
-    "hint": "有交付的工作先读插件说明，用 list 找同目标任务。已有任务用 resume，新任务先查 catalog 获取项目实际规则，再 begin。阶段变化、用户纠正和压缩后重读原目标、边界与决定。用 progress 登记实质变化，关键取舍先解释再请用户选择。",
+    "hint": "有交付的工作先读插件说明，用 list 找同目标任务。已有任务用 resume，新任务先查 catalog 再 begin。按协作设置与授权，可拆的实质工作优先交给不同子 Agent 实现、测试和验收。协调者把握总目标，只按依据处理影响交付的问题，用 progress 登记分工与回传。阶段变化、用户纠正或压缩后重读目标、边界、决定与未结分工。关键取舍先解释再请用户选择。",
     "module": "entry.mjs",
     "modules": [
       "entry.mjs",
@@ -19,12 +19,24 @@
       "workflow.mjs",
       "view.mjs",
       "decisions.mjs",
-      "proposal.mjs"
+      "proposal.mjs",
+      "runs.mjs",
+      "direction.mjs",
+      "collaboration.mjs",
+      "methods.mjs",
+      "method-panel.mjs",
+      "steps.mjs",
+      "program.mjs",
+      "transitions.mjs",
+      "instances.mjs",
+      "launcher.mjs",
+      "assessment.mjs"
     ],
     "assets": [
       "index.html",
       "flows.json",
-      "工作台协作.md"
+      "工作台协作.md",
+      "组合执行.md"
     ],
     "view": "view",
     "read": [
@@ -37,7 +49,13 @@
       "list_links",
       "read_report",
       "project-skills",
-      "project-skill"
+      "project-skill",
+      "list_runs",
+      "read_run",
+      "store_get",
+      "store_list",
+      "discover",
+      "describe_object"
     ],
     "write": [
       "update_todo",
@@ -46,13 +64,17 @@
       "write_report_section",
       "create_decision",
       "resolve_decision",
-      "create_todo"
+      "create_todo",
+      "start_run",
+      "append_run",
+      "store_commit",
+      "register_object"
     ],
     "actions": [
       {
         "name": "catalog",
         "write": false,
-        "description": "查看项目的默认流程和各类型验收问题。传 project_id。"
+        "description": "查看项目的默认流程、分工方式和验收问题。传 project_id。"
       },
       {
         "name": "list",
@@ -61,8 +83,32 @@
       },
       {
         "name": "resume",
+        "keywords": [
+          "接手",
+          "工作流",
+          "进展",
+          "分工",
+          "原目标",
+          "纠正",
+          "恢复"
+        ],
+        "capability": {
+          "inputs": [
+            "project_id",
+            "work_id",
+            "run_id?"
+          ],
+          "outputs": [
+            "plan",
+            "effective",
+            "current",
+            "collaboration?",
+            "head"
+          ],
+          "scope": "本机可读的既有任务"
+        },
         "write": false,
-        "description": "取回原始目标、动机、决定、纠正、证据和下一步。传 project_id、work_id，可选 include_history。"
+        "description": "取回原始目标、动机、决定、纠正、分工回传、证据和下一步。传 project_id、work_id，可选 include_history。"
       },
       {
         "name": "check",
@@ -76,18 +122,42 @@
       },
       {
         "name": "begin",
+        "keywords": [
+          "开工",
+          "工作流",
+          "登记目标"
+        ],
+        "capability": {
+          "inputs": [
+            "project_id",
+            "work_id",
+            "actor",
+            "goal",
+            "why",
+            "acceptance",
+            "authorization",
+            "collaboration?",
+            "next"
+          ],
+          "outputs": [
+            "run_id",
+            "head"
+          ],
+          "scope": "本机项目的未完成任务"
+        },
         "write": true,
-        "description": "在已有待办登记目标，保留原备注并开工。参数详见插件说明。"
+        "description": "在已有待办登记目标，保留原备注并开工。协作设置 collaboration 可按本次约定选择 auto 或 solo。"
       },
       {
         "name": "progress",
+        "keywords": ["分工", "子任务", "子 Agent", "交接", "回传", "测试", "验收"],
         "write": true,
-        "description": "登记可验收进展、纠正、相关资料和待处理问题。需要最新 head。"
+        "description": "登记进展、纠正、资料和阻塞。可用 handoffs 汇总独立实现、测试和验收的分工或回传依据。需要最新 head。"
       },
       {
         "name": "ask",
         "write": true,
-        "description": "先登记待决定，再给出背景、同一示例、不同后果、推荐理由和提问。"
+        "description": "先登记待决定，再向用户说明原背景、选项后果和建议。改向时附 change。"
       },
       {
         "name": "answer",
@@ -113,6 +183,253 @@
         "name": "propose_preferences",
         "write": true,
         "description": "仅在用户要求时，提交项目默认类型、补充问题和复核偏好的待审提案。必须由用户在工作台批准。"
+      },
+      {
+        "name": "observe",
+        "write": true,
+        "description": "补充新事实 finding、来源 source 和影响 impact，保留原目标和下一步。"
+      },
+      {
+        "name": "stop",
+        "write": true,
+        "description": "将本次执行标为 failed 或 cancelled，填写 outcome、reason 和 next。原待办保持可接续。"
+      },
+      {
+        "name": "methods",
+        "write": false,
+        "description": "分页列出个人方法的编号、标题和版本，不展开正文。"
+      },
+      {
+        "name": "method",
+        "write": false,
+        "description": "按编号和可选版本读取方法原文、来源、材料、依赖与执行者。",
+        "keywords": [
+          "个人方法",
+          "采用",
+          "Skill",
+          "复用"
+        ],
+        "capability": {
+          "inputs": [
+            "method_id",
+            "revision?"
+          ],
+          "outputs": [
+            "content",
+            "materials",
+            "requirements",
+            "steps"
+          ]
+        }
+      },
+      {
+        "name": "save_method",
+        "write": true,
+        "description": "保存完整方法、引用或个人副本。不执行代码、不切换默认，更新须核对版本。",
+        "keywords": [
+          "收藏",
+          "方法",
+          "原文",
+          "副本"
+        ],
+        "capability": {
+          "inputs": [
+            "source",
+            "title",
+            "summary",
+            "content?",
+            "materials?",
+            "dependencies?",
+            "method_id?",
+            "expected_revision?",
+            "steps?"
+          ],
+          "outputs": [
+            "id",
+            "revision",
+            "object"
+          ]
+        }
+      },
+      {
+        "name": "compare_methods",
+        "write": false,
+        "description": "传入 before 和 after 两份编号与版本，返回正文、材料和步骤差异。"
+      },
+      {
+        "name": "launch",
+        "write": true,
+        "description": "按已选择的方法版本发起单项或批量工作。每项提供独立名称和参数，不自动执行。",
+        "keywords": [
+          "批量",
+          "步骤",
+          "固定流程",
+          "方法"
+        ],
+        "capability": {
+          "inputs": [
+            "project_id",
+            "method",
+            "key",
+            "actor",
+            "goal",
+            "authorization",
+            "parameters?",
+            "items?"
+          ],
+          "outputs": [
+            "items"
+          ]
+        }
+      },
+      {
+        "name": "instance",
+        "write": false,
+        "description": "读取一次流程的版本、下一步、并行可做的步骤、已完成工作、阻塞和待核实的写入。",
+        "capability": {
+          "inputs": [
+            "run_id"
+          ],
+          "outputs": [
+            "revision",
+            "ready",
+            "working",
+            "results",
+            "blocked"
+          ]
+        }
+      },
+      {
+        "name": "advance",
+        "write": true,
+        "description": "按当前版本领取、提交、暂停、核对决定与写入，或只重试一个步骤。",
+        "capability": {
+          "inputs": [
+            "run_id",
+            "expected_revision",
+            "actor",
+            "step",
+            "operation"
+          ],
+          "outputs": [
+            "revision",
+            "status",
+            "ready",
+            "blocked"
+          ]
+        }
+      },
+      {
+        "name": "procedure_help",
+        "write": false,
+        "description": "仅在编排、发起或处理流程步骤时读取参数、等待、分支与回执说明。"
+      },
+      {
+        "name": "audit",
+        "write": false,
+        "description": "对照原目标、已确认调整、实际成果和证据。按事件位置返回可回查的发现，不推断工作成效。",
+        "keywords": [
+          "自审",
+          "回顾",
+          "复核依据"
+        ]
+      }
+    ],
+    "storage_version": 1,
+    "controls": [
+      {
+        "action": "save_method",
+        "label": "收藏方法",
+        "fields": [
+          {
+            "key": "title",
+            "label": "方法名称",
+            "required": true
+          },
+          {
+            "key": "summary",
+            "label": "何时适用、有什么限制（可检索）",
+            "required": true,
+            "multiline": true
+          },
+          {
+            "key": "source",
+            "label": "原始来源或作者",
+            "required": true
+          },
+          {
+            "key": "content",
+            "label": "完整原文，留空则只保留来源",
+            "multiline": true
+          }
+        ]
+      },
+      {
+        "action": "method",
+        "label": "查看方法",
+        "fields": [
+          {
+            "key": "method_id",
+            "label": "方法编号",
+            "required": true
+          },
+          {
+            "key": "revision",
+            "label": "版本号，留空查看最新版本"
+          }
+        ]
+      },
+      {
+        "action": "launch",
+        "label": "发起流程",
+        "fields": [
+          {
+            "key": "project",
+            "label": "项目名称或编号",
+            "required": true
+          },
+          {
+            "key": "method_id",
+            "label": "方法编号",
+            "required": true
+          },
+          {
+            "key": "revision",
+            "label": "采用的版本号",
+            "required": true
+          },
+          {
+            "key": "key",
+            "label": "本次工作名称，同一项目内不重复",
+            "required": true
+          },
+          {
+            "key": "actor",
+            "label": "发起人",
+            "required": true
+          },
+          {
+            "key": "goal",
+            "label": "本次目标",
+            "required": true
+          },
+          {
+            "key": "authorization",
+            "label": "本次可以做到哪一步",
+            "required": true
+          }
+        ]
+      },
+      {
+        "action": "instance",
+        "label": "查看执行",
+        "fields": [
+          {
+            "key": "run_id",
+            "label": "执行编号",
+            "required": true
+          }
+        ]
       }
     ]
   }

@@ -1,6 +1,6 @@
 /* 全局检索。空白只展示快捷操作，搜索结果按类型分组，不改动来源筛选。 */
 window.Find = (() => {
-  const kinds = {bookmark:'快捷操作',project:'项目',board:'任务',note:'随手记',dec:'决定'};
+  const kinds = {bookmark:'快捷操作',project:'项目',board:'任务',note:'随手记',dec:'决定',objects:'资料与工具'};
   const states = {todo:'待办',doing:'进行中',done:'已完成',pending:'待决定',decided:'已决定',dropped:'已放弃'};
   const context = r => App.projectOf(r.project_id)?.name || '无项目';
   const item = (title,sub,open,icon) => ({title,sub,open,icon});
@@ -12,6 +12,38 @@ window.Find = (() => {
   ];
   const result = (req,convert) => req.status === 'rejected' ? [] :
     (req.value.items ?? req.value).map(convert);
+  async function inspect(match) {
+    const {object}=match;
+    const detail=await api.searchWorkspace({object},true);
+    const entry=detail.item;
+    if(!entry){U.toast('该来源已失效或不在当前读取范围');return;}
+    const capability=entry.metadata.capability;
+    const lines=[entry.summary,'来源　'+object.source+' · '+entry.version,
+      '位置　'+entry.locator, '状态　'+(availability[detail.availability]||'需核实')];
+    if(capability){
+      lines.push('调用方式　'+capability.entry);
+      if(capability.scope)lines.push('范围　'+capability.scope);
+      if(capability.inputs.length)lines.push('输入　'+capability.inputs.join('、'));
+      if(capability.outputs.length)lines.push('输出　'+capability.outputs.join('、'));
+      if(capability.permissions.length)lines.push('声明权限　'+capability.permissions.join('、'));
+      for(const dep of detail.dependencies)lines.push('依赖　'+(dep.object?.id||'受限')+' · '+(availability[dep.availability]||'需核实'));
+    }
+    const related=detail.related;
+    if(related.items.length)lines.push('关联　'+related.items.map(v=>v.title||'已失效').join('、'));
+    for(const run of related.runs)lines.push('相关执行　'+run.goal+' · '+run.summary);
+    lines.push(detail.notice);
+    const provider=object.source.startsWith('plugin/')&&detail.availability!=='provider_unavailable'?
+      object.source.slice(7):null;
+    const todo=related.items.find(r=>r.object.source==='workbench'&&r.object.kind==='todo'&&r.title);
+    const target=provider?['进入插件',()=>App.openPlugin(provider)]:
+      todo?['打开关联任务',()=>TaskPanel.open(todo.object.id)]:
+        entry.project_id?['进入项目',()=>App.openProject(entry.project_id)]:null;
+    const result=await Dialog.form({title:entry.title,message:lines.join('\n'),fields:[],
+      okText:target?.[0]||'关闭',onReady:root=>{root.querySelector('.dlg-message').style.whiteSpace='pre-wrap';}});
+    if(result&&target)target[1]();
+  }
+  const availability={available:'可用',reported_available:'来源报告可用',retired:'已撤下',missing:'失效',
+    missing_or_out_of_scope:'缺失或无权查看',dependency_unavailable:'依赖尚未满足',provider_unavailable:'提供方未启用',unknown:'待核实'};
   function open() {
     if (document.querySelector('.find-overlay')) return;
     const dlg = document.createElement('dialog');
@@ -19,7 +51,7 @@ window.Find = (() => {
     dlg.setAttribute('aria-label','全局搜索');
     dlg.innerHTML = `<div class="find-h">${ICO.search}
       <input id="find-query" autocomplete="off" role="combobox" aria-expanded="true" aria-controls="find-items" aria-autocomplete="list"
-        aria-label="在全部项目中搜索" placeholder="搜索项目、任务、随手记或决定" maxlength="200">
+        aria-label="在全部项目中搜索" placeholder="搜索项目、任务、决定、资料或工具" maxlength="200">
       <button class="btn sm" title="关闭搜索" aria-label="关闭搜索">Esc</button>
     </div>
     <div class="find-categories" role="group" aria-label="按类型查看"></div>
@@ -89,21 +121,24 @@ window.Find = (() => {
       select(0);
     }
     async function search(kw,id) {
-      const [tasks,notes,decisions] = await Promise.allSettled([
+      const [tasks,notes,decisions,objects] = await Promise.allSettled([
         api.listTodosPage('0001-01-01','9999-12-31',null,true,null,kw),
         api.searchNotes(kw),
-        api.listDecisionsPage(null,null,kw)
+        api.listDecisionsPage(null,null,kw),
+        api.searchWorkspace?.({query:kw,limit:16,byte_budget:12288})??Promise.resolve({items:[]})
       ]);
       if (id!==seq || !dlg.open) return;
-      warning = [tasks,notes,decisions].some(r=>r.status==='rejected') ? '部分搜索失败，请重试' :
-        tasks.value.truncated || decisions.value.truncated || notes.value.length>=500 ? '结果较多，请缩小搜索范围' : '';
+      warning = [tasks,notes,decisions,objects].some(r=>r.status==='rejected') ? '部分搜索失败，请重试' :
+        objects.value.truncated || tasks.value.truncated || decisions.value.truncated || notes.value.length>=500 ? '结果较多，请缩小搜索范围' : '';
       const q=kw.toLowerCase();
       groups = {
         project:App.catalog.projects.filter(p=>[p.name,p.description].some(s=>s?.toLowerCase().includes(q)))
           .map(p=>item(p.name,p.archived?'已归档':'项目概览',()=>App.openProject(p.id))),
         board:result(tasks,t=>item(t.title,context(t)+' · '+states[t.status],()=>TaskPanel.open(t))),
         note:result(notes,n=>item(n.content,context(n)+' · '+n.date,()=>Capture.note(n))),
-        dec:result(decisions,d=>item(d.title,context(d)+' · '+(states[d.status]||'已处理'),()=>Capture.decision(d)))
+        dec:result(decisions,d=>item(d.title,context(d)+' · '+(states[d.status]||'已处理'),()=>Capture.decision(d))),
+        objects:result(objects,v=>v).filter(v=>v.object.source!=='workbench'||!['project','todo','decision','note'].includes(v.object.kind))
+          .map(v=>item(v.title,v.reason+' · '+(availability[v.availability]||'待核实'),()=>inspect(v).catch(()=>{}),'search'))
       };
       render();
     }

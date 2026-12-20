@@ -63,7 +63,7 @@ pub(crate) fn configure(
     let before = read(&host.db_path, id)?;
     let version = |v: &Value| format!("{:x}", Sha256::digest(v.to_string().as_bytes()));
     let saving = request.get("values").is_some();
-    let reply = runtime::run(host.clone(), p, "@settings", request, false, before.clone())?;
+    let reply = runtime::run(host.clone(), p, "@settings", request, false, before.clone(), None)?;
     ensure!(
         reply["panel"].is_object() && reply.to_string().len() <= 1024 * 1024,
         "插件未提供有效的配置页面"

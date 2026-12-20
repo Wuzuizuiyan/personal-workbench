@@ -3,7 +3,7 @@
 > status: active
 > updated: 2026-12-20
 
-0.5.0 是 Windows 桌面应用，采用 Tauri 2、Rust、原生 HTML / CSS / JS 与 SQLite。主窗口默认进入「全景」，可继续正在做的任务、处理截止提醒，或从侧栏进入「待决定」查看问题、记录结论。需要执行时可将结论转成未排期任务。
+0.6.0 是 Windows 桌面应用，采用 Tauri 2、Rust、原生 HTML / CSS / JS 与 SQLite。主窗口默认进入「全景」，可继续正在做的任务、处理截止提醒，或从侧栏进入「待决定」查看问题、记录结论。需要执行时可将结论转成未排期任务。
 
 [项目总览](../README.md) · [项目状态](../STATUS.md) · [开发与排错](./docs/reference/dev-guide.md)
 

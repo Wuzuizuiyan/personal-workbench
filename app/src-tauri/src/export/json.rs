@@ -15,7 +15,7 @@ pub fn export_all_snapshot(
     crate::backup::export_json(db_path, cancel)
 }
 
-/// 导出表清单（固定常量，无用户输入拼接面）：9 张业务表 + settings，含软删除行（不带 deleted=0 过滤）
+/// 导出表清单（固定常量，无用户输入拼接面）：业务表与 settings，含软删除行（不带 deleted=0 过滤）
 const TABLES: &[&str] = &[
     "boards",
     "milestones",
@@ -27,6 +27,12 @@ const TABLES: &[&str] = &[
     "links",
     "report_sections",
     "settings",
+    "plugin_records",
+    "plugin_receipts",
+    "workspace_items",
+    "work_runs",
+    "work_run_events",
+    "work_run_refs",
 ];
 
 /// 整表转 JSON 数组（行 = 列名 → 值的对象）；BLOB 列报错（当前 schema 无 BLOB）

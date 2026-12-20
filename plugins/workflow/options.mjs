@@ -1,6 +1,8 @@
 // Desktop settings stay outside the installed package. Rules attached to an
 // existing task are read from its snapshot, never rebuilt from these controls.
+import {chooseMethod,methodTab} from './method-panel.mjs';
 import {catalog,setting} from './rules.mjs';
+import {mode} from './collaboration.mjs';
 import {requireThat,text} from './record.mjs';
 
 const lines = raw => (raw || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -27,15 +29,19 @@ function describe(flows, settings, projects) {
   const byId = id => profiles.find(p=>p.id===id);
   const pick = profiles.map(p=>({label:p.name,value:p.id}));
   const profile = byId(default_profile);
+  const team=mode(settings.collaboration);
   const edit = (p,copy=false) => action(!p?'new':(copy?'copy:':'edit:')+p.id,
     !p?'＋ 新建流程':copy?'复制':'编辑',!p?'新建工作流':copy?'复制工作流':'编辑工作流',[
-      {key:'name',label:'流程名称',value:p?p.name+(copy?' 副本':''):'',required:true,max:40,placeholder:'例如，关卡设计'},
+      {key:'name',label:'流程名称',value:p?p.name+(copy?' 副本':''):'',required:true,max:40,placeholder:'填写便于查找的名称'},
       area('focus','工作方法',p?.focus || '',4,'说明适用场景、要遵循的步骤和需要请用户决定的事项。'),
       area('checks','交付前核对',p?.checks.join('\n')||'',4,'每行一个问题，最多 12 项。')
     ],scope,!p,copy?'保存为新流程':'保存流程');
   const groups = [
     {featured:true,caption:'当前默认工作流',title:profile.name,info:profile.focus,actions:[
-      action('default','切换默认','选择默认工作流',[choice('profile','新任务默认采用',default_profile,pick)],scope,true)
+      action('default','切换默认','选择默认工作流',[choice('profile','新任务默认采用',default_profile,pick)],scope,true),
+      action('collaboration',team==='solo'?'分工 · 单人自查':'分工 · 优先协作','选择新工作的分工方式',[
+        choice('mode','默认方式',team,[{label:'优先分工，简单工作可自查',value:'auto'},{label:'单人工作并自查',value:'solo'}])
+      ],'优先协作时，协调者把握方向，获准的外部客户端可分派不同参与者实现、测试、验收。此处不授予权限，也不会启动模型。'+scope)
     ]},
     {title:'可用流程 · '+profiles.length,info:'展开查看核对问题。复制已有流程，可以保留原版再调整。',actions:[edit()],
       items:profiles.map(p=>({title:p.name,info:p.focus,badge:p.id===default_profile?'默认':'',
@@ -69,9 +75,11 @@ export async function configure(port, assets, request) {
   const projects=(await port.call('list_projects',{})).items.filter(p=>!p.archived);
   const data={...port.settings};
   const flows=active(assets,data);
-  if (!request.values) return {panel:describe(flows,data,projects)};
+  if (!request.values) return {panel:await methodTab(port,data,projects,describe(flows,data,projects))};
   const {id,values:v}=request;
-  if (id==='default') data.defaults=text(v.profile,'默认流程',40);
+  if (id.startsWith('method:')) await chooseMethod(port,data,projects,id,v);
+  else if (id==='default') data.defaults=text(v.profile,'默认流程',40);
+  else if (id==='collaboration') data.collaboration=mode(v.mode);
   else if (id==='common') data.common=lines(v.steps);
   else if (id.startsWith('project:')) {
     const key=id.slice(8);
@@ -94,5 +102,5 @@ export async function configure(port, assets, request) {
   }
   const next=active(assets,data);
   for (const prefs of Object.values(data.projects||{})) setting(next,prefs);
-  return {save:data,panel:describe(next,data,projects)};
+  return {save:data,panel:await methodTab(port,data,projects,describe(next,data,projects))};
 }

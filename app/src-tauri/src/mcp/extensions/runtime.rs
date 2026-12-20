@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     cell::Cell,
+    rc::Rc,
     time::{Duration, Instant},
 };
 use workbench_mcp::{resources, Business, Host};
@@ -27,7 +28,7 @@ const MAX_WRITES: usize = 8;
 // Untrusted values cross as strings, never as evaluated JavaScript source.
 // The Rust closure validates every method, including calls which bypass this wrapper.
 const START: &str = r#"
-(async ({module,assets,action,params,settings}, send) => {
+(async ({module,assets,action,params,settings,methods,provider,storageVersion}, send) => {
   function request(method, args) {
     const reply=JSON.parse(send(method,JSON.stringify(args)));
     if (!reply.ok) throw new Error(reply.error);
@@ -35,6 +36,9 @@ const START: &str = r#"
   }
   const port=Object.freeze({
     settings,
+    provider,
+    storageVersion,
+    supports(name){return methods.includes(name);},
     async call(method,args={}) {return request(method,args);},
     async read(uri) {return request('@read',{uri});}
   });
@@ -46,6 +50,20 @@ const START: &str = r#"
 })(JSON.parse(input),bridge)
 "#;
 
+#[derive(Clone)]
+pub(super) struct Grant {
+    pub id: String,
+    pub fingerprint: String,
+    pub permissions: Vec<String>,
+    budget: Rc<Budget>,
+}
+
+struct Budget {
+    calls: Cell<usize>,
+    writes: Cell<usize>,
+    deadline: Instant,
+}
+
 struct Access {
     business: Business<Local>,
     handle: tokio::runtime::Handle,
@@ -53,16 +71,17 @@ struct Access {
     fingerprint: String,
     permissions: Vec<String>,
     writing: bool,
-    calls: Cell<usize>,
-    writes: Cell<usize>,
-    deadline: Instant,
+    storage_version: Option<i64>,
+    imports: Vec<super::contract::Import>,
+    parent: Option<Grant>,
+    budget: Rc<Budget>,
 }
 
 impl Access {
     fn call(&self, name: &str, raw: &str) -> Result<Value> {
-        self.calls.set(self.calls.get() + 1);
+        self.budget.calls.set(self.budget.calls.get() + 1);
         ensure!(
-            self.calls.get() <= MAX_CALLS && Instant::now() < self.deadline,
+            self.budget.calls.get() <= MAX_CALLS && Instant::now() < self.budget.deadline,
             "扩展已超出本次调用限额"
         );
         ensure!(raw.len() <= MAX_INPUT, "扩展调用参数过大");
@@ -93,10 +112,18 @@ impl Access {
         );
         let write = package::method_write(method).ok_or_else(|| anyhow!("不支持此接口"))?;
         let host = &self.business.host;
-        if write {
-            self.writes.set(self.writes.get() + 1);
+        if let Some(parent) = &self.parent {
+            let conn = host.access()?;
             ensure!(
-                self.writing && self.writes.get() <= MAX_WRITES,
+                package::enabled(&conn, &host.db_path, &parent.id)?.fingerprint
+                    == parent.fingerprint,
+                "调用方授权已变化"
+            );
+        }
+        if write {
+            self.budget.writes.set(self.budget.writes.get() + 1);
+            ensure!(
+                self.writing && self.budget.writes.get() <= MAX_WRITES,
                 "只读操作或超过写入上限"
             );
             if method == "update_todo" {
@@ -121,6 +148,48 @@ impl Access {
                 uri,
                 host,
             )?));
+        }
+        match name {
+            "store_get" | "store_list" | "store_commit" => {
+                return super::data::call(
+                    &host.access()?,
+                    &self.id,
+                    self.storage_version,
+                    name,
+                    args,
+                )
+            }
+            "call_plugin" | "run_plugin" => {
+                ensure!(self.parent.is_none(), "互调只允许一跳");
+                let caller = Grant {
+                    id: self.id.clone(),
+                    fingerprint: self.fingerprint.clone(),
+                    permissions: self.permissions.clone(),
+                    budget: self.budget.clone(),
+                };
+                return super::exchange::forward(host.clone(), caller, &self.imports, args, write);
+            }
+            "get_receipt" => {
+                ensure!(self.parent.is_none(), "互调不得代查回执");
+                let request = args["request_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("缺少请求编号"))?;
+                return super::exchange::receipt(host, &self.id, &self.fingerprint, request);
+            }
+            _ => {}
+        }
+        if matches!(name, "discover" | "describe_object") {
+            return super::lookup(&host.db_path, name, args, Some(&self.permissions));
+        }
+        if workbench_mcp::workspace::is_write(name).is_some() {
+            let conn = host.access()?;
+            return workbench_mcp::workspace::call(
+                &conn.context(),
+                workbench_mcp::workspace::Caller::Plugin(&self.id),
+                name,
+                args,
+                self.writing,
+            );
         }
         self.handle
             .block_on(self.business.plugin_call(name, args, self.writing))
@@ -156,12 +225,23 @@ pub(super) fn execute(
     params: Value,
     write: bool,
 ) -> Result<Value> {
+    execute_as(host, package, action, params, write, None)
+}
+
+pub(super) fn execute_as(
+    host: Local,
+    package: Package,
+    action: &str,
+    params: Value,
+    write: bool,
+    parent: Option<Grant>,
+) -> Result<Value> {
     let settings = if package.definition.settings {
         super::settings::read(&host.db_path, &package.id)?
     } else {
         Value::Null
     };
-    run(host, package, action, params, write, settings)
+    run(host, package, action, params, write, settings, parent)
 }
 
 pub(super) fn run(
@@ -171,6 +251,7 @@ pub(super) fn run(
     params: Value,
     write: bool,
     settings: Value,
+    parent: Option<Grant>,
 ) -> Result<Value> {
     ensure!(
         (action == "@settings" && package.definition.settings && !write)
@@ -186,14 +267,40 @@ pub(super) fn run(
         "参数须为不超过 512 KiB 的对象"
     );
     let def = package.definition;
+    let budget = parent
+        .as_ref()
+        .map(|p| p.budget.clone())
+        .unwrap_or_else(|| {
+            Rc::new(Budget {
+                calls: Cell::new(0),
+                writes: Cell::new(0),
+                deadline: Instant::now() + Duration::from_secs(6),
+            })
+        });
+    let deadline = budget.deadline;
+    let permitted = |s: &&String| {
+        parent.as_ref().is_none_or(|p| {
+            matches!(s.as_str(), "store_get" | "store_list" | "store_commit")
+                || (!matches!(s.as_str(), "call_plugin" | "run_plugin" | "get_receipt")
+                    && p.permissions.contains(s))
+        })
+    };
+    let methods: Vec<String> = def
+        .read
+        .iter()
+        .chain(def.write.iter())
+        .filter(permitted)
+        .cloned()
+        .collect();
     let input =
-        json!({"module":def.module,"assets":package.assets,"action":action,"params":params,"settings":settings})
+        json!({"module":def.module,"assets":package.assets,"action":action,"params":params,"settings":settings,
+              "provider":format!("plugin/{}",package.id),
+              "methods":methods,"storageVersion":def.storage_version})
             .to_string();
-    let deadline = Instant::now() + Duration::from_secs(6);
-    let mut permissions = def.read;
-    if write {
-        permissions.extend(def.write);
-    }
+    let permissions = methods
+        .into_iter()
+        .filter(|name| write || def.read.contains(name))
+        .collect();
     let access = Access {
         handle: tokio::runtime::Handle::try_current()?,
         business: Business { host: host.clone() },
@@ -201,9 +308,10 @@ pub(super) fn run(
         fingerprint: package.fingerprint.clone(),
         permissions,
         writing: write,
-        calls: Cell::new(0),
-        writes: Cell::new(0),
-        deadline,
+        parent,
+        budget,
+        imports: def.imports,
+        storage_version: def.storage_version,
     };
 
     let rt = Runtime::new().map_err(js_error)?;

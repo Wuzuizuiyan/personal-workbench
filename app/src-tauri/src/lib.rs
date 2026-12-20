@@ -291,6 +291,12 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::workspace::search_workspace,
+            commands::workspace::execute_plugin,
+            commands::workspace::plugin_inventory,
+            commands::workspace::export_plugin_data,
+            commands::workspace::list_runs,
+            commands::workspace::read_run,
             commands::list_boards,
             commands::list_boards_progress,
             commands::list_board_open_counts,

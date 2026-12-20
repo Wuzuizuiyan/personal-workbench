@@ -4,7 +4,7 @@
 > updated: 2026-12-20
 
 
-> **0.5.0**　工作台只有主窗口 `main`。外部 AI 经独立的 `--mcp` 入口查询和维护业务。桌面保留提醒、托盘、变更同步及备份，不启动内置助理、会话窗口、模型执行队列或模型凭据服务。
+> **0.6.0**　工作台只有主窗口 `main`。外部 AI 经独立的 `--mcp` 入口查询和维护业务。桌面保留提醒、托盘、变更同步及备份，不启动内置助理、会话窗口、模型执行队列或模型凭据服务。
 > 本文描述 `app/` 的分层、模块职责、运行模式和数据流。
 > 相关：[`data-model.md`](./data-model.md) · [`commands-api.md`](./commands-api.md) · [`mcp-api.md`](./mcp-api.md) · [`frontend.md`](./frontend.md)
 
@@ -65,7 +65,7 @@ main.rs
   api.js 统一封装 invoke                     │ stdio
   │                                          │
   ▼                                          ▼
-Tauri 注册表（103 个命令）                   mcp/mod.rs（49 个工具、9 个资源）
+Tauri 注册表（109 个命令）                   mcp/mod.rs（49 个工具、9 个资源）
   │                                          │
   └──────────────────┬───────────────────────┘
                      ▼
@@ -130,7 +130,7 @@ workbench-mcp/src/
 
 ```
 main.rs            五种运行模式分发，`--isolation-probe` 不打开数据库
-lib.rs             GUI 入口、103 个命令、窗口恢复与托盘、滚动备份、修订号监听、提醒
+lib.rs             GUI 入口、109 个命令、窗口恢复与托盘、滚动备份、修订号监听、提醒
 commands.rs        73 个业务命令、1 个多端同步命令
 commands/materials.rs  11 个项目资料命令，批量读取目录、链接与其他设备路径标识
 desktop.rs         主窗口身份与来源校验、get_change_revision 命令
@@ -230,7 +230,7 @@ mcp/
    - 主窗移动和调整大小只更新内存缓存。最小化时读 `ui.minimize_to_tray`，缺省隐藏，设为关闭时留在任务栏。退出钩子保存窗口几何。
    - 主程序每秒检查一次修订号。变化时发送 `workbench:changed`，前端也会轮询 `get_change_revision`，按需刷新并保护草稿。
    - `reminder::scheduler::start` 启动到期提醒与报告导出。不会启动模型调度或恢复旧模型任务。
-5. `generate_handler!` 注册 103 个命令（普通业务 84、插件权限与设置 3、多端同步 1、变更修订号与本机确认 2、Skill 审校 8、完整备份与恢复 5），调用 `build().run()`。
+5. `generate_handler!` 注册 109 个命令（普通业务 84、工作空间 3、插件权限与操作 6、多端同步 1、变更修订号与本机确认 2、Skill 审校 8、完整备份与恢复 5），调用 `build().run()`。
    - 启动初始化（迁移 / 初始化标记 / 插件种子 / 导出根）统一消费 `db::data_root()`；测试用 `WORKBENCH_DATA_DIR` 在首启前整体隔离。
 
 ### 托盘（`tray.rs`）

@@ -552,7 +552,70 @@ WHEN NEW.deleted=0 AND NEW.source_note_id IS NOT NULL
     AND EXISTS (SELECT 1 FROM decisions WHERE deleted=0 AND source_note_id=NEW.source_note_id)
 BEGIN SELECT RAISE(ABORT, '该随手记已转为待决定'); END;";
 
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12];
+const V13: &str = "
+CREATE TABLE work_runs (
+    id TEXT PRIMARY KEY NOT NULL,
+    project_id TEXT NOT NULL,
+    todo_id TEXT,
+    provider TEXT NOT NULL,
+    origin_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK(state IN ('running','waiting','failed','completed','cancelled')),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE work_run_events (
+    run_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    actor TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+    summary TEXT NOT NULL, details_json TEXT NOT NULL, created_at TEXT NOT NULL,
+    PRIMARY KEY(run_id, revision)
+);
+CREATE TABLE work_run_refs (
+    run_id TEXT NOT NULL, revision INTEGER NOT NULL,
+    source TEXT NOT NULL, kind TEXT NOT NULL, object_id TEXT NOT NULL, relation TEXT NOT NULL,
+    PRIMARY KEY(run_id, revision, source, kind, object_id, relation)
+);
+CREATE INDEX idx_runs_project ON work_runs(project_id, updated_at DESC);
+CREATE INDEX idx_runs_todo ON work_runs(todo_id, updated_at DESC);
+CREATE INDEX idx_run_refs_object ON work_run_refs(source, kind, object_id, run_id);
+CREATE TRIGGER trg_rev_runs_ins AFTER INSERT ON work_runs BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
+CREATE TRIGGER trg_rev_runs_upd AFTER UPDATE ON work_runs BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
+";
+
+const V14: &str = "
+CREATE TABLE workspace_items (
+    source TEXT NOT NULL, kind TEXT NOT NULL, object_id TEXT NOT NULL, project_id TEXT,
+    title TEXT NOT NULL, summary TEXT NOT NULL, locator TEXT NOT NULL,
+    version TEXT NOT NULL, availability TEXT NOT NULL, metadata_json TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision>0), updated_at TEXT NOT NULL,
+    PRIMARY KEY(source,kind,object_id)
+);
+CREATE INDEX idx_workspace_scope ON workspace_items(project_id,kind,updated_at DESC);
+CREATE TRIGGER trg_rev_items_ins AFTER INSERT ON workspace_items BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
+CREATE TRIGGER trg_rev_items_upd AFTER UPDATE ON workspace_items BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
+";
+
+const V15: &str = "
+CREATE TABLE plugin_records (
+    plugin_id TEXT NOT NULL, collection TEXT NOT NULL, record_key TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision>0), schema_version INTEGER NOT NULL CHECK(schema_version>0),
+    title TEXT NOT NULL, body_json TEXT NOT NULL, archived INTEGER NOT NULL CHECK(archived IN(0,1)),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(plugin_id,collection,record_key,revision)
+);
+CREATE TABLE plugin_receipts (
+    caller TEXT NOT NULL, request_id TEXT NOT NULL, provider TEXT NOT NULL, operation TEXT NOT NULL,
+    fingerprint TEXT NOT NULL, request_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','completed','unknown')),
+    result_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY(caller,request_id)
+);
+CREATE INDEX idx_records_owner ON plugin_records(plugin_id,collection,updated_at DESC);
+CREATE TRIGGER trg_rev_records_ins AFTER INSERT ON plugin_records BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
+CREATE TRIGGER trg_rev_receipts_ins AFTER INSERT ON plugin_receipts BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
+CREATE TRIGGER trg_rev_receipts_upd AFTER UPDATE ON plugin_receipts BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
+";
+
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15];
 
 /// 当前 schema 版本；唯一来源是 MIGRATIONS 数组，禁止在其他地方手写版本号。
 pub const LATEST_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -722,7 +785,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1);
-        assert_eq!(MIGRATIONS.len(), 12);
+        assert_eq!(MIGRATIONS.len(), 15);
     }
 
     fn seed_v1_todo(conn: &Connection, id: &str, title: &str, done: i32) {
@@ -1089,7 +1152,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 40);
+        assert_eq!(n, 45);
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql LIKE '%phase%'",
@@ -1248,7 +1311,7 @@ mod tests {
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(n, 29);
+        assert_eq!(n, 35);
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%'",
@@ -1256,7 +1319,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 40);
+        assert_eq!(n, 45);
         run(&conn).unwrap();
         let report2: String = conn
             .query_row(

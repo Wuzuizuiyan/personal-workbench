@@ -18,6 +18,15 @@ use std::{
 };
 
 const QUERIES: &[&str] = &[
+    "plugin_inventory",
+    "list_plugin_records plugin_id collection prefix? include_archived? limit? offset?",
+    "read_plugin_record plugin_id collection key revision?",
+    "plugin_receipt request_id caller?",
+    "discover query? project_id? source? kind? capabilities_only? history? offset? limit? byte_budget?",
+    "describe_object object project_id? offset? limit?",
+    "search_workspace query detail",
+    "list_runs project_id? todo_id? provider? object? active? offset? limit?",
+    "read_run run_id after? limit?",
     "list_boards_progress",
     "list_board_open_counts",
     "list_todos_by_date date",
@@ -50,6 +59,11 @@ const QUERIES: &[&str] = &[
 ];
 
 const ACTIONS: &[&str] = &[
+    "export_plugin_data plugin_id",
+    "execute_plugin plugin_id action params request_id expected?",
+    "register_object object project_id? title summary locator version availability metadata? expected_revision?",
+    "start_run project_id todo_id? expected_todo? exclusive? origin event",
+    "append_run run_id expected_revision expected_todo? event",
     "update_board id name? color?",
     "archive_board id archived",
     "delete_board id",
@@ -185,6 +199,10 @@ pub(super) fn catalog() -> Value {
     }
     json!({"items":out, "preferences":PREFERENCES,"review_preferences":PRIVATE,
     "guide":[
+        "已批准扩展的写入需要可回查时，用 execute_plugin 传 plugin_id、action、params、稳定 request_id。先查 plugin_receipt，再决定如何继续。停用后，plugin_inventory、list_plugin_records、read_plugin_record、export_plugin_data 仍可取回用户资料。",
+        "discover 用 query 按需找对象与工具，按 next_offset 续读。describe_object 传 object {source,kind,id} 核对版本、依赖、授权与相关执行。register_object 只维护 external/ 来源，更新带 expected_revision，metadata 可含 keywords、refs 和 capability。",
+        "list_runs 可按项目、待办、提供者或 object {source,kind,id} 查执行摘要。read_run 默认只取原约定和最新事件，历史从 after=0 开始按 next_after 续读。",
+        "start_run 的 origin 含 goal、authorization，可附 why、deliverables、boundaries、basis。event 含 actor、kind、state、summary，details 可含 action、deliverable、next、blockers、evidence、refs。状态为 running、waiting、failed、cancelled 或 completed。append_run 必须带读到的 expected_revision。授权描述只供核对，不授予操作权限。",
         "按 tool 选入口。专用工具直接使用其 schema。通用入口传 {action,params}，? 表示可省略，日期用 YYYY-MM-DD。",
         "删除待办和编辑链接的 expected 是刚读到的完整记录。排序 ids 为有序 ID 数组，order 每项含 id、board_id、project_id、sort_order。手动进度 pct 为整数或 null。",
         "set_setting 的 value 为字符串。review_preferences 中的设置需本人确认。get_preferences 可批量查看。内部设置和凭据不可读取。",
@@ -276,6 +294,23 @@ pub(super) fn validate(action: &str, p: &Value, write: bool) -> Result<bool> {
 fn execute(db: &Path, action: &str, p: &Value, write: bool) -> Result<Value> {
     if validate(action, p, write)? {
         return review::submit(db, action, p);
+    }
+    match action{
+        "plugin_inventory"|"list_plugin_records"|"read_plugin_record"|"plugin_receipt"=>return extensions::read_user_data(db,action,p),
+        "export_plugin_data"=>return extensions::export_user_data(db,p["plugin_id"].as_str().context("缺少插件编号")?),
+        "execute_plugin"=>return extensions::execute_with_receipt(db,p.clone()),
+        _=>{}
+    }
+    if action=="search_workspace"{
+        let detail:bool=field(p,"detail")?;
+        return extensions::lookup(db,if detail{"describe_object"}else{"discover"},p["query"].clone(),None);
+    }
+    if matches!(action,"discover"|"describe_object"){
+        return extensions::lookup(db,action,p.clone(),None);
+    }
+    if workbench_mcp::workspace::is_write(action) == Some(write) {
+        let c = db::connect(db)?;
+        return workbench_mcp::workspace::call(&c.context(), workbench_mcp::workspace::Caller::Local, action, p.clone(), write);
     }
     let app = AppState {
         db_path: db.to_owned(),

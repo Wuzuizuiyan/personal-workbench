@@ -4,8 +4,8 @@
 > updated: 2026-12-20
 
 > `src-ui/` 是 Tauri 的 `frontendDist`。原生 HTML、CSS 和 JS 由一个主窗口 `index.html` 加载。
-> 0.5.0 沿用待处理优先的布局。主导航为「待决定」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
-> `api.js` 提供 103 个封装，对应 [103 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [49 个 MCP 工具和 9 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
+> 0.6.0 沿用待处理优先的布局。主导航为「待决定」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
+> `api.js` 提供 109 个封装，对应 [109 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [49 个 MCP 工具和 9 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
 > 启动和跨进程数据流见[架构](./architecture.md)。
 
 ---
@@ -52,7 +52,7 @@ src-ui/
 └─ js/
    ├─ util.js          window.U：日期/ISO 周/周期键/转义/toast/DOM 查询 + collapsible/clamp
    ├─ icons.js         window.ICO 公共 SVG 图标字典
-   ├─ api.js           window.api 统一封装 103 个 Tauri 命令
+   ├─ api.js           window.api 统一封装 109 个 Tauri 命令
    ├─ dialog.js        window.Dialog：应用内对话框（form/confirm/prompt；支持 textarea / hint / onReady）
    ├─ revision.js      版本跟踪，独立于 DOM 和 Tauri
    ├─ workspace.js     路由快照、页面模型、请求有效性
@@ -90,6 +90,9 @@ util.js → icons.js → api.js → dialog.js → revision.js
 | `createWorkspace` / `createCatalog` | workspace.js / catalog.js | 分别创建工作区与只读目录，均可在内存里单独测试 |
 | `Views` | views/*.js | 视图注册表，每个视图暴露 `init()` 和 `render(isCurrent)` |
 | `App` | app.js | 路由与返回、主题与项目信息、日期定位、刷新与外部变更 |
+| `Find` 的对象结果 | find.js | 全局检索复用工作空间摘要。先显示命中原因，选中后读取来源、权限、依赖和近期执行，再由人进入插件、任务或项目。不访问外部定位符 |
+| `PluginActions` | plugin-actions.js | 在插件页提供受控操作和独立导出。由宿主渲染文字、收集表单、提交目标操作与授权指纹。iframe 无权发送命令 |
+| `RunList` | runs.js | 项目页先查活动执行，任务详情按需读取原约定、现行目标和历史。读取来自共享投影，即使提供方停用也能显示。只按纯文本渲染 |
 | `TaskPanel` | task-panel.js | 由任务 ID 打开详情或来源列表。在保存前核对最新值，提交完整的 `expected` 快照。并发修改同一字段时逐项选择，原稿保留到确认保存 |
 | `FocusDesk` | focus.js | 首页处理队列、上次工作的进展与多个进行中任务、当日任务列表和状态筛选 |
 | `Capture` | capture.js | 结合入口日期与项目显示可修改归属；按项目保留草稿，保存后按记录编号找回 |
@@ -159,12 +162,12 @@ window.api = (() => {
     try { return await window.__TAURI__.core.invoke(cmd, args); }
     catch (e) { U.toast('操作失败：' + msg); throw e; }
   };
-  return { /* 103 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
+  return { /* 109 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
 })();
 ```
 
 - 参数名必须与 Rust 形参一致（Tauri 按名注入）。`null` 参数照传（Rust 侧 `Option`）。
-- 103 个方法对应 103 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
+- 109 个方法对应 109 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
 - `list_todos_range` 与 `list_decisions` 继续返回数组，分页查询使用对应的 `*_page` 命令。
 - 主窗不再调用 `pi_*` 方法。MCP 与主窗各有独立接口，工具数和命令数分别统计。
 

@@ -253,6 +253,7 @@ window.TaskPanel = (() => {
           ${urgency?`<small class="${due>=0?'warn':''}">${urgency}</small>`:''}</div>
         ${t.done_at ? `<div><span>完成时间</span>${esc(t.done_at)}</div>` : ''}
       </div>
+      <section class="run-list" hidden></section>
       <section class="tp-note"><h4>任务进展${archive?'':btn('progress',ico('note')+'记录进展','tp-link')}</h4>
         <p class="${!t.note?'tp-hint':''}">${esc(t.note || '还没有记录')}</p>
       </section>
@@ -260,6 +261,7 @@ window.TaskPanel = (() => {
       ${!archive ? btn('capture',ico('plus')+(t.project_id?'记到项目随手记':'写随手记'),'tp-link') : '<p class="tp-hint">项目已归档，只读查看。</p>'}`;
     shell(f,'任务详情',content,archive ? '' : btn('remove','删除','tp-link tp-remove')+stateButtons,
       archive ? '' : btn('edit',ico('note')+'编辑','btn sm'));
+    window.RunList?.mount(f.pane.querySelector('.run-list'),{todo_id:t.id,project_id:t.project_id});
     if (oldY) f.pane.querySelector('.tp-body').scrollTop=oldY;
     if (focused) [...f.pane.querySelectorAll('[data-tp]')].find(el=>el.dataset.tp===focused)?.focus({preventScroll:true});
   }

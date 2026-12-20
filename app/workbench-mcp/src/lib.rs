@@ -3,6 +3,7 @@
 pub mod params;
 pub mod resources;
 mod tools;
+pub mod workspace;
 
 use rmcp::ErrorData as McpError;
 use rusqlite::Connection;

@@ -3,8 +3,18 @@
 > status: active
 > updated: 2026-12-20
 
+## 工作空间
 
-> **当前源码 · 主窗口 103 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
+| 命令 | 参数 | 返回 | 写后动作 | 前端入口 |
+| --- | --- | --- | --- | --- |
+| `search_workspace` | `query: Value, detail: bool` | `Value` | — | `api.searchWorkspace(query, detail)` |
+| `list_runs` | `filter: runs::Filter` | `runs::Page` | — | `api.listRuns(filter)` |
+| `read_run` | `query: runs::Read` | `runs::Record` | — | `api.readRun(query)` |
+
+`commands/workspace.rs` 以 `list_runs(filter)` 显示项目和任务摘要，`read_run(query)` 显示原始承诺与执行历史，字段见[执行接口](./plugin-extensions.md#执行接口)。界面只读此投影，编辑任务不改写执行。
+
+
+> **当前源码 · 主窗口 109 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
 > 业务命令在 `commands.rs` 和 `commands/materials.rs`，跨进程修订号在 `desktop.rs`，Skill 审校在 `skill_commands.rs`，备份恢复在 `backup_commands.rs`。仅创建 `main` 窗口。
 > 0.3.0 已移除助理、会话窗、模型配置、授权和派发命令。外部 AI 的 49 个工具与 9 个资源见 [MCP 接口](./mcp-api.md)。
 > 前端封装：`src-ui/js/api.js`（所有 `invoke` 都经此层，统一错误提示）。
@@ -24,10 +34,11 @@
 
 ---
 
-## 2. 分组索引（13 组 / 103 个）
+## 2. 分组索引（14 组 / 109 个）
 
 | 组 | 数量 | 命令 |
 |---|---|---|
+| 工作空间 | 3 | list_runs, read_run, search_workspace |
 | 板块 | 9 | list_boards, list_boards_progress, list_board_open_counts, create_board, update_board, archive_board, delete_board, set_board_manual_progress, reorder_boards |
 | 待办 | 16 | get_todo, list_todos_by_date, list_todos_for_day, list_calendar_todos, list_todos_range, list_todos_page, create_todo, update_todo, set_todo_status, reorder_todos, delete_todo, restore_todo, complete_todo, list_backlog, get_backlog_count, schedule_todo |
 | 随手记 | 7 | list_calendar_note_dates, list_notes_by_date, add_quick_note, update_quick_note, delete_quick_note, restore_quick_note, search_notes |
@@ -38,11 +49,11 @@
 | 导出 / 设置 / 同步 / 完整备份 | 16 | workspace_sync, export_report, export_today, export_all_json, get_setting, get_migration_report, set_setting, get_export_dir, set_export_dir, backup_now, seed_demo, create_full_backup, preview_backup_file, restore_full_backup, backup_progress, cancel_backup_wait |
 | 项目（V2） | 6 | list_projects, create_project, update_project, archive_project, delete_project, reorder_projects |
 | 链接文件夹 / 链接（V2） | 11 | get_project_materials, list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link |
-| 本机插件和授权 | 6 | plugin_settings, list_plugins, read_plugin_entry, inspect_plugin_extension, set_plugin_extension, open_plugins_dir |
+| 本机插件和授权 | 9 | plugin_inventory, export_plugin_data, execute_plugin, plugin_settings, list_plugins, read_plugin_entry, inspect_plugin_extension, set_plugin_extension, open_plugins_dir |
 | 跨进程同步及本人确认 | 2 | get_change_revision, review_mcp_action |
 | Skill 修订闸门（V8，仅 GUI） | 8 | skill_catalog, propose_skill_template, open_skills_dir, list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
 
-> 表内 103 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
+> 表内 109 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
 > 全景双模式新增 1 个：`get_pano_gantt`（时间条：42 天窗口待办跨度 + 里程碑按板块分组，见 §3.7）。
 > D2 S1 宏观里程碑视图（2026-10-15）新增 1 个：`get_pano_macro`（全景第三模式 `macro`：方向（板块）泳道 × 里程碑节点；无参、窗口策略内置（默认 12 月档）；**不消费项目过滤**，见 §3.7 尾注）。同批 `update_milestone` 扩可选 `phase` 入参（阶段 / 期次，V6 列，见 §3.6）。
 > 全景首屏重构（2026-10-14）新增 1 个：`list_todos_for_day`（日视图口径对外读口，全景「最近几天」未做/要做(今天) 区块消费，见 §3.2）。
@@ -318,6 +329,9 @@
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
+| `plugin_inventory` | — | `Value` | 本人查看本机插件数据目录 | `api.pluginInventory` |
+| `export_plugin_data` | `plugin_id: String` | `Value` | 保存全版本资料 | `api.exportPluginData` |
+| `execute_plugin` | `request: Value, write: bool` | `Value` | 主窗口交互组件，校验已批准的内容和操作 | `api.executePlugin` |
 | `list_plugins` | — | `Vec<PluginInfo>` | — | `api.listPlugins` |
 | `read_plugin_entry` | `id: String, expected?: String` | `String`（省略指纹只读静态页，传入已启用版本的指纹才可生成只读视图） | — | `api.readPluginEntry` |
 | `inspect_plugin_extension` | `id: String` | `Preview`（说明、操作、权限、指纹、启用状态） | — | `api.inspectPluginExtension` |

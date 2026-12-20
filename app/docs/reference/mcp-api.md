@@ -3,6 +3,16 @@
 > status: active
 > updated: 2026-12-20
 
+## 本机工作空间操作
+
+独立扩展的写入回执、停用后读取、按版本导出与双向授权见[第 2 版插件契约](./plugin-extensions.md#第-2-版公开契约)。通过 `desktop_query` 查询资料、回执和审批状态，`desktop_action` 提交操作。工具清单由 `list_desktop_operations` 按宿主动态返回。
+
+- `desktop_query` 的 `discover` 接受 `query`、`project_id`、`source`、`kind`、`capabilities_only`、`history`、`offset`、`limit` 与 `byte_budget`。先查名称、用途与关键词，未命中再查获准读取的正文。设置 `history=true` 可专查正文。默认 6 项、结果对象 4096 UTF-8 字节，上限 32 项和 32768 字节，下限 1 项和 2048 字节。按 `truncated` 和 `next_offset` 续读。预算只计算紧凑结果，不含 MCP 外层。
+- `describe_object` 需要 `object {source,kind,id}`，可传 `project_id`，关联用 `offset` 和 `limit` 翻页。返回 `item`、环境状态、声明权限、依赖、近期执行和关联。原生 `workbench` 支持 project、board、todo、note、decision、folder、link、milestone、report、run。宿主以 `mcp` 来源和 `action` 类型索引当前版本公布的工具，以 `plugin/插件编号` 索引已批准的操作。输入输出字段由工具声明提取，完整类型和必填要求以 `tools/list` 为准。其他来源可自定义类型。原生内容仅返回摘要。根据原编号取正文，查全部执行走 `list_runs`。无法定位标为 `missing_or_out_of_scope`，不探测外部位置。
+- `desktop_action` 的 `register_object` 用稳定身份维护外部记录。参数与约束见[对象与能力](./plugin-extensions.md#对象与能力)。工作台不会根据外部声明运行程序。
+
+用 `list_desktop_operations` 核对当前版本的操作和必填项。通过 `desktop_query` 查询 `list_runs`、`read_run`，通过 `desktop_action` 提交 `start_run`、`append_run`。参数见[执行接口](./plugin-extensions.md#执行接口)。桌面 MCP 直接提交的记录归 `client`，插件提交的记录归 `plugin/插件标识`。工作台能读取全部执行，同一提供方才能续写。普通客户端通过 `plugin_action` 使用已启用插件的策略。服务端不会因本机增加接口而获得这些数据。
+
 
 > 软件**内置**的 MCP Server——AI agent 是工作台的「第二类用户」。
 > 共享工具、参数和资源见 `workbench-mcp/src/tools.rs`、`params.rs` 和 `resources.rs`。`src-tauri/src/mcp/mod.rs` 注册本机专有的 8 个工具并提供 `run_stdio`。`server/src/mcp.rs` 仅接入共享工具。
@@ -243,7 +253,7 @@
 | `plugin_query` | `ExtensionCallParams` | `ExtensionResponse` | — | 只接受只读操作。页面也使用此权限等级 |
 | `plugin_action` | `ExtensionCallParams` | `ExtensionResponse` | 沿用各业务工具 | 只接受声明的写入操作，工作台不会逐次弹窗 |
 
-初次连接、接手或上下文压缩后，请读取 `workbench://status`。本机启用插件时，初始化说明、工作台状态和 Skill 索引都给出说明入口。`get_day`、`get_work_focus` 和 `get_todo` 成功时在响应中另附 `workbench://plugins` 内嵌资源，包含当前已批准的短提示。原本的结构化结果和首个内容块保持不变。没有资源读取能力的客户端可调用 `list_plugin_extensions`，先取 `result.items`，再传 `plugin_id` 获取该插件的 `guide` 与 `actions`。选择操作后发送 `{"plugin_id":"counter","action":"count","params":{}}` 这样的参数对象，结果在 `result`。新连接仍应核对用户本次授权和实际进展。
+初次连接、接手或上下文压缩后，请读取 `workbench://status`。本机启用插件时，初始化说明、工作台状态和 Skill 索引都给出说明入口。`get_day`、`get_work_focus` 和 `get_todo` 成功时在响应中另附 `workbench://plugins` 内嵌资源，包含当前已批准的短提示。原本的结构化结果和首个内容块保持不变。没有资源读取能力的客户端可调用 `list_plugin_extensions`，先取 `result.items`，再传 `plugin_id` 获取该插件的 `guide` 与 `actions`。从返回的已启用清单选择操作，传 `plugin_id`、`action` 和参数对象 `params`。结果在 `result`。新连接仍应核对用户本次授权和实际进展。
 
 插件文件、用户授权、说明及其变更仅在当前桌面端生效。客户端可发起申请，只有用户在本机确认才能启用插件。旧客户端需重连以刷新工具清单。独立服务器不托管桌面插件。每个业务调用独立提交，中断后先核对已有结果。开发与权限边界见[插件扩展接口](./plugin-extensions.md)。
 

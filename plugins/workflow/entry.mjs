@@ -9,6 +9,7 @@ import {keys,requireThat} from './record.mjs';
 
 export async function invoke(port,assets,action,params={}) {
   const flows=active(assets,port.settings);
+  if(action==='procedure_help')return assets['组合执行.md'];
   if(action==='view') {
     keys(params,['project_id']);
     return render(assets['index.html'],flows,await overview(port,{...params,include_done:true},true));

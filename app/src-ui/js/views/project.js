@@ -11,7 +11,7 @@ window.App.registerView('project', (model, App) => {
   let newColor = PRESET_COLORS[1];
   let showNewProject;
   let newProject;
-  let pendingCard;
+  let pendingCard, runsCard;
   let taskFold;
   let noteFold;
 
@@ -111,6 +111,10 @@ window.App.registerView('project', (model, App) => {
     noteFold = U.collapsible(U.$('proj-note-h'), U.$('proj-notes'), { key: 'proj-note' });
     pendingCard = document.createElement('section');
     pendingCard.className = 'card pj-decisions';
+    runsCard = document.createElement('section');
+    runsCard.className = 'card run-list';
+    runsCard.hidden = true;
+    U.$('proj-todo-h').closest('.card').before(runsCard);
     U.$('proj-todo-h').closest('.card').before(pendingCard);
   }
 
@@ -556,6 +560,7 @@ window.App.registerView('project', (model, App) => {
     editActions(actions, p);
     ['proj-todo-add-btn', 'proj-note-add-btn', 'folder-add-btn'].forEach((key) => { U.$(key).hidden = p.archived; });
     if (entering) { taskFold.set(false); noteFold.set(false); }
+    window.RunList?.mount(runsCard, {project_id:id}, !p.archived);
     renderTasks(p, todos);
     renderRecords(p, notes, decisions);
     renderFolders(p, materials);

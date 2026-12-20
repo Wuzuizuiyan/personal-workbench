@@ -9,7 +9,7 @@
 > 迁移、共享数据结构和统计口径分别见 `workbench-core/src/db/migrate.rs`、`workbench-core/src/domain/model.rs`、`workbench-core/src/domain/report.rs`。桌面兼容类型在 `src-tauri/src/domain/model.rs`。
 > 口径若变更，需同步更新本文与产品文档 §4.4。
 >
-> **当前版本 V12**，沿用 V1 至 V9 业务结构，新增同步元数据，见 §2.22。下述 V8 是历史基线。
+> **当前版本 V15**。V10–V12 增加同步元数据，V13 起保存本机工作记录。下述 V8 是历史基线。
 >
 > **V8**（2026-10-21，Pi 受管宿主 / 审批 / 授权 / 变更序号）：20 张表、34 个显式索引。V1 8 张表原文不变，V2–V8 只含增量 DDL（V2：3 张新表 + ALTER + 回填 + 6 个索引；V3：2 张新表 + ALTER + 3 个索引；V4：1 个 ALTER + 1 个索引；V5：2 张新表 + 2 个 ALTER + 5 个索引；V6：1 个 ALTER；V7：2 个 ALTER + 两类回填；V8：5 张新表 + 3 个 ALTER + 11 个索引 + 旧通道退出回填 + revision 触发器），见 §2.9 起与 §5。V3 = agent harness MVP（`agent-harness.md`）；V4 = 链接文件夹真嵌套（C6）；V5 = 会话通道（sessions/messages，`session-model.md`）；V6 = 里程碑阶段 / 期次列；V7 = 待决定来源 + `done_at` 规范化；V8 = Pi 受管宿主、审批、授权、工具幂等与 revision（`../design/pi-host-integration-contract.md`）。
 >
@@ -618,7 +618,40 @@ CREATE INDEX idx_tool_recovery_state ON tool_recovery_receipts(state, updated_at
 
 只投影项目、板块、里程碑、随手记、决定、待办、报告段落、链接文件夹和链接。字段沿用上文各表，待办排除旧 agent 和会话外键。设备专属设置、审批、提示记录、调试信息、历史私有文件与任何认证材料全部排除。备份为恢复保留同步草稿，恢复不带有效连接。服务端还原时切换代次并撤权。
 
-## 3. 索引清单（V1–V7：23 个；V8 新增 11 个 → 34 个；V9 新增 5 个 → 39 个；V12 新增 1 个 → 40 个）
+### 2.23 V13 执行与证据
+
+**一次执行**有独立编号。同一待办可以关联多次尝试。原始承诺随首次写入固定，后续发现只追加事件。插件可解释自己的数据，工作台始终可读公共部分。所有时间使用工作台时钟。
+
+| 表 | 字段与约束 |
+| --- | --- |
+| `work_runs` | `id` TEXT 主键、`project_id`、可空 `todo_id`、宿主核定的 `provider`、`origin_json`（目标、动机、交付项、约束、授权阶段、依据、可选方法版本与参数）、`state`（running / waiting / failed / completed / cancelled）、`revision` INTEGER 从 1 递增、`created_at`、`updated_at`。除序号外均 TEXT。项目与待办仅为逻辑引用，源记录归档后历史仍可读 |
+| `work_run_events` | `run_id` TEXT 与 `revision` INTEGER 联合主键，`actor`、`kind`、`state`、`summary`、`details_json`（行动、交付项、阻塞、下一步、证据、对象引用和提供方自有数据。可选 current_goal、current_authorization 表示提供方报告的现行约定，原约定不变，均不作为权限凭据）、`created_at` 均为 TEXT。不可覆盖。事件与执行版本同事务写入 |
+| `work_run_refs` | `run_id`、`revision`、`source`、`kind`、`object_id`、`relation` 联合主键。除序号 INTEGER 外均 TEXT。按事件从引用生成，供反向查询。对象身份由来源、类型和原编号共同确定，引用本身不授予读取权限 |
+
+- `idx_runs_project`、`idx_runs_todo` 分别按项目、任务与最近更新索引。`idx_run_refs_object` 按对象与执行索引。执行新增和更新触发 `change_revision`。事件序号同时用于防止两个客户端互相覆盖。
+- 仅增加新表。既有备注保留，由旧格式兼容入口读取。执行详情以事件为准，任务入口可直接从关联查询生成。插件停用不删除历史。工作台全量备份、恢复与用户 JSON 导出包含三表，升级前按原机制先备份。同步协议 1 白名单保持原样，本机执行不随待办同步。
+
+### 2.24 V14 对象与可复用能力
+
+`workspace_items` 只保存提供方主动登记的索引。工作台原生对象按原表查找，插件操作从获准的声明生成，二者都不复制正文。
+
+- `source`、`kind`、`object_id` 联合主键。来源由宿主校验。独立客户端维护 `external/` 下的来源，插件只维护自身命名空间，内置来源和已装操作不可冒充。
+- `project_id` 可空，空值表示个人范围。非空时限定项目，已登记的身份不改归属。`title`、`summary`、`locator`、`version`、`availability`、`metadata_json`、`updated_at` 保存名称、用途、定位方式、版本、提供者报告的状态、关联与能力声明、更新时间。前述字段均为 TEXT。`revision` INTEGER 从 1 起，按期望版本更新。内容完全相同的再次登记沿用原版本。
+- 能力可声明输入、输出、依赖、权限和使用入口。可发现、环境可用、已取得调用许可分列。外部定位符作为数据保存，宿主不主动访问。失效与撤下保留原身份。
+- `idx_workspace_scope` 按项目、种类和更新时间查找。写入触发 `change_revision`。复用次数来自执行引用按成功执行去重，不额外保存计数副本。全量备份、恢复和 JSON 导出覆盖新表，同步协议 1 保持不变。
+
+### 2.25 V15 插件记录与调用回执
+
+两个表都属于用户的本地工作资料，由隔离存储和回执接口读写。完整备份、恢复与用户 JSON 导出均包含两表。停用插件、移走插件目录、撤销版本授权均保留记录，恢复业务资料不会恢复插件信任。两表不在同步协议 1。
+
+| 表 | 结构与约束 |
+| --- | --- |
+| `plugin_records` | `plugin_id`、`collection`、`record_key`、`revision` 联合主键。由宿主指定所有者。每次写入追加 `schema_version`、`title`、`body_json`、`archived` 和 `updated_at`。版本与归档位均为 INTEGER，其余 TEXT。读当前版本取最大 revision。迁移必须指明旧格式，保留旧版本 |
+| `plugin_receipts` | `caller`、`request_id` 联合主键。记录 `provider`、`operation`、`fingerprint`、`request_hash`、`state`、可空 `result_json`、`created_at`、`updated_at`，均为 TEXT。发起时先占位，完成后登记结果。指纹列直接调用为提供方指纹，互调为提供方与调用方的组合，授权变化后插件只能读取回执状态。未获得确定结果时保留 pending 或 unknown，不自动重试 |
+
+`idx_records_owner` 按插件、集合、更新时间索引。新增记录和回执状态变动都会触发 `change_revision`。插件只能访问自己的记录和调用回执。本人经本机接口可跨提供方查阅和导出。
+
+## 3. 索引清单（V1–V7：23 个；V8 新增 11 个 → 34 个；V9 新增 5 个 → 39 个；V12 新增 1 个 → 40 个；V13 新增 3 个 → 43 个；V14 新增 1 个 → 44 个；V15 新增 1 个 → 45 个）
 
 V1（8 个）：
 
@@ -721,7 +754,7 @@ CREATE UNIQUE INDEX idx_decisions_live_source ON decisions(source_note_id)
 
 ## 5. 迁移机制
 
-- **版本数组**：`MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12]`（V2 于 2026-10-11 S1 落地；V3 于 2026-10-11 H0 落地；V4 于 2026-10-11 C6 落地；V5 于 2026-10-11 会话通道 S0 落地；V6 于 2026-10-15 宏观里程碑视图 S1 落地；V7 于 2026-10-21 决定来源 + done_at 规范化落地；V8 于 2026-10-21 Pi 宿主/审批/授权/变更序号落地），数组下标 + 1 = 版本号，用 `PRAGMA user_version` 记录当前版本。
+- **版本数组**：`MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15]`（V2 于 2026-10-11 S1 落地；V3 于 2026-10-11 H0 落地；V4 于 2026-10-11 C6 落地；V5 于 2026-10-11 会话通道 S0 落地；V6 于 2026-10-15 宏观里程碑视图 S1 落地；V7 于 2026-10-21 决定来源 + done_at 规范化落地；V8 于 2026-10-21 Pi 宿主/审批/授权/变更序号落地），数组下标 + 1 = 版本号，用 `PRAGMA user_version` 记录当前版本。
 - **V8 批次内容**（`const V8`）：5 张新表（`pi_turns` / `session_grants` / `approval_requests` / `tool_executions` / `change_revision`）+ 3 个 `ALTER TABLE agent_tasks ADD COLUMN`（`execution_session_id` / `approval_id` / `scopes_json`）+ 11 个显式索引（含同待办活动任务唯一约束）+ 旧通道退出回填（旧 agent 停用、旧未完成任务中断、旧未完成消息失败）+ 全部业务表 revision 触发器。无 V1–V7 原文修改。
 - **执行**（`migrate::run`）：逐版本比较 `user_version`，低于版本号的迁移在事务内 `execute_batch` 并更新 `user_version`；幂等（重复执行不报错，有单测 `migrate_idempotent`）。
 - **V2 批次内容**（`const V2`，只含增量 DDL，V1 原文不改）：3 张新表（§2.9–2.11）+ 3 个 `ALTER TABLE ADD COLUMN` + `status` 回填 + 6 个部分索引（§3）。

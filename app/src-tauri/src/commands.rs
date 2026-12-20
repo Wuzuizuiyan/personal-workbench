@@ -2,6 +2,7 @@
 //! 这里只做连接管理、错误转 String、写后联动 Markdown 导出。
 
 pub mod materials;
+pub mod workspace;
 
 use crate::db;
 use crate::domain::*;

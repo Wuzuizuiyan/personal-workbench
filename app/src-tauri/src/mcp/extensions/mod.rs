@@ -1,6 +1,13 @@
 //! Desktop extension catalog. Discovery reads approved metadata, never code.
 //! The server transport and remote workspaces do not inherit desktop grants.
+mod contract;
+mod exchange;
+mod data;
 mod package;
+pub(crate) use exchange::{execute_with_receipt,run_control};
+pub(crate) use data::{read_user_data,export_user_data};
+mod discovery;
+pub(crate) use discovery::{entry,lookup};
 mod runtime;
 mod settings;
 pub(crate) use settings::configure;
@@ -35,6 +42,11 @@ pub(super) fn catalog(host: &Local, id: Option<&str>) -> Result<Value> {
         let package = enabled(&c, &host.db_path, id)?;
         let mut item = info(&package);
         item["guide"] = json!(package.guide());
+        item["api"]=json!(package.definition.api);
+        item["controls"]=json!(package.definition.controls);
+        item["storage_version"]=json!(package.definition.storage_version);
+        item["imports"]=json!(package.definition.imports);
+        item["fingerprint"]=json!(package.fingerprint);
         return Ok(json!({"items":[item]}));
     }
     Ok(json!({"items":approved(&c,&host.db_path).iter().map(info).collect::<Vec<_>>()}))

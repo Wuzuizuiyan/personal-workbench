@@ -115,6 +115,33 @@ impl Fixture {
     }
 }
 
+#[path = "workspace_tests.rs"]
+mod workspace_tests;
+
+// Local package integration. Use runtime files from the independent distribution,
+// never the user's installed extension or their grants.
+#[tokio::test]
+#[ignore = "requires a local copy of the optional workflow plugin"]
+async fn settings_reach_the_next_external_call() -> Result<()> {
+    let f = Fixture::new();
+    let version = f.install("workflow")?;
+    let db = f.host.db_path.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<_> {
+        let panel = configure(db.clone(), "workflow", &version, None, json!({}))?;
+        let rev = panel["revision"].as_str().unwrap().to_string();
+        let request = json!({"id":"default","values":{"profile":"design"}});
+        let changed = configure(db.clone(), "workflow", &version, Some(rev), request)?;
+        assert_eq!(changed["panel"]["tabs"][0]["groups"][0]["title"], "策划设计");
+        let current = configure(db.clone(), "workflow", &version, None, json!({}))?;
+        assert_eq!(current, changed);
+        desktop_entry(db, "workflow", Some(&version))
+    }).await??;
+    assert!(result.contains("工作进展"));
+    let fetched = invoke(f.host, "workflow".to_owned(), "list".to_owned(), json!({}), false).await?;
+    assert_eq!(fetched, json!([]));
+    Ok(())
+}
+
 #[tokio::test]
 async fn directory_alone_is_inert_and_authorization_is_bound_to_inputs() {
     let f = Fixture::new();
