@@ -31,7 +31,7 @@
 | 查询登录及期限 | `desktop_query({"action":"team_connection"})` | 只读本机记录，联网状态请到团队页核实 |
 | 申请打开团队页 | `desktop_action({"action":"open_team"})` | 每次由你在主窗口确认。可选的 `params.server` 仅接受 HTTPS 根地址，只预填未登录时的空白栏 |
 
-项目读写需本人另行授权，详见[团队资料和 AI 委托](./app/docs/reference/team-materials.md)。工作流 2.3.0 仍是独立可选插件，无需为这次升级重新安装。
+项目读写需本人另行授权，详见[团队资料和 AI 委托](./app/docs/reference/team-materials.md)。仅使用团队接入功能无需安装插件。要让审计与复盘联动，请为 0.7.2 安装并启用上方两款配套插件。
 
 ## 团队项目
 
