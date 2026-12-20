@@ -11,7 +11,30 @@ const opts = {cwd:root, windowsHide:true, maxBuffer:64*1024*1024};
 const git = (...args) => execFileSync('git',['--no-replace-objects',...args],opts).toString().trimEnd();
 const head = () => git('rev-parse','HEAD');
 const validId = id => /^[a-f0-9]{40}$/.test(id);
+const workflowFiles = [
+  'plugins/workflow/manifest.json',
+  'plugins/workflow/entry.mjs',
+  'plugins/workflow/options.mjs',
+  'plugins/workflow/record.mjs',
+  'plugins/workflow/rules.mjs',
+  'plugins/workflow/context.mjs',
+  'plugins/workflow/workflow.mjs',
+  'plugins/workflow/view.mjs',
+  'plugins/workflow/decisions.mjs',
+  'plugins/workflow/proposal.mjs',
+  'plugins/workflow/index.html',
+  'plugins/workflow/flows.json',
+  'plugins/workflow/工作台协作.md',
+  'plugins/workflow/README.md',
+  'plugins/workflow/images/library.png',
+  'plugins/workflow/images/project.png',
+];
+const workflowImages = new Map([
+  ['plugins/workflow/images/library.png','918de49cd1f5b5491b929165dceb28ebfbcef76c1135bd18c2a91a9034add72c'],
+  ['plugins/workflow/images/project.png','ec31ec8253544ccbb2ebd11519c3de0b68dc40b9fd7d394f50c66aca6b53ee3d'],
+]);
 const approvedAdditions = [
+  'app/scripts/workflow-package.ps1', ...workflowFiles,
   // 本机 MCP 的操作目录和主窗口确认请求，不含运行时申请或回执。
   'app/src-tauri/src/mcp/operations.rs',
   'app/src-tauri/src/mcp/review.rs',
@@ -190,6 +213,7 @@ export function verifyHistory(refs) {
     const blobs = readBlobs([...new Set(changed.map(f=>f.id))]);
     for(const f of changed) {
       checkContent(f.name,blobs.get(f.id));
+      if(workflowImages.has(f.name)) requireSafe(digest(blobs.get(f.id))===workflowImages.get(f.name),'插件说明图与人工复核版本不符');
       assetHashes.set(f.id, assetDigest(f.name,blobs.get(f.id)));
       checked.add(f.name+'@'+f.id);
     }
@@ -286,6 +310,47 @@ function prepare(upload) {
   }
   console.log(upload?'已上传':'已核对，未上传',folder);
 }
+// The plugin is offered under its own tag. Only Git objects from the verified
+// public commit enter the staging folder. No local preferences or task records.
+function prepareWorkflow(upload) {
+  const id = cleanPublic();
+  const tree = readTree(id).filter(f=>f.name.startsWith('plugins/workflow/'));
+  requireSafe(tree.length===workflowFiles.length && tree.every(f=>workflowFiles.includes(f.name)), '工作流清单不一致');
+  const blobs = readBlobs(tree.map(f=>f.id));
+  const entry = JSON.parse(blobs.get(tree.find(f=>f.name==='plugins/workflow/manifest.json').id));
+  requireSafe(entry.name==='workflow' && /^\d+\.\d+\.\d+$/.test(entry.version),'插件版本无效');
+  const tag='workflow-v'+entry.version;
+  const verifyTag=()=>requireSafe(execFileSync('gh',['api','repos/'+repo+'/commits/refs/tags/'+tag,'--jq','.sha'],opts)
+    .toString().trim()===id,'请先核实远端插件标签');
+  if (upload) verifyTag();
+  const target=join(root,'app/src-tauri/target');
+  mkdirSync(target,{recursive:true});
+  const source=mkdtempSync(join(target,'workflow-input-'));
+  for(const item of tree) {
+    const bytes=blobs.get(item.id);
+    checkContent(item.name,bytes);
+    if(workflowImages.has(item.name))requireSafe(digest(bytes)===workflowImages.get(item.name),'说明图片未经核对');
+    const out=join(source,item.name);
+    mkdirSync(dirname(out),{recursive:true});
+    writeFileSync(out,bytes,{flag:'wx'});
+  }
+  const folder=mkdtempSync(join(target,'workflow-release-'));
+  const name='workflow-'+entry.version+'.zip';
+  const archive=join(folder,name), sums=join(folder,'SHA256SUMS.txt');
+  execFileSync('pwsh',['-NoProfile','-NonInteractive','-File',join(root,'app/scripts/workflow-package.ps1'),
+    '-Root',join(source,'plugins/workflow'),'-Archive',archive],{...opts,windowsHide:true,stdio:'inherit'});
+  for (const f of tree) requireSafe(regular(join(source,f.name)).equals(blobs.get(f.id)),'打包输入发生变化');
+  const hash=digest(regular(archive)), checksum=hash+'  '+name+'\n';
+  writeFileSync(sums,checksum,{flag:'wx'});
+  requireSafe(cleanPublic()===id, '插件打包期间源码发生变化');
+  if(upload) {
+    verifyTag();
+    requireSafe(digest(regular(archive))===hash && regular(sums).toString()===checksum,'上传内容发生变化');
+    execFileSync('gh',['release','upload',tag,archive,sums,'--repo',repo],{...opts,stdio:'inherit'});
+  }
+  console.log(upload?'插件已上传':'插件已核对，未上传',folder);
+}
+
 if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta.url) {
   const [task, ...args]=process.argv.slice(2);
   switch(task) {
@@ -298,8 +363,11 @@ if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta
       break;
     }
     case 'source': cleanPublic(); break;
-    case 'prepare': prepare(false); break;
-    case 'upload': prepare(true); break;
+    case 'prepare': case 'upload': {
+      requireSafe(!args.length || args.length===1 && args[0]==='--workflow', '不支持的发行目标');
+      const run=args.length ? prepareWorkflow : prepare;
+      run(task==='upload'); break;
+    }
     default: throw new Error('未知的发布检查操作');
   }
 }

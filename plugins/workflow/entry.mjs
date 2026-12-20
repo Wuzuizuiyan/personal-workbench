@@ -1,0 +1,23 @@
+// Host-neutral entry point. A host supplies approved text assets and an MCP data port.
+// Desktop and command-line invocations use the same code and the same records.
+import {createWorkflow,overview} from './workflow.mjs';
+import {makeProposal} from './proposal.mjs';
+import {render} from './view.mjs';
+import {active} from './options.mjs';
+export {configure} from './options.mjs';
+import {keys,requireThat} from './record.mjs';
+
+export async function invoke(port,assets,action,params={}) {
+  const flows=active(assets,port.settings);
+  if(action==='view') {
+    keys(params,['project_id']);
+    return render(assets['index.html'],flows,await overview(port,{...params,include_done:true},true));
+  }
+  if(action==='propose_preferences') {
+    requireThat(params?.project_id&&params.preference,'需要项目编号与明确的项目偏好');
+    return makeProposal(port,flows,assets['工作台协作.md'],params);
+  }
+  const workflow=createWorkflow(port,flows);
+  requireThat(Object.hasOwn(workflow,action),'没有这个工作流操作');
+  return workflow[action](params);
+}

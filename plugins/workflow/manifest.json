@@ -1,0 +1,119 @@
+{
+  "name": "workflow",
+  "title": "工作流",
+  "version": "1.0.0",
+  "entry": "index.html",
+  "description": "核对目标，按成果记录阶段进展，供外部 Agent 通过工作台接续、复核和交付。",
+  "extension": {
+    "api": 1,
+    "settings": true,
+    "guide": "工作台协作.md",
+    "hint": "有交付的工作先读插件说明，用 list 找同目标任务。已有任务用 resume，新任务先查 catalog 获取项目实际规则，再 begin。阶段变化、用户纠正和压缩后重读原目标、边界与决定。用 progress 登记实质变化，关键取舍先解释再请用户选择。",
+    "module": "entry.mjs",
+    "modules": [
+      "entry.mjs",
+      "options.mjs",
+      "record.mjs",
+      "rules.mjs",
+      "context.mjs",
+      "workflow.mjs",
+      "view.mjs",
+      "decisions.mjs",
+      "proposal.mjs"
+    ],
+    "assets": [
+      "index.html",
+      "flows.json",
+      "工作台协作.md"
+    ],
+    "view": "view",
+    "read": [
+      "list_projects",
+      "list_todos",
+      "list_backlog",
+      "get_todo",
+      "list_decisions",
+      "list_link_folders",
+      "list_links",
+      "read_report",
+      "project-skills",
+      "project-skill"
+    ],
+    "write": [
+      "update_todo",
+      "set_todo_status",
+      "complete_todo",
+      "write_report_section",
+      "create_decision",
+      "resolve_decision",
+      "create_todo"
+    ],
+    "actions": [
+      {
+        "name": "catalog",
+        "write": false,
+        "description": "查看项目的默认流程和各类型验收问题。传 project_id。"
+      },
+      {
+        "name": "list",
+        "write": false,
+        "description": "按最近进展列出会话。可选 project_id、include_done。"
+      },
+      {
+        "name": "resume",
+        "write": false,
+        "description": "取回原始目标、动机、决定、纠正、证据和下一步。传 project_id、work_id，可选 include_history。"
+      },
+      {
+        "name": "check",
+        "write": false,
+        "description": "核对授权边界。传 project_id、work_id、changes（相对路径列表）。"
+      },
+      {
+        "name": "view",
+        "write": false,
+        "description": "生成静态进展页。可选 project_id。"
+      },
+      {
+        "name": "begin",
+        "write": true,
+        "description": "在已有待办登记目标，保留原备注并开工。参数详见插件说明。"
+      },
+      {
+        "name": "progress",
+        "write": true,
+        "description": "登记可验收进展、纠正、相关资料和待处理问题。需要最新 head。"
+      },
+      {
+        "name": "ask",
+        "write": true,
+        "description": "先登记待决定，再给出背景、同一示例、不同后果、推荐理由和提问。"
+      },
+      {
+        "name": "answer",
+        "write": true,
+        "description": "用户实际知情答复后才可记录结论和依据。只处理本次已登记的问题，不另建待办。"
+      },
+      {
+        "name": "request_review",
+        "write": true,
+        "description": "登记复核请求。需要最新 head 和 question。不启动模型。"
+      },
+      {
+        "name": "submit_review",
+        "write": true,
+        "description": "由独立参与者登记复核结论。需要最新 head、passed 和 findings。"
+      },
+      {
+        "name": "finish",
+        "write": true,
+        "description": "返回交付提醒，完成原待办并追加日报。需要最新 head 和 result，可补充 documents。"
+      },
+      {
+        "name": "propose_preferences",
+        "write": true,
+        "description": "仅在用户要求时，提交项目默认类型、补充问题和复核偏好的待审提案。必须由用户在工作台批准。"
+      }
+    ]
+  }
+}
