@@ -386,7 +386,7 @@
 | `workbench://skill/{name}` | `skill` | `text/markdown` | `skills::render_skill` → 单 skill 全文直读文件（`{name}` = 文件 stem，如 `讨论存档`；比较按小写归一） |
 | `workbench://plugins` | `plugin-index` | `text/markdown` | 仅桌面，已批准的本机扩展索引 |
 | `workbench://plugin/{plugin_id}` | `plugin-guide` | `text/markdown` | 仅桌面，扩展说明和操作 |
-| `workbench://status` | `status` | `text/markdown` | `overview::render_status` → 概览：当前项目 / 进行中任务（普通待办 `doing`）/ 今日日历 / 最近 7 天事件流摘要 / **板块进度与悬置决定计数**（G11）。桌面另附[执行接续](#开工与接手) |
+| `workbench://status` | `status` | `text/markdown` | `overview::render_status` → 概览：当前项目 / 进行中任务（普通待办 `doing`）/ 今日日历 / 最近 7 天事件流摘要 / **板块进度与悬置决定计数**（G11）。桌面另附执行接续摘要 |
 
 > `{period_type}` = `day|week|month|quarter|year`；`{key}` 对应 `YYYY-MM-DD` / `YYYY-Www` / `YYYY-MM` / `YYYY-Qn` / `YYYY`。
 > 项目索引链接使用项目 UUID，文件名按 UTF-8 分段编码。可直接回读返回的链接。路由分段后只解码一次，兼容直接传入中文名称。
