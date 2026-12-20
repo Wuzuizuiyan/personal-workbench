@@ -2,6 +2,8 @@
 // source references remain stable after later feedback on the same work.
 import {check,get,required,resolveCase,save} from './evidence.mjs';
 import {project} from './review.mjs';
+import {application,describe} from './scope.mjs';
+import {coverage,detailFor,linesFor} from './outcomes.mjs';
 
 export const kinds={entry:'补全入口',tool:'修正工具',simplify:'删除重复步骤',merge:'合并方法',
   retire:'停用过时方法',rule:'增加约定',reuse:'保留有效做法'};
@@ -27,11 +29,13 @@ export async function editing(port,p){
 }
 export function explain(row){
   const b=row.body;
-  const state=b.adoption?(b.adoption.channel==='reported'?'已报告采用':'已核对采用'):b.latest_state||
+  const state=b.retired?'已停用':b.adoption?(b.adoption.channel==='reported'?'已报告采用':'已核对采用'):b.latest_state||
     (b.skill?'已提交审校':b.request?'已登记决定，待核对':'建议，尚未应用');
   const effect=!b.followups.length?'待观察':b.followups.some(v=>v.deltas.length)?'已有可比数据':'已有反馈，计数尚不可比';
   const message=[kinds[b.kind]+' · '+b.subject,state+' · '+effect,
     '适用条件　'+b.scope,'原做法　'+b.before,'建议　'+b.after,
+    b.application?describe(b.application):'',
+    b.retired?'停用依据　'+b.retired.actor+' · '+b.retired.reason:'',
     '依据　'+b.reason,'影响　'+b.impact,'反例　'+(b.counterexamples.join('、')||'尚未记录'),
     b.decision?'已确认的要求　'+b.decision.resolution:'',
     b.alternatives?'较轻的调整　'+b.alternatives:'',
@@ -45,7 +49,21 @@ export function explain(row){
 }
 export async function currentChange(port,p){
   const row=await loadChange(port,p),b=row.body;
-  if(b.adoption)return explain(row);
+  if(b.adoption){
+    const detail=explain(row);
+    const version=b.adoption.revision;
+    const adopted=Number.isSafeInteger(version)&&version>0&&await get(port,collection,row.key,version);
+    detail.adopted_at=adopted?.updated_at||null;
+    detail.message+=(b.adoption.channel==='reported'?'\n采用登记时间　':'\n采用核实时间　')+
+      (detail.adopted_at||'原记录缺失，时间未知');
+    if(!b.application||p.brief)return detail;
+    const result=await coverage(port,row,p);
+    detail.coverage=result;
+    if(result.eligible)detail.effect=linesFor(result)[0];
+    detail.message=[...linesFor(result),...result.rows.map(detailFor),
+      result.truncated?'本页只统计当前范围，可通过 next_offset 继续核对。':'',detail.message].filter(Boolean).join('\n\n');
+    return detail;
+  }
   if(b.request){
     const open=await port.call('list_decisions',{project_id:b.project_id});
     const d=open.items.find(v=>v.id===b.request.id&&v.project_id===b.project_id);
@@ -85,6 +103,7 @@ export async function suggest(port,p){
   if(p.counterexample)counterexamples.add(required(p.counterexample,'反例',500));
   const confirmed=p.decision_id?await decision(port,project_id,p.decision_id):null;
   const body={project_id,scope,subject,cases,kind:p.kind,before,after,reason:required(p.reason,'判断依据',800),
+    ...(p.application===undefined?{}:{application:application(p.application)}),
     impact:required(p.impact,'行为变化与代价',800),counterexamples:[...counterexamples],
     alternatives:p.kind==='rule'?required(p.alternatives,'为何补入口、改工具或精简仍不够',600):null,
     decision:confirmed,followups:[]};

@@ -15,14 +15,14 @@ $files = @(switch ($Package) {
       'workflow.mjs','view.mjs','decisions.mjs','decision-followup.mjs','proposal.mjs','runs.mjs',
       'direction.mjs','agreement.mjs','collaboration.mjs','methods.mjs','method-panel.mjs',
       'steps.mjs','program.mjs','transitions.mjs','instances.mjs','launcher.mjs',
-      'assessment.mjs','index.html','flows.json','工作台协作.md','组合执行.md'
+      'assessment.mjs','quality.mjs','audit.mjs','index.html','flows.json','工作台协作.md','组合执行.md'
     ) | ForEach-Object { 'workflow/' + $_ }
   }
   'library' { $library | ForEach-Object { 'library/' + $_ } }
   'retrospective' {
     @(
       'manifest.json','README.md','entry.mjs','evidence.mjs','review.mjs',
-      'view.mjs','changes.mjs','skill.mjs','effects.mjs','guide.md','index.html'
+      'view.mjs','changes.mjs','skill.mjs','effects.mjs','scope.mjs','outcomes.mjs','guide.md','index.html'
     ) | ForEach-Object { 'retrospective/' + $_ }
   }
   'plugin-author-kit' {

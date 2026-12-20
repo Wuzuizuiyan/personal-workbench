@@ -1,4 +1,5 @@
 import {causes,check,get,required} from './evidence.mjs';
+import {startMatch} from './outcomes.mjs';
 
 const same=(a,b)=>!!a&&!!b&&a.source===b.source&&a.kind===b.kind&&a.id===b.id;
 function day(v){
@@ -44,19 +45,25 @@ export async function review(port,p={}){
   const cases=[],runs=[];
   for(const row of page.items){
     if(from&&row.updated_at.slice(0,10)<from||to&&row.created_at.slice(0,10)>to)continue;
-    const {origin}=await port.call('read_run',{run_id:row.run_id});
+    const {origin,history}=await port.call('read_run',{run_id:row.run_id,after:0,limit:1});
+    const task_type=row.provider==='plugin/workflow'?startMatch(history?.[0])?.task_type:null;
+    if(p.task_type&&task_type!==p.task_type)continue;
     if(method&&(!same(origin.method?.object,method)||p.method.version!=null&&
       String(p.method.version)!==origin.method.version))continue;
     const notes=await get(port,'observations',row.run_id);
     const found=(notes?.body.facts||[]).filter(f=>fit(f.at,from,to));
     for(const f of found)cases.push({project_id:row.project_id,method:origin.method,...f});
-    runs.push({project_id:row.project_id,run_id:row.run_id,revision:row.revision,goal:row.goal.slice(0,120),
+    const receipt=row.provider==='plugin/workflow'&&row.kind==='receipt'?
+      (await get(port,'outcomes',row.run_id))?.body:null;
+    runs.push({project_id:row.project_id,run_id:row.run_id,revision:row.revision,goal:row.goal.slice(0,120),task_type:task_type||null,
+      ...(receipt?{received:{revision:receipt.revision,matches:receipt.items.length}}:{}),
       method:origin.method,created_at:row.created_at,updated_at:row.updated_at,state:row.state,
       evidence:found.some(f=>f.category!=='unknown')?'recorded':'unknown'});
   }
   const repeated=group(cases);
   const unknown=runs.filter(r=>r.evidence==='unknown').length;
-  const message=['本页 '+runs.length+' 次执行，'+unknown+' 次依据不足。重复情况按同一项目、适用条件和不同执行统计。',
+  const message=['本页 '+runs.length+' 次执行，'+runs.filter(r=>r.received).length+' 次有复盘回执。重复情况按同一项目、适用条件和不同执行统计。',
+    ...runs.map(r=>(r.task_type||'类型未知')+' · '+r.goal+' · '+r.run_id),
     ...repeated.map(r=>r.subject+' · '+causes[r.category]+' · '+r.count+' 次\n'+r.suggestion),
     ...cases.slice(0,12).map(r=>r.subject+' · '+causes[r.category]+'\n'+r.finding.slice(0,140)+
       '\n原事件　'+r.run_id+' · '+r.revision+'　发现编号　'+r.id),

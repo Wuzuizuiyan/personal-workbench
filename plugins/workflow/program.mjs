@@ -44,6 +44,8 @@ export async function compile(port,root,project_id){
 
 export async function toolInfo(port,step,project_id){
   const {object,channel,version,write}=step.tool;
+  if(channel==='plugin'&&object.source==='plugin/retrospective')
+    return {missing:'复盘互调仅限原工作流核对采用和回执，不能由组合步骤代发',authorized_for_task:false};
   const result=await port.call('describe_object',{object,project_id});
   const cap=result.item?.metadata?.capability;
   const unavailable=!cap||!['available','reported_available'].includes(result.availability);

@@ -1,7 +1,7 @@
 // The plugin owns the workflow. Its only business-data port is the existing workbench MCP.
 import {decode,digest,encode,isWork,keys,outside,relative,requireThat,strings,text,unique} from './record.mjs';
 import {additions,groups,items,packet,related,stateOf,unlink} from './context.mjs';
-import {assessment} from './assessment.mjs';
+import {auditFacts,auditFor,observation,recoverObservation,reserveObservation,saveFeedback,withAudit} from './audit.mjs';
 import {handoffUpdates,mode,requiredRoles} from './collaboration.mjs';
 import {instanceActions} from './launcher.mjs';
 import {methodActions,methodPlan,selector} from './methods.mjs';
@@ -9,20 +9,24 @@ import {localPreference} from './options.mjs';
 import {choiceActions} from './decisions.mjs';
 import {catalog as validateCatalog,preferences,snapshot,today} from './rules.mjs';
 
-import {supportsRuns,readRecord,persist,identity,latest as latestRun,confirmDelivery} from './runs.mjs';
+import {connection,supportsRuns,readRecord,persist,identity,latest as latestRun,confirmDelivery} from './runs.mjs';
 import {promise,movement} from './direction.mjs';
 import {agreementFields,agreementGuide,initialAgreement,preflight,progressRules,stages} from './agreement.mjs';
+import {actionEvidence,attachQuality,checkpointData,deliveryEvidence,intents,lastAction,matchQuality,
+  qualityIssue,qualityView,requireQuality,resultChecks,taskType,usableEvidence} from './quality.mjs';
 
 const ids=['project_id','work_id','run_id'];
 const writing=[...ids,'head','actor'];
 const currentFields=['begin','progress','pause'];
 const hasWork = todo => isWork(todo) || (todo.note||'').includes('【工作流 v1】');
 const cleanPaths=xs=>unique(strings(xs,'改动路径',256,600).map(relative),'改动路径');
-const authors=e=>currentFields.includes(e.kind)||e.kind==='request';
+const authors=e=>currentFields.includes(e.kind)||e.kind==='request'||
+  e.kind==='checkpoint'&&!e.checkpoint.omitted&&['implement','write','publish','deliver'].includes(e.checkpoint.intent);
 const same=(a,b)=>a.trim().toLowerCase()===b.trim().toLowerCase();
 
-function describe(row,t,r,view,detail){
+function describe(row,t,r,view,detail,version){
   const s=view.current, effective=view.effective||r.plan;
+  row.connection=connection(version,t.project_id,t,r);
   if(r.run)Object.assign(row,{run_id:r.run.run_id,revision:r.run.revision});
   if(!['stop','finish'].includes(r.events.at(-1).kind)&&(t.done && s.state!=='已交付'||!t.done && t.status!=='doing'))s.state='待核对';
   Object.assign(row,{state:s.state,goal:effective.goal,original_goal:r.plan.goal,profile:r.plan.name,version:r.plan.version,
@@ -33,14 +37,14 @@ function describe(row,t,r,view,detail){
     corrections:s.corrections,alignment:s.alignment,documents:s.documents,checks:r.plan.checks,
     evidence:s.evidence,review:view.review,collaboration:view.collaboration,blockers:view.notices,
     deliverables:effective.deliverables,acceptance_basis:view.acceptance_basis,
-    agreement:view.agreement,operation:view.last_operation,
+    agreement:view.agreement,operation:view.last_operation,quality:view.quality,
     decisions:view.decided.map(d=>d.title+'　'+(d.resolution||d.status)),
     questions:view.pending.map(d=>({title:d.title,context:d.context})),
     materials:view.related.filter(r=>r.kind==='link').map(r=>r.title)};
 }
 
 // A board is one read-only snapshot. Share list reads within this invocation only.
-export async function overview(port,p={},detail=false) {
+export async function overview(port,p={},detail=false,version) {
   keys(p,['project_id','include_done','offset','limit']);
   requireThat(p.include_done===undefined||typeof p.include_done==='boolean','include_done 必须是真假值');
   if(p.project_id!==undefined) text(p.project_id,'项目编号',128);
@@ -72,7 +76,7 @@ export async function overview(port,p={},detail=false) {
       const r=await decode(t);
       if(supportsRuns(port))row.run_id='legacy';
       const view=await packet(t,r,t.done&&!detail?[]:await related(shared,r));
-      describe(row,t,r,view,detail);
+      describe(row,t,r,view,detail,version);
     } catch(err) {
       row.state='待核对';
       row.next=err.message;
@@ -102,10 +106,22 @@ export async function overview(port,p={},detail=false) {
         result.push(row);
         continue;
       }
-      if(detail)try {
-        const t=await port.call('get_todo',{id:run.todo_id});
-        const r=await readRecord(port,t,run.run_id);
-        describe(row,t,r,await packet(t,r,await related(shared,r)),true);
+      try {
+        if(detail) {
+          const t=await port.call('get_todo',{id:run.todo_id});
+          const r=await readRecord(port,t,run.run_id);
+          const view=await packet(t,r,await related(shared,r));
+          view.quality=await qualityView(r,view);
+          describe(row,t,r,view,true,version);
+          if(view.quality?.items.length)row.detail.retrospective=await observation(port,r);
+        } else {
+          const {origin,current}=await port.call('read_run',{run_id:run.run_id});
+          const plan=origin.data?.plan;
+          requireThat(current.run_id===run.run_id&&current.provider===port.provider&&current.revision===run.revision&&
+            plan?.work_id===run.todo_id&&plan.project_id===run.project_id,'请用 resume 核对原始约定和版本');
+          row.connection=connection(version,run.project_id,{id:run.todo_id},{plan,run});
+          if(row.connection.conflict){row.state='待核对';row.next=row.connection.next;}
+        }
       } catch(err){row.state='待核对';row.next=err.message;}
       result.push(row);
     }
@@ -134,53 +150,85 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     return p;
   }
   async function catalog(p) {
-    keys(p,['project_id']);
+    keys(p,['project_id','work_id']);
     const owner=await project(p.project_id);
     const preference=localPreference(port,flows,owner) || await preferences(port,flows,owner);
+    const todo=p.work_id===undefined?null:await task(p);
+    const status=(record,external)=>connection(flows.version,owner.id,todo,record,external);
+    const assess=async()=>{
+      if(!todo)return status();
+      let outside;
+      try{
+        if(supportsRuns(port)&&port.provider!=='client')
+          outside=await latestRun(port,todo,'client',true)??await latestRun(port,todo,'client');
+        const own=await latestRun(port,todo);
+        const record=own||hasWork(todo)?await readRecord(port,todo,own?.run_id):undefined;
+        return status(record,outside);
+      }catch{return {...status(undefined,outside),...status(undefined,null)};}
+    };
     return {project_id:owner.id,project:owner.name,preference,version:flows.version,
+      connection:await assess(),
       common:flows.common,profiles:flows.profiles,method:selector(port,owner.id),
       ...(supportsRuns(port)?{collaboration:mode(port.settings?.collaboration),agreement:agreementGuide}:{})};
   }
 
-  async function load(p,write=false) {
+  async function load(p,write=false,retryFinish=false) {
     const owner=await project(p.project_id,write);
     const todo=await task(p);
     const record=await readRecord(port,todo,p.run_id);
     const refs=await related(port,record);
     const view=await packet(todo,record,refs,p.include_history===true);
+    await attachQuality(port,record,view);
+    view.connection=connection(flows.version,owner.id,todo,record);
     if(write) {
       if(p.run_id==='legacy')requireThat(!await latestRun(port,todo),'旧备注已作为历史保留，不能覆盖新执行');
       requireThat(record.events.at(-1).kind!=='stop','这次执行已经结束，请保留历史并重新开工');
-      requireThat(p.head===view.head,'记录或关联材料已有变化，请先 resume 重新核对，再用新版本提交');
+      const receipt=retryFinish&&record.run?.state==='completed'&&p.head&&p.head===record.events.at(-1).request_head;
+      requireThat(p.head===view.head||receipt,'记录或关联材料已有变化，请先 resume 重新核对，再用新版本提交');
       requireThat(!todo.done||record.events.at(-1).kind==='finish','此任务已在工作台完成，请核对后再处理');
     }
     return {owner,todo,record,refs,view};
   }
   async function resume(p) {
     keys(p,[...ids,'include_history']);
-    return (await load(p)).view;
+    const state=await load(p);
+    const last=state.record.events.at(-1);
+    return ['finish','stop'].includes(last.kind)||last.correction||last.checkpoint&&['user','self'].includes(last.checkpoint.origin)?
+      withAudit(port,state):state.view;
   }
 
-  const list=(p={})=>overview(port,p);
+  const list=(p={})=>overview(port,p,false,flows.version);
 
   async function audit(p) {
     keys(p,ids);
-    const {record,view}=await load(p);
-    return assessment(record,view);
+    // Desktop controls submit an empty optional field as an empty string.
+    const state=await load({...p,run_id:typeof p.run_id==='string'?p.run_id.trim()||undefined:p.run_id});
+    return auditFor(port,state,await observation(port,state.record));
+  }
+
+  async function feedback(p){
+    const state=await load(p);
+    requireThat(!state.owner.archived,'归档的项目只可回看');
+    const saved=await saveFeedback(port,p,state.record,time());
+    const {audit,retrospective}=await withAudit(port,state,true);
+    return {feedback_id:saved.feedback_id,revision:saved.revision,audit,retrospective};
   }
 
   async function check(p) {
-    keys(p,[...ids,'changes','deliverable','action','head','intent','can_continue','requested','on_topic']);
-    const view=await resume({project_id:p.project_id,work_id:p.work_id,run_id:p.run_id});
+    keys(p,[...ids,'changes','deliverable','action','head','intent','can_continue','requested','on_topic','publication_source']);
+    const {view}=await load({project_id:p.project_id,work_id:p.work_id,run_id:p.run_id});
     const plan=view.effective||view.plan;
     const motion=view.run_id&&p.action?movement({...p,summary:p.action},{plan}):null;
     const violations=outside(plan,cleanPaths(p.changes));
     const verdict=preflight(p,view,motion,violations);
+    const issue=qualityIssue(view,p.intent,motion,p);
+    if(issue){verdict.allowed=false;verdict.reasons.push(issue);}
     return {...verdict,head:view.head,version:plan.version,goal:plan.goal,original_goal:view.plan.goal,why:plan.why,boundaries:plan.boundaries||[],
       deliverables:plan.deliverables,authorization:plan.authorization,original_authorization:view.plan.authorization,changes:view.changes,
       deviation:motion?.warning??(motion?undefined:view.current.warning),
       corrections:view.current.corrections,acceptance:plan.acceptance,violations,decision_limits:view.decision_limits,discussion_only:view.discussion_only,
       pending:view.pending,assumptions:view.current.assumptions,next:view.current.next,acceptance_basis:view.acceptance_basis,
+      quality:view.quality,
       ...(view.collaboration?{collaboration:view.collaboration}:{}),
       question:'即使下一步完全成功，能证明用户原目标的哪一部分？',
       instruction:verdict.reasons[0]||(view.agreement?'仅核对本次提交的事实，实际权限、目标关联和外部操作由客户端核实。':
@@ -201,7 +249,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
   }
 
   async function begin(p) {
-    keys(p,[...ids,'actor','goal','why','acceptance','boundaries','allowed_paths','profile','assumptions','next','deliverables','authorization','basis','retry','method','parameters','collaboration','require_collaboration',...agreementFields,...groups]);
+    keys(p,[...ids,'actor','goal','why','acceptance','boundaries','allowed_paths','profile','task_type','assumptions','next','deliverables','authorization','basis','retry','method','parameters','collaboration','require_collaboration',...agreementFields,...groups]);
     // Reuse a real deliverable. Creating and scheduling a new one remains the normal
     // workbench action, so an already registered task never needs a shadow task.
     const owner=await project(p.project_id,true);
@@ -235,14 +283,21 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       project_id:owner.id,work_id:todo.id,goal,why:text(p.why,'动机'),acceptance:text(p.acceptance,'验收场景'),
       boundaries:strings(p.boundaries,'已确认边界'),allowed_paths:cleanPaths(p.allowed_paths),
       ...snapshot(flows,pref,p.profile),...(agreement?{agreement}:{}),
-      ...(separate?{...promise(commitment),collaboration,...required}:{}),
+      ...(separate?{entry_version:1,...promise(commitment),collaboration,...required}:{}),
       ...await methodPlan(port,owner.id,p.method,p.parameters),
     },events:[{...event('begin',p),summary:'已登记目标',next:text(p.next,'下一步'),
       assumptions:strings(p.assumptions,'待验证假设'),...additions(p)}]};
+    if(separate){
+      record.plan.task_type=taskType(p,record.plan);
+      record.plan.quality=await matchQuality(port,record.plan);
+    }
     const refs=await related(port,record);
     requireThat(!refs.some(r=>r.status==='missing'),'只能关联本项目现有的记录');
     const updated=await save(todo,record,refs);
-    if(updated.status==='todo')await call('set_todo_status',{id:updated.id,status:'doing'});
+    if(updated.status==='todo'){
+      try{await call('set_todo_status',{id:updated.id,status:'doing',...(separate?{expected:updated}:{})});}
+      catch(err){throw Error('开工记录已保存，待办状态尚未确认。请先用 resume 核对原执行。'+err.message);}
+    }
     const read=await resume(identity(todo,record.run));
     requireThat(read.task_status==='doing','开工记录已保存，请核对原待办状态');
     return read;
@@ -261,6 +316,8 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     }
     requireThat(todo.status==='doing','请先核对并开始原待办');
     const next=await build(state);
+    if(state.view.quality?.recovery_pending)next.recovered={status:'matched',
+      items:state.view.quality.items.map(({active,...r})=>r)};
     record.events.push(next);
     const updated=await related(port,record);
     requireThat(!updated.some(r=>r.status==='missing'&&!refs.some(old=>old.kind===r.kind&&old.id===r.id&&old.status==='missing')),
@@ -273,9 +330,26 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     return resume(identity(todo,record.run));
   }
 
+  async function checkpoint(p){
+    keys(p,[...writing,'intent','action','deliverable','proposal','checks','origin','source','timing',
+      'can_continue','requested','on_topic','publication_source']);
+    return append(p,async ({record,view})=>{
+      requireThat(record.run&&view.quality?.items.length,'本次没有已匹配的适用经验');
+      const motion=movement(p,{plan:view.effective});
+      const checkpoint=checkpointData(p,view,motion);
+      // A draft can be prepared for review. It grants no right to deliver.
+      const verdict=preflight(p,{...view,delivery_issues:[],review:null},motion,[]);
+      requireThat(checkpoint.omitted||view.current.state!=='已暂停','请先核对并恢复原工作');
+      requireThat(checkpoint.omitted||verdict.allowed,verdict.reasons.join('。'));
+      checkpoint.claim=await digest([checkpoint.deliverable,checkpoint.proposal,checkpoint.checks]);
+      return {...event('checkpoint',p),checkpoint,summary:intents[p.intent]+'前检查 · '+
+        (checkpoint.omitted?'按用户范围不执行':checkpoint.passed?'已登记依据':checkpoint.timing==='after'?'事后补记':'尚有缺项')};
+    });
+  }
+
   async function progress(p) {
     keys(p,[...writing,'summary','alignment','next','correction','assumptions','verified','changes',
-      'evidence','paused','detach','reason','deliverable','action','blockers','handoffs','gate','correction_scope','resume_authorization',...groups]);
+      'evidence','paused','detach','reason','deliverable','action','blockers','handoffs','gate','correction_scope','resume_authorization','intent','publication_source',...groups]);
     return append(p,({record,view})=>{
       const previous=view.current;
       const assumptions=p.assumptions===undefined?previous.assumptions:strings(p.assumptions,'假设');
@@ -285,32 +359,70 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       const changes=cleanPaths(p.changes);
       const motion=record.run?movement(p,{plan:view.effective}):{};
       const update=progressRules(p,view,motion,outside(view.effective||record.plan,changes));
+      const affected=new Set();
+      if(p.gate?.type==='restate')affected.add('restate');
+      if(p.gate?.type==='submit_plan')affected.add('plan');
+      if(p.handoffs?.some(h=>['assigned','dispatched'].includes(h.status)||h.dispatch&&
+        !view.collaboration?.handoffs.some(old=>old.actor===h.actor&&old.dispatch===h.dispatch)))affected.add('dispatch');
+      if(changes.length||p.todo_ids?.length)affected.add('write');
+      if(changes.length||evidence.length||p.handoffs?.some(h=>h.role==='implement'&&h.status==='done'))affected.add('implement');
+      if(p.intent!==undefined||p.publication_source!==undefined){
+        requireThat(['implement','write','dispatch','publish'].includes(p.intent),'请核对实际实施动作 intent');
+        requireThat(!p.gate&&!p.correction&&p.paused===undefined,'实施动作与确认、纠正、暂停或恢复请分开登记');
+        const verdict=preflight({...p,action:motion.action},view,motion,outside(view.effective||record.plan,changes));
+        requireThat(verdict.allowed,verdict.reasons.join('。'));
+        affected.add(p.intent);
+      }
+      for(const intent of affected)requireQuality(view,intent,motion,p);
+      const stage=update.gate?.type==='restate'?'restate':update.gate?.type==='submit_plan'?'plan':null;
+      const checked=stage&&view.quality?.checkpoints.findLast(c=>c.intent===stage);
+      if(checked)requireThat(checked.proposal===(stage==='plan'?update.gate.plan:update.gate.restatement.scope),
+        '复述范围或提交计划已变化，请先用 checkpoint 核对本次原文');
       const paused=p.paused||view.agreement&&view.current.state==='已暂停'&&p.paused!==false;
       if(view.agreement&&(p.gate||p.correction||p.paused!==undefined)&&p.deliverable===undefined)delete motion.warning;
       requireThat(p.paused===undefined||typeof p.paused==='boolean','暂停标记必须是真假值');
+      const team=handoffUpdates(p,record,view.collaboration);
+      const actual=evidence.some(usableEvidence);
+      const proofs={restate:stage==='restate',plan:stage==='plan',
+        dispatch:team.handoffs?.some(h=>h.dispatch&&!view.collaboration.handoffs.some(old=>
+          old.actor===h.actor&&old.dispatch===h.dispatch)),
+        write:changes.length>0||p.intent==='write'&&actual,
+        implement:actual&&(!p.intent||p.intent==='implement'||changes.length>0)||
+          team.handoffs?.some(h=>h.role==='implement'&&h.status==='done'&&h.dispatch&&usableEvidence(h.evidence)),
+        publish:p.intent==='publish'&&!!p.publication_source&&actual};
+      const actions=actionEvidence(view,motion,Object.fromEntries([...affected].map(k=>[k,proofs[k]])));
       return {...event(paused?'pause':'progress',p),summary:text(p.summary,'进展'),
         alignment:text(p.alignment,'这一步如何证明目标或哪里偏离'),next:text(p.next,'下一步'),
         correction:p.correction===undefined?undefined:text(p.correction,'用户纠正'),assumptions,verified,
-        ...motion,...update,...handoffUpdates(p,record,view.collaboration),
+        ...motion,...update,...team,...actions,intent:p.intent,publication_source:p.publication_source,
         changes,evidence,...additions(p),...unlink(p)};
     });
   }
 
   async function observe(p){
-    keys(p,[...writing,'finding','source','impact',...groups]);
-    return append(p,({record})=>{
+    keys(p,[...writing,'finding','source','impact','intent','requested','action','deliverable',...groups]);
+    return append(p,({record,view})=>{
       requireThat(record.run,'旧记录可通过 progress 补充依据');
       const source=text(p.source,'事实来源');
-      return {...event('observation',p),summary:text(p.finding,'新发现'),source,evidence:[source],
+      let action={};
+      if(p.intent!==undefined){
+        requireThat(p.intent==='explore','探索结果请用 intent=explore 登记');
+        const motion=movement(p,{plan:view.effective});
+        const verdict=preflight(p,view,motion,[]);
+        requireThat(verdict.allowed,verdict.reasons.join('。'));
+        requireQuality(view,p.intent,motion,p);
+        action={...motion,intent:p.intent,...actionEvidence(view,motion,{explore:usableEvidence(source)})};
+      }
+      return {...event('observation',p),...action,summary:text(p.finding,'新发现'),source,evidence:[source],
         impact:text(p.impact,'对当前工作的影响'),...additions(p)};
     });
   }
 
   async function stop(p){
     keys(p,[...writing,'outcome','reason','next']);
-    return append(p,({record})=>{
+    return append(p,({record,view})=>{
       requireThat(record.run&&['failed','cancelled'].includes(p.outcome),'仅新执行支持标记 failed 或 cancelled');
-      return {...event('stop',p),outcome:p.outcome,summary:text(p.reason,'本次停止原因'),next:text(p.next,'后续安排')};
+      return {...event('stop',p),...resultChecks(view),outcome:p.outcome,summary:text(p.reason,'本次停止原因'),next:text(p.next,'后续安排')};
     });
   }
 
@@ -319,7 +431,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     return append(p,async ({record,refs,view})=>{
       requireThat(!view.agreement||view.agreement.stage==='implement','当前阶段尚未获准实施或请求独立复核');
       requireThat(!view.agreement||view.current.state!=='已暂停','当前工作已暂停，请先核对后恢复');
-      const last=record.events.at(-1);
+      const last=lastAction(record.events);
       requireThat(['begin','progress'].includes(last.kind)||view.review?.stale&&['pass','request'].includes(last.kind),
         '请先更新进展，不能对同一阶段重复送审');
       return {...event('request',p),question:text(p.question,'复核问题'),basis:await digest(refs)};
@@ -330,7 +442,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     keys(p,[...writing,'passed','findings']);
     return append(p,({record,view})=>{
       requireThat(!view.agreement||view.agreement.stage==='implement','当前阶段尚未获准实施或独立复核');
-      const request=record.events.at(-1);
+      const request=lastAction(record.events);
       requireThat(request.kind==='request'&&!view.review.stale,'没有有效的复核请求，请重新核对并送审');
       requireThat(typeof p.passed==='boolean','请明确复核是否通过');
       const result=event(p.passed?'pass':'return',p);
@@ -348,7 +460,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
   // transaction. The sealed note is the recovery point if the next call fails.
   async function finish(p) {
     keys(p,[...writing,'result','documents']);
-    const initial=await load(p,true);
+    const initial=await load(p,true,true);
     const {todo,record,view,refs}=initial;
     const result=text(p.result,'交付结果'), documents=text(p.documents??'未登记额外资料','文档复筛说明');
     const actor=text(p.actor,'参与者署名',80);
@@ -356,11 +468,16 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     if(seal.kind!=='finish') {
       requireThat(todo.status==='doing','请先核对原待办，只有进行中的工作可提交交付');
       requireThat(!view.delivery_issues.length,view.delivery_issues.join('。'));
-      seal={...event('finish',p),result,documents,...(view.notices.length?{notices:view.notices}:{}),basis:await digest(refs)};
+      const checked=view.quality?.checkpoints.findLast(c=>c.intent==='deliver');
+      requireThat(!checked||checked.proposal===result,'交付内容与本次检查的方案不符，请先用 checkpoint 核对本次交付原文');
+      seal={...event('finish',p),...resultChecks(view),...deliveryEvidence(view,record),...(record.run?{request_head:p.head}:{}),
+        result,documents,...(view.notices.length?{notices:view.notices}:{}),basis:await digest(refs)};
       record.events.push(seal);
       await save(todo,record,refs);
     } else {
       requireThat(seal.actor===actor&&seal.result===result&&seal.documents===documents,'已登记交付，不能改写，重试请使用相同参数');
+      if(record.run?.state==='completed')return {...await withAudit(port,initial,!initial.owner.archived),
+        report:{period_type:'day',period_key:today(seal.at)}};
     }
     const id=identity(todo,record.run);
     let latest=await load(id);
@@ -387,11 +504,25 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     };
     if(!await present()) await call('write_report_section',{...period,content:reportText});
     requireThat(await present(),'已交付，日报尚未核实，请按原参数重试');
+    await reserveObservation(port,latest.record);
     await confirmDelivery(port,latest,seal);
     const delivered=record.run?await load(id):latest;
-    return {...delivered.view,report:period,audit:assessment(delivered.record,delivered.view)};
+    return {...await withAudit(port,delivered,true),report:period};
   }
 
-  return Object.freeze({...methodActions(port),...instanceActions(port),audit,catalog,list,begin,resume,check,progress,observe,stop,...choiceActions(port,load,progress,resume,append),
-    request_review:requestReview,submit_review:submitReview,finish});
+  const api={...methodActions(port),...instanceActions(port),audit,feedback,audit_facts:p=>auditFacts(port,p),
+    catalog,list,begin,resume,check,checkpoint,progress,observe,stop,...choiceActions(port,load,progress,resume,append),
+    request_review:requestReview,submit_review:submitReview,finish};
+  // Only outer writes drain this project's queue. Internal resume calls
+  // and renders stay read-only, and preserve the original write result.
+  for(const name of ['begin','progress','checkpoint','observe','stop','request_review','submit_review',
+    'ask','answer','conclude','reconcile','hold']){
+    const action=api[name];
+    api[name]=async p=>{
+      const result=await action(p);
+      const recovered=await recoverObservation(port,p.project_id);
+      return recovered?{...result,recovered_observation:recovered}:result;
+    };
+  }
+  return Object.freeze(api);
 }

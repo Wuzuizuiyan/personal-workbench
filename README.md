@@ -7,17 +7,17 @@
 
 ![铅印风格的全景页，展示截止提醒、上次的工作和今天的任务](./app/docs/design/decisions-20261218/press.png)
 
-## 0.7.1 桌面版
+## 0.7.2 桌面版
 
-[下载 Windows x64 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.7.1) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
+[下载 Windows x64 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.7.2) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
 
-个人工作可直接使用。把决定关联到正在做的任务，或给它一个明确的下一步。加入团队后，可以从项目里认领工作，回到全景和个人待办一起处理。
+在原任务的执行记录里展开「这次用了哪些经验」，可以回查采用的范围、实际行动和审计依据。联动需要本人启用下面的工作流与工作复盘。个人工作可直接使用。把决定关联到正在做的任务，或给它一个明确的下一步。加入团队后，可以从项目里认领工作，回到全景和个人待办一起处理。
 
 | 可选下载 | 用途 |
 | --- | --- |
-| [工作流 2.2.1](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v2.2.1) | 先复述需求，区分确认和实施授权。工作中记录分工和纠正，收尾时逐项处理未决问题，回查验收来源 |
+| [工作流 2.3.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v2.3.0) | 先复述需求，区分确认和实施授权。工作中记录分工和纠正，收尾时逐项处理未决问题，回查验收来源 |
 | [资料索引 1.0.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/library-v1.0.0) | 按原始位置、用途和适用范围找回资料 |
-| [工作复盘 1.0.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/retrospective-v1.0.0) | 从原始依据定位重复问题，跟进改进建议和使用效果 |
+| [工作复盘 1.1.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/retrospective-v1.1.0) | 从原始依据定位重复问题，跟进改进建议和使用效果 |
 | [插件开发包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/plugin-author-kit-v0.6.0) | 根据公开接口制作带数据、表单和操作的独立插件，无需编译桌面程序 |
 
 在「插件」中打开目录，解压需要的插件，重新加载并核对权限后启用。更换版本需要本人再次确认。客户端决定是否以及怎样调用外部 Agent。工作台不会启动模型，也不会改动客户端配置。
@@ -31,7 +31,7 @@
 | 查询登录及期限 | `desktop_query({"action":"team_connection"})` | 只读本机记录，联网状态请到团队页核实 |
 | 申请打开团队页 | `desktop_action({"action":"open_team"})` | 每次由你在主窗口确认。可选的 `params.server` 仅接受 HTTPS 根地址，只预填未登录时的空白栏 |
 
-项目读写需本人另行授权，详见[团队资料和 AI 委托](./app/docs/reference/team-materials.md)。工作流 2.2.1 仍是独立可选插件，无需为这次升级重新安装。
+项目读写需本人另行授权，详见[团队资料和 AI 委托](./app/docs/reference/team-materials.md)。工作流 2.3.0 仍是独立可选插件，无需为这次升级重新安装。
 
 ## 团队项目
 

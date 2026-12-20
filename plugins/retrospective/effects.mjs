@@ -1,7 +1,8 @@
 // A later observation can document change. It cannot establish causality.
 // Missing measurements stay absent and a second reviewer is not a second run.
 import {check,metrics,required,resolveCase} from './evidence.mjs';
-import {collection,decision,editing,update} from './changes.mjs';
+import {collection,decision,editing,update,explain} from './changes.mjs';
+import {directory,sameMethod} from './scope.mjs';
 import {appliedSkill} from './skill.mjs';
 
 const labels={reminders:'重复提醒',extra_reads:'额外读取',rework:'返工'};
@@ -37,12 +38,15 @@ export async function adopt(port,p){
     // this plugin to write a method, activate an extension or change settings.
     const d=await decision(port,b.project_id,p.decision_id||b.request?.id||b.decision?.id);
     const answer=d.resolution.split(/\r?\n/,1)[0].trim();
-    const intended=d.source_ref==='工作改进 '+row.key&&answer==='采纳';
+    const intended=d.source_ref==='工作改进 '+row.key&&answer==='采纳'&&(!b.application||b.request?.id===d.id);
     check(intended||answer==='采纳改进 '+row.key,'需要对应本次改进且明确采纳的决定。暂缓、否决及无关结论不能作为采用依据');
     check(d.resolution===p.resolution,'请原样引用本人结论，不可从建议推断选择');
     adoption={channel:'reported',decision:d,proof:required(p.proof,'实际采用的依据',700),actor:required(p.actor,'核对人',100)};
   }
-  if(p.method){
+  if(b.application){
+    check(!p.method||sameMethod(b.application.method,p.method),'不能在采用时改变已确认的方法范围');
+    if(b.application.method)adoption.method=b.application.method;
+  }else if(p.method){
     const m=p.method;
     check(m.object?.source&&m.object?.kind&&m.object?.id&&typeof m.version==='string'&&m.version,'请明确用于以后对比的完整方法及版本');
     adoption.method=m;
@@ -55,7 +59,15 @@ export async function adopt(port,p){
   }
   // The immutable row date, not an agent-provided date, is the baseline.
   adoption.revision=row.revision+1;
+  if(b.application)return explain(await directory(port,row,{...b,adoption}));
   return update(port,row,{adoption});
+}
+
+export async function retire(port,p){
+  const row=await editing(port,p),b=row.body;
+  check(b.adoption&&b.application&&!b.retired,'只能停用已采用且仍在使用的检查');
+  const retired={actor:required(p.actor,'核对人',100),reason:required(p.reason,'停用依据',600),revision:row.revision+1};
+  return explain(await directory(port,row,{...b,retired},true));
 }
 
 export async function followup(port,p){

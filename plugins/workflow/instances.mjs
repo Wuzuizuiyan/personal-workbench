@@ -55,6 +55,7 @@ export async function instance(port,p){
 async function invokeTool(port,s,step,current){
   requireThat(step?.tool?.channel==='plugin'&&current?.state==='claimed','只能调用已领取、已批准由插件执行的工具');
   const {object,write}=step.tool;
+  requireThat(object.source!=='plugin/retrospective','不能通过组合步骤转交或代查工作流审计');
   const payload={plugin_id:object.source.slice(7),action:object.id,params:current.inputs};
   if(write){
     payload.request_id=current.request_id;

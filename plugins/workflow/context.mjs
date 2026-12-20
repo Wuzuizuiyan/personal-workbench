@@ -1,4 +1,5 @@
 import {acceptanceBasis} from './assessment.mjs';
+import {deliveryChangedAt,lastAction} from './quality.mjs';
 // Project-bound views are rebuilt from the workbench on every read.
 import {closing,decisionLimits} from './decision-followup.mjs';
 import {direction} from './direction.mjs';
@@ -97,7 +98,7 @@ export async function related(port,record) {
 
 export function stateOf(record) {
   const events=record.events;
-  const last=events.at(-1);
+  const last=lastAction(events);
   const point=events.findLast(e=>['begin','pause','progress'].includes(e.kind));
   const sealed=last.kind==='finish';
   const stopped=last.kind==='stop';
@@ -118,7 +119,7 @@ export function stateOf(record) {
 }
 
 export async function packet(todo,record,refs,history=false) {
-  const {plan,events}=record, last=events.at(-1);
+  const {plan,events}=record, last=lastAction(events);
   const current=stateOf(record);
   const team=collaboration(record);
   let agreement=agreementOf(record);
@@ -136,11 +137,16 @@ export async function packet(todo,record,refs,history=false) {
   const request=events.findLast(e=>e.kind==='request');
   const review=events.findLast(e=>e.kind==='return'||e.kind==='pass');
   const basis=await digest(refs);
-  const stale=['pass','request'].includes(last.kind) && basis!==last.basis;
-  const delivery_issues=deliveryIssues(agreement,team,current,request&&!['finish','stop'].includes(last.kind)&&
-    (stale||last.kind!=='pass'));
+  const stale=['pass','request'].includes(last.kind)&&(basis!==last.basis||
+    request&&deliveryChangedAt(events)>events.lastIndexOf(request)+1);
+  const reviewPending=request&&!['finish','stop'].includes(last.kind)&&(stale||last.kind!=='pass');
+  const delivery_issues=deliveryIssues(agreement,team,current,reviewPending);
+  if(!agreement&&reviewPending&&(plan.quality?.items.length||events.some(e=>e.recovered)))
+    delivery_issues.push('已发起的复核尚未通过或依据已失效，请先取得针对当前成果的复核');
   for(const limit of decision_limits)delivery_issues.push((limit.unconfirmed?'待核对已决定的行动 · ':'交付依赖未决定 · ')+limit.title);
   if(discussion_only)delivery_issues.push('按用户决定只继续讨论');
+  if(todo.done&&!['finish','stop'].includes(last.kind))
+    delivery_issues.unshift('待办已勾选完成，执行尚未交付。请核实实际成果，不能据此认定已验收。');
   const blockers=[];
   const change=record.run||agreement?direction(record,refs):null;
   if(agreement){
@@ -169,7 +175,10 @@ export async function packet(todo,record,refs,history=false) {
     if(current.warning)blockers.push(current.warning);
     if(current.blockers)blockers.push(...current.blockers);
     if(change?.changes.some(c=>c.status==='verify'))blockers.push('改向结论与原决定尚未核实，请先核对回执');
-    if(todo.status!=='doing') blockers.push('工作台待办状态为 '+todo.status+'，请人工核对实际进度');
+    // The initial event is saved before the guarded transition. All reads
+    // after start_run have a run ID and must check the actual todo again.
+    const opening=last.kind==='begin'&&!record.run&&plan.entry_version===1&&todo.status==='todo';
+    if(!opening&&todo.status!=='doing') blockers.push('工作台待办状态为 '+todo.status+'，请人工核对实际进度');
     if(current.state==='已暂停')blockers.push('这项工作已暂停，请先重新核对目标');
     if(current.assumptions.length)blockers.push('还有未验证的假设');
     if(current.evidence.length!==plan.checks.length)blockers.push('请按验收问题逐项给出证据');
@@ -188,7 +197,12 @@ export async function packet(todo,record,refs,history=false) {
     } else if(last.kind==='return') blockers.push('复核要求修正，请先更新进展');
     else if(last.kind==='request') blockers.push('等待独立复核');
     else if((request||['建议','必须'].includes(plan.review_rule))&&last.kind!=='pass')blockers.push('建议对当前成果进行独立复核');
-    if(todo.done)current.state='待核对';
+    if(todo.done&&last.kind!=='stop'){
+      current.state='待核对';
+      current.next=delivery_issues[0];
+    }
+  } else if(!todo.done&&record.run?.state==='completed'){
+    current.next='本次已有交付回执。原待办现已重开，按执行编号核对后续工作。';
   } else if(!todo.done) {
     current.state='待收口';
     current.next=last.basis===basis?'核对原待办状态后按原参数重试交付':'交付时资料有变化，请用 progress 重新核对原目标、证据与复核要求';

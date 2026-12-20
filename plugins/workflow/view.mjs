@@ -1,5 +1,6 @@
 // The desktop view is inert HTML. It neither executes task text nor follows links.
 import {roles,statuses} from './collaboration.mjs';
+import {intents} from './quality.mjs';
 const entities={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 function esc(v,limit=600) {
   const s=String(v??'');
@@ -32,6 +33,87 @@ function corrections(values=[]) {
   const latest=esc(values.at(-1),2400);
   const more=values.length>1?'\n此前还有 '+(values.length-1)+' 次纠正，可在本次执行历史中回看。':'';
   return '<dt>最新纠正</dt><dd>'+latest+more+'</dd>';
+}
+
+const origin={first:'首份方案',self:'自行修正',user:'用户纠正',unknown:'来源未核实',new_request:'新增要求'};
+function qualitySummary(q){
+  if(!q)return '旧执行未登记经验检查';
+  if(q.status==='none')return '开工时没有匹配的经验';
+  if(!q.items.length)return '开工时未能核对适用经验';
+  if(q.pending.length)return '待核对 · '+q.pending.map(p=>intents[p.intent]+'前'+p.reason).join('、');
+  const latest=[...new Map(q.checkpoints.map(c=>[c.intent,c])).values()].filter(c=>!c.omitted);
+  if(!latest.length)return '按用户明确的范围排除';
+  const missing=latest.filter(c=>!c.action_record?.proof);
+  if(missing.length)return missing.map(c=>intents[c.intent]).join('、')+'已检查，缺少行动依据';
+  if(q.checkpoints.some(c=>!c.passed&&!c.omitted))return '检查遗漏已补齐，保留首次记录';
+  return '已登记检查和行动依据';
+}
+
+function receiptText(r){
+  if(!r)return '';
+  if(r.saved)return '复盘回执已核对 · 反馈第 '+r.revision+' 版。实际效果见工作复盘。';
+  if(r.state==='legacy')return '旧执行保留原记录，不补算采用效果。';
+  if(r.state==='unknown')return '复盘回执待核对。按原编号回查，不重复提交成果。';
+  if(r.state==='unavailable'||r.state==='restricted')return '无法读取原回执。请核对两个插件的版本与本机授权。';
+  return '复盘尚未确认。请核对本机授权，同项目下次开工或登记进展时会尝试恢复。';
+}
+
+// The host displays this as plain text. Keep the full export in markdown,
+// and the selected attempt's receipt separate from the current task outcome.
+export function auditMessage(a,r){
+  const q=a.task_quality;
+  const brief=v=>String(v||'').replace(/\s+/g,' ').slice(0,180).replace(/[\uD800-\uDBFF]$/,'');
+  const lines=[brief(a.goal),(a.delivered?'已有交付回执':'尚未核实交付')+' · 共 '+a.attempts_count+' 次执行',
+    a.result&&'交付记录　'+brief(a.result),qualitySummary(q),q?.note,...a.gaps];
+  for(const item of q?.items||[])lines.push(item.subject+' · 第 '+item.version+' 版 · '+item.change_id,
+    '要求　'+brief(item.after),'采用依据　'+brief(item.basis));
+  for(const d of Object.values(a.dimensions)){
+    const problem=d.violations.at(-1);
+    lines.push(d.label+'　'+(problem?'发现 '+d.violations.length+' 处偏差 · '+brief(problem.text):
+      d.status==='observed'?'有记录':'证据不足'));
+  }
+  lines.push(a.user_corrections?'已记录用户纠正 '+a.user_corrections+' 次':'用户提醒次数未核实');
+  for(const f of a.feedback.slice(-3))lines.push('反馈 '+f.revision+' · '+origin[f.origin]+
+    (f.superseded_by?'（已由反馈 '+f.superseded_by+' 修订）':'')+'　'+brief(f.correction));
+  if(a.run_id&&a.run_id!==a.task_run_id)lines.push('上方按最新一次执行汇总。以下只核对所选执行。');
+  if(r)lines.push('执行 '+r.run_id,receiptText(r),!r.saved&&r.request_id&&'回执编号　'+r.request_id);
+  return lines.filter(Boolean).join('\n');
+}
+
+function actionInfo(c){
+  const a=c.action_record;
+  if(!a)return c.passed?'<br><span class="sub">尚未找到与本次检查对应的行动依据</span>':'';
+  return '<br><b>行动 '+a.revision+' · '+esc(timestamp(a.at))+' · '+esc(a.actor)+'</b>　'+
+    esc(a.summary,260)+'<br>'+(a.proof?'有登记依据':'行动依据不足')+
+    (a.source_revisions.length?' · 进展 '+esc(a.source_revisions.join('、')):'')+
+    a.evidence.slice(0,3).map(v=>'<br>'+esc(v,220)).join('')+
+    (a.evidence_count>3?'<br>其余依据请按事件编号查原执行。':'');
+}
+
+function qualityInfo(q,receipt) {
+  if(!q||q.status==='none')return '';
+  if(!q.items.length)return '<details><summary>开工时未能核对适用经验</summary><p>'+esc(q.note)+
+    ' 可在「查看任务审计」回查，或核对本机两个插件的版本与授权。</p></details>';
+  const history=q.checkpoints;
+  const visible=history.length>6?[history[0],...history.slice(-5)]:history;
+  return '<details class="common"><summary>这次用了哪些经验 · '+esc(qualitySummary(q))+'</summary><div class="inner">'+
+    (q.note?'<p>'+esc(q.note)+'</p>':'')+
+    q.pending.filter(p=>p.missing.length).map(p=>'<p>'+esc(intents[p.intent])+'前待核对　'+esc(p.missing.join('、'))+'</p>').join('')+
+    q.items.map(r=>'<p><b>'+esc(r.subject)+' · 第 '+esc(r.version)+' 版</b><br>'+esc(r.after)+
+      (r.reason?'<br>适用理由　'+esc(r.reason):'')+
+      '<br>适用范围　'+esc(q.task_type)+' · '+esc(r.scope)+'<br>依据　'+esc(r.basis)+
+      '<br>核对　'+esc(r.when.map(v=>intents[v]).join('、'))+'前 · '+esc(r.required.join('、'))+
+      '<br><span class="sub">改进 '+esc(r.change_id)+(r.source?' · 原依据 '+esc(r.source):'')+'</span></p>').join('')+
+    visible.map(c=>'<p><b>第 '+c.revision+' 条 · '+esc(timestamp(c.at))+' · '+esc(intents[c.intent])+
+      ' · '+esc(origin[c.origin])+'</b><br>'+esc(c.proposal)+'<br>'+esc(c.actor)+' · '+
+      (!c.valid?'原依据已变化':c.omitted?'按用户范围不执行':c.timing==='after'?'事后补记':c.passed?'已列明依据':'仍有缺项')+
+      (c.source?' · '+esc(c.source):'')+c.checks.map(s=>
+        s.covered.map(v=>'<br>'+esc(v.item)+'　'+esc(v.evidence,220)).join('')+
+        s.exceptions.map(v=>'<br>例外　'+esc(v.item)+' · '+esc(v.source,220)).join('')+
+        (s.missing.length?'<br>缺少　'+esc(s.missing.join('、')):'')).join('')+actionInfo(c)+'</p>').join('')+
+    (history.length>visible.length?'<p>节选首条和最近五条，请在原任务查看完整执行。</p>':'')+
+    (receipt?'<p>'+esc(receiptText(receipt))+'</p>':'')+
+    '<p class="sub">按交接文字中的编号打开「查看任务审计」。实际结果与授权仍需对照原材料核实。</p></div></details>';
 }
 
 function teamInfo(team) {
@@ -96,7 +178,10 @@ function card(row) {
     (done?'':line('下一步',row.next,'next'));
   let body='';
   if(d) {
-    body='<dl>'+field('原始目标',row.original_goal||row.goal)+field('动机',d.why)+fields('确认边界',d.boundaries)+
+    const entry=row.connection;
+    body=qualityInfo(d.quality,d.retrospective)+'<dl>'+field('工作流接入',entry&&[entry.label,entry.run_version,
+      entry.started_at&&'开工 '+timestamp(entry.started_at),entry.revision&&'执行记录第 '+entry.revision+' 版'].filter(Boolean).join(' · '))+
+      field('原始目标',row.original_goal||row.goal)+field('动机',d.why)+fields('确认边界',d.boundaries)+
       agreementInfo(d.agreement)+field(d.agreement?'开工约定':'原授权',d.agreement?d.original_authorization:d.authorization)+
       field('最初授权',!d.agreement&&d.original_authorization!==d.authorization&&d.original_authorization)+
       fields('原始依据',d.basis)+field('最近登记',d.operation&&d.operation.actor+' · '+d.operation.summary)+
@@ -132,8 +217,23 @@ function section(rows,limit) {
   return result;
 }
 
+function accessInfo(version,clients) {
+  const outside=clients?.items||[];
+  const label=outside.length?(outside.some(x=>x.connection.state==='unknown')?'外部执行待核对':'外部执行未接入工作流')+' · '+outside.length+' 项':'哪些工作能在这里看见？';
+  return '<details class="common"><summary>'+label+'</summary><div class="inner">'+
+    '<p>本机工作流 '+esc(version)+' 可用。已接入的任务展开可查开工时间和原版本。旧版记录沿用原约定，不补算新检查。</p>'+
+    '<p>只列已绑定待办的外部执行。只能检查通过插件提交的动作。普通手动工作不计入，外部对话和绕过工作台的行动无法观察。</p>'+
+    (outside.length?'<p>同一待办可以有多次执行。请按编号和时间分别核对，不能据此认定已接续。确有新的获准工作，再用原待办开工。</p>'+
+      outside.map(({title,connection:c})=>'<p><b>'+esc(title,160)+'</b><br><span class="sub">项目 '+esc(c.project_id)+
+        ' · 待办 '+esc(c.work_id)+' · 外部执行 '+esc(c.external_run_id)+' · '+esc(timestamp(c.external_started_at))+
+        (c.workflow_run_id?'<br>同一待办另有'+(c.workflow_run_id==='legacy'?'旧版备注':'工作流 '+esc(c.workflow_run_id))+
+          (c.workflow_started_at?' · '+esc(timestamp(c.workflow_started_at)):''):'')+'</span></p>').join(''):'')+
+    (clients?.unavailable?'<p>无法核对外部执行，接入情况未知。</p>':'')+
+    (clients?.truncated?'<p>仅核对最近部分外部执行。用 catalog 指定项目和待办查看单项。</p>':'')+'</div></details>';
+}
+
 // Replace only fixed template regions, never interpret data as a replacement pattern.
-export function render(template,flows,rows) {
+export function render(template,flows,rows,clients) {
   const finished=r=>['已交付','已中止','尝试失败'].includes(r.state);
   const done=rows.filter(finished);
   const live=rows.filter(r=>!finished(r));
@@ -152,5 +252,5 @@ export function render(template,flows,rows) {
   return template.replace('<details class="guide" open>','<details class="guide">')
     .replace(/<!-- profiles:start -->[\s\S]*?<!-- profiles:end -->/,()=>profiles)
     .replace('<!-- checks -->',()=>'<details class="common"><summary>共同步骤 · '+esc(flows.version)+'</summary>'+bullets(flows.common)+'</details>')
-    .replace(/<!-- workspace:start -->[\s\S]*?<!-- workspace:end -->/,()=>top+ledger+history);
+    .replace(/<!-- workspace:start -->[\s\S]*?<!-- workspace:end -->/,()=>top+accessInfo(flows.version,clients)+ledger+history);
 }

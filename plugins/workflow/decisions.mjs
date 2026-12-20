@@ -4,6 +4,7 @@
 import {keys,requireThat,text,unique} from './record.mjs';
 import {change,explain,movement} from './direction.mjs';
 import {preflight} from './agreement.mjs';
+import {actionEvidence,requireQuality} from './quality.mjs';
 import {decisionPage,history,route,verifyTarget,startAction,executionLimit} from './decision-followup.mjs';
 
 const base=['project_id','work_id','run_id','head','actor'];
@@ -44,6 +45,7 @@ export function choiceActions(port,load,progress,resume,append) {
     requireThat(!later||!p.change&&p.on_topic!==false,'影响工作方向的变更不能作为收尾细节');
     requireThat(later||p.temporary===undefined,'临时做法只用于收尾核对');
     const motion=v.run_id?movement({...p,action:p.question},{plan:v.effective}):null;
+    requireQuality(v,'question',motion,p);
     if(p.timing||v.agreement)requireThat(motion?.deliverable,'请注明问题直接影响哪一项交付');
     if(!later&&(v.agreement||p.can_continue!==undefined||p.on_topic!==undefined)){
       const query={...p,intent:'question',action:p.question};
@@ -59,7 +61,9 @@ export function choiceActions(port,load,progress,resume,append) {
     }
     const {title,context:briefing}=brief(p);
     const temporary=later?text(p.temporary,'临时做法和影响',500):undefined;
-    const context=proposed?explain(proposed)+'\n'+briefing:later?'收尾核对 · 暂按以下做法，尚未得到确认\n'+temporary+'\n'+briefing:briefing;
+    const checked=v.quality?.checkpoints.findLast(c=>c.intent==='question');
+    const scope=checked?'本次核对范围　'+checked.proposal+'\n':'';
+    const context=scope+(proposed?explain(proposed)+'\n'+briefing:later?'收尾核对 · 暂按以下做法，尚未得到确认\n'+temporary+'\n'+briefing:briefing);
     const project_id=p.project_id;
     const rows=await decisionPage(port,project_id,!!p.timing);
     const matches=rows.filter(d=>d.project_id===project_id&&d.title===title);
@@ -80,6 +84,9 @@ export function choiceActions(port,load,progress,resume,append) {
         if(v.run_id) {
           view=await append({...p,run_id:v.run_id},()=>({kind:'question',actor:p.actor,at:new Date().toISOString(),
             summary:(later?'收尾核对 · ':'等待决定 · ')+title,decision_ids:[decision.id],
+            ...(checked?{question_draft:{title,context,checkpoint:checked.revision}}:{}),
+            ...actionEvidence(v,motion,{question:!later&&!existing&&!!decision.id&&
+              decision.title===title&&decision.context===context}),
             ...(p.timing||v.agreement?{timing:p.timing||'blocking',temporary,affects:motion.deliverable}:{}),
             ...(proposed?{change:{...proposed,decision_id:decision.id}}:{})}));
         } else view=await progress({...root(p),actor:p.actor,head:v.head,decision_ids:[decision.id],

@@ -1,6 +1,7 @@
 // The coordinator records reported work. Names and evidence are supplied by
 // the external client, never proof of identity, delegation or permission.
 import {keys,requireThat,text,unique} from './record.mjs';
+import {deliveryChangedAt} from './quality.mjs';
 
 const name=actor=>actor.trim().toLowerCase();
 export const roles={implement:'实现',test:'测试',accept:'验收'};
@@ -56,8 +57,9 @@ export function collaboration(record){
     }
   }
   const handoffs=[...latest.values()];
+  const claim=deliveryChangedAt(events);
   for(const h of handoffs){
-    const invalidated=h.role!=='implement'&&h.status==='done'?Math.max(changed,updated):changed;
+    const invalidated=h.role!=='implement'&&h.status==='done'?Math.max(changed,updated,h.role==='accept'?claim:0):changed;
     if(h.status!=='withdrawn'&&(h.retained?.revision??h.revision)<invalidated)h.recheck=true;
     h.verification=h.dispatch&&h.evidence&&['done','returned'].includes(h.status)&&!h.recheck?'reported':'unverified';
   }

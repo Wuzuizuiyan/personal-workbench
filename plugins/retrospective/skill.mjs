@@ -3,6 +3,7 @@
 import {check,required} from './evidence.mjs';
 import {editing,update} from './changes.mjs';
 import {project} from './review.mjs';
+import {describe} from './scope.mjs';
 
 function segment(v,label){
   const value=required(v,label,120);
@@ -44,6 +45,7 @@ export async function submit(port,p){
     check(major>oldMajor||major===oldMajor&&minor>oldMinor,'新版本号应高于当前版本');
   }
   const reason=[b.subject+' · '+b.scope,'原做法　'+b.before,'建议　'+b.after,'影响　'+b.impact,
+    ...(b.application?[describe(b.application)]:[]),
     '依据　'+b.reason,'反例　'+(b.counterexamples.join('、')||'尚无记录'),
     b.decision?'已决定　'+b.decision.id+'　'+b.decision.resolution:'',
     '改进记录　'+row.key,...b.cases.map(c=>c.run_id+' · '+c.revision)].filter(Boolean).join('\n');

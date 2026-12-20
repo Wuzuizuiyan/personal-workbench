@@ -1,14 +1,14 @@
 {
   "name": "workflow",
   "title": "工作流",
-  "version": "2.2.1",
+  "version": "2.3.0",
   "entry": "index.html",
   "description": "供外部 Agent 核对目标、分工协作、接续阶段进展，按依据复核和交付。",
   "extension": {
     "api": 2,
     "settings": true,
     "guide": "工作台协作.md",
-    "hint": "先读插件说明，用 list 找同目标任务。已有工作用 resume，新工作先查 catalog 再 begin。较大或要求先对齐的需求用 stage=align，要求先看计划时传 plan_required=true。先复述再停下，用 progress.gate 记录用户确认，未明确授权不得实施。提问、改动、分派与交付前用 check 核对目标、授权和必要性。获准时优先分派不同子 Agent 设计实现、测试、验收。主会话用 progress 整合真实回传，不重复已充分的检查。验收者按确认的完整目标逐项核对实物、证据和缺口，自查或单一情景不能代表整体验收。",
+    "hint": "先读说明，用 list 找原工作。首次行动前用 catalog 传 project_id、work_id 核对接入。已有执行用 resume，新工作获准后才 begin，注明 task_type。大需求用 stage=align，先审计划加 plan_required=true。复述后停下，用 progress.gate 留据，未明确授权不得实施。按 quality 在对应行动前用 checkpoint 留下首版方案、证据与例外，再用 check 核对目标和权限。获准时优先分派不同子 Agent 实现、测试、验收。主会话用 progress 整合回传，不重复充分的检查。验收对照完整目标、实物、证据和缺口，自查或单一情景不能代表整体验收。",
     "module": "entry.mjs",
     "modules": [
       "entry.mjs",
@@ -24,6 +24,8 @@
       "runs.mjs",
       "direction.mjs",
       "agreement.mjs",
+      "quality.mjs",
+      "audit.mjs",
       "collaboration.mjs",
       "methods.mjs",
       "method-panel.mjs",
@@ -56,6 +58,8 @@
       "read_run",
       "store_get",
       "store_list",
+      "call_plugin",
+      "get_receipt",
       "discover",
       "describe_object"
     ],
@@ -70,13 +74,19 @@
       "start_run",
       "append_run",
       "store_commit",
+      "run_plugin",
       "register_object"
     ],
     "actions": [
       {
         "name": "catalog",
         "write": false,
-        "description": "查看项目的默认流程、阶段确认、分工方式和验收问题。传 project_id。"
+        "keywords": ["开工", "工作流", "接入", "执行记录"],
+        "capability": {
+          "inputs": ["project_id", "work_id?"],
+          "outputs": ["connection", "version", "preference", "profiles"]
+        },
+        "description": "首次行动前核对项目和原待办的接入情况。传 project_id，可附 work_id。只读返回 connection、默认流程、阶段与分工约定。"
       },
       {
         "name": "list",
@@ -106,6 +116,7 @@
             "agreement",
             "last_operation",
             "current",
+            "quality?",
             "collaboration?",
             "head"
           ],
@@ -113,6 +124,11 @@
         },
         "write": false,
         "description": "取回完整目标、复述与授权、决定、纠正、分工回传、验收依据来源和下一步。传 project_id、work_id，可选 include_history。"
+      },
+      {
+        "name": "checkpoint",
+        "write": true,
+        "description": "对照 quality.items 在行动前留存本次方案 proposal 和 checks。传原编号、head、actor、intent、action、deliverable。每项附 change_id、version、covered（item 和 evidence）、exceptions（item 和用户 source）。缺项照实保存，按同一意图另报修正。"
       },
       {
         "name": "check",
@@ -144,6 +160,7 @@
             "goal",
             "why",
             "acceptance",
+            "task_type?",
             "authorization",
             "stage?",
             "plan_required?",
@@ -162,17 +179,17 @@
           "scope": "本机项目的未完成任务"
         },
         "write": true,
-        "description": "在已有待办登记目标。大需求或先对齐传 stage=align，先审计划传 plan_required=true。collaboration 可选 auto 或 solo。明确要求多人协作时用 auto 和 require_collaboration=true 或所需角色列表。"
+        "description": "在已有待办登记目标。按实际工作传 task_type。明确准备发布用 release。读 quality 核对经验。大需求或先对齐传 stage=align，先审计划传 plan_required=true。明确要求多人协作时用 auto 和 require_collaboration=true 或所需角色列表。"
       },
       {
         "name": "progress",
         "keywords": ["分工", "子任务", "子 Agent", "交接", "回传", "测试", "验收"],
         "capability": {
-          "inputs": ["project_id", "work_id", "run_id?", "actor", "head", "summary", "alignment", "next", "gate?", "correction?", "correction_scope?", "deliverable?", "handoffs?", "paused?", "changes?", "evidence?"],
+          "inputs": ["project_id", "work_id", "run_id?", "actor", "head", "summary", "alignment", "next", "gate?", "correction?", "correction_scope?", "action?", "intent?", "publication_source?", "deliverable?", "handoffs?", "paused?", "changes?", "evidence?"],
           "outputs": ["head", "agreement", "current", "collaboration?", "can_finish", "delivery_issues"]
         },
         "write": true,
-        "description": "登记进展、纠正或阻塞。用 gate 单独记录复述、确认、计划及授权。获准后用 handoffs 汇总分工、派发与回传。需要最新 head。"
+        "description": "登记进展、纠正或阻塞。用 gate 单独记录复述、确认、计划及授权。获准后用 handoffs 汇总分工与回传。实际发布用 intent=publish，附本次 publication_source 和 evidence。需要最新 head。"
       },
       {
         "name": "ask",
@@ -222,7 +239,7 @@
       {
         "name": "finish",
         "write": true,
-        "description": "先核对 can_finish 和 delivery_issues。用最新 head 和 result 完成原待办并追加日报，可补充 documents。"
+        "description": "先核对 can_finish 和 delivery_issues。用最新 head 和 result 完成原待办并追加日报，可补充 documents。需检查交付时，result 用最近 deliver 检查的 proposal 原文。"
       },
       {
         "name": "propose_preferences",
@@ -232,7 +249,7 @@
       {
         "name": "observe",
         "write": true,
-        "description": "补充新事实 finding、来源 source 和影响 impact，保留原目标和下一步。"
+        "description": "补充新事实 finding、来源 source 和影响 impact。受托探索用 intent=explore、requested=true 和原 action、deliverable。"
       },
       {
         "name": "stop",
@@ -372,16 +389,46 @@
       {
         "name": "audit",
         "write": false,
-        "description": "对照原目标、已确认调整、实际成果和证据。按事件位置返回可回查的发现，不推断工作成效。",
+        "description": "在工作进展展开原工作，按交接文字中的编号回查经验、行动依据、纠正和复盘回执。同一待办的多次尝试合并审计，原回执按执行分开。",
+        "capability": {
+          "inputs": ["project_id", "work_id", "run_id?"],
+          "outputs": ["task_quality", "retrospective?", "message", "markdown", "dimensions", "feedback_revision"],
+          "scope": "本人已登记的同项目工作"
+        },
         "keywords": [
           "自审",
           "回顾",
           "复核依据"
         ]
+      },
+      {
+        "name": "feedback",
+        "write": true,
+        "description": "补充纠正或新要求。传原项目、待办、执行编号与 feedback_id、expected_revision（审计的 feedback_revision）、actor、origin、source、correction。可指定 event_revision、change_id 和 version、dimension、cause、patch 或 supersedes。"
+      },
+      {
+        "name": "audit_facts",
+        "write": false,
+        "callers": ["retrospective"],
+        "description": "按 project_id 和 run_id 读取反馈版本、关联改进编号和来源分类，不返回原文或署名。"
       }
     ],
     "storage_version": 1,
+    "imports": [
+      {"plugin_id":"retrospective","version":"1.1.0","action":"match","write":false},
+      {"plugin_id":"retrospective","version":"1.1.0","action":"observation","write":false},
+      {"plugin_id":"retrospective","version":"1.1.0","action":"observe_run","write":true}
+    ],
     "controls": [
+      {
+        "action": "audit",
+        "label": "查看任务审计",
+        "fields": [
+          {"key":"project_id","label":"项目编号","required":true},
+          {"key":"work_id","label":"待办编号","required":true},
+          {"key":"run_id","label":"执行编号，留空回查最近一次"}
+        ]
+      },
       {
         "action": "save_method",
         "label": "收藏方法",

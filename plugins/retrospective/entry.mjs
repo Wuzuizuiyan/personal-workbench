@@ -1,7 +1,9 @@
 import {evidence,record,resolveCase,causes} from './evidence.mjs';
 import {review} from './review.mjs';
 import {suggest,changes,currentChange,requestDecision} from './changes.mjs';
-import {adopt,followup} from './effects.mjs';
+import {adopt,followup,retire} from './effects.mjs';
+import {match} from './scope.mjs';
+import {observation,observeRun} from './outcomes.mjs';
 import {base,submit} from './skill.mjs';
 import {view} from './view.mjs';
 
@@ -21,6 +23,10 @@ export async function invoke(port,files,action,p={}){
   if(action==='changes')return changes(port,p);
   if(action==='change')return currentChange(port,p);
   if(action==='suggest')return suggest(port,p);
+  if(action==='match')return match(port,p);
+  if(action==='observe_run')return observeRun(port,p);
+  if(action==='observation')return observation(port,p);
+  if(action==='retire')return retire(port,p);
   if(action==='skill_base')return base(port,p);
   if(action==='submit_skill')return submit(port,p);
   if(action==='adopted')return adopt(port,p);

@@ -3,6 +3,7 @@
 import {keys,requireThat,text} from './record.mjs';
 import {executionLimit} from './decision-followup.mjs';
 import {roles} from './collaboration.mjs';
+import {intents} from './quality.mjs';
 
 export const agreementFields=['stage','plan_required','restatement','confirmation','plan','plan_approval'];
 export const stages={
@@ -171,7 +172,7 @@ export function preflight(p,view,motion,violations){
   if(motion?.warning)reasons.push(motion.warning);
   if(p.on_topic===false)reasons.push('行动偏离当前目标，请回到原交付项');
   if(intent!==undefined){
-    requireThat(['question','explore','restate','plan','write','implement','dispatch','deliver'].includes(intent),'请核对行动类型 intent');
+    requireThat(typeof intent==='string'&&Object.hasOwn(intents,intent),'请核对行动类型 intent');
     if(!p.action||!motion?.deliverable)reasons.push('请说明行动及其直接对应的交付项');
     if(!view.current||view.task_status!=='doing'||['已中止','尝试失败','已交付','待收口'].includes(view.current.state))
       reasons.push('本次执行未在进行中，请先核对原任务');
@@ -179,7 +180,11 @@ export function preflight(p,view,motion,violations){
     if(intent==='explore'&&p.requested!==true)reasons.push('用户未明确要求发散，请停止无关探索');
     if(intent==='dispatch'&&view.collaboration?.mode!=='auto')reasons.push('本次未选择协作分工');
     if(['question','explore','restate'].includes(intent)&&p.changes?.length)reasons.push('讨论或复述不能同时提交改动');
-    if(['implement','dispatch','write'].includes(intent)){
+    if(intent==='publish'&&!(typeof p.publication_source==='string'&&p.publication_source.trim()))
+      reasons.push('请提供用户本次明确允许发布的依据 publication_source，既往经验不授予发布权限');
+    if(intent==='publish'&&view.review&&(view.review.stale||view.review.response?.kind!=='pass'))
+      reasons.push('本次成果的独立复核尚未通过或已失效，暂不能发布');
+    if(['implement','dispatch','write','publish'].includes(intent)){
       const limit=executionLimit(view,motion?.deliverable);
       if(limit)reasons.push(limit);
     }
@@ -189,7 +194,7 @@ export function preflight(p,view,motion,violations){
   }
   if(a){
     const permitted={reconcile:['question'],discussion:['question'],align:['question','explore','restate'],plan:['question','explore','plan'],
-      implement:['question','explore','write','implement','dispatch','deliver']};
+      implement:['question','explore','write','implement','dispatch','publish','deliver']};
     if(!intent)reasons.push('请声明 intent 再检查本步是否获准');
     else if(!permitted[a.stage]?.includes(intent))reasons.push(a.label+'，当前阶段未授权这一步');
   }

@@ -51,7 +51,7 @@ export async function withWorkbench(exe, run, {env=process.env,cwd,clientName='w
     send({id,method,params});
   });
   try {
-    await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:clientName,version:'1.0.0'}});
+    const hello=await request('initialize',{protocolVersion:'2025-06-18',capabilities:{},clientInfo:{name:clientName,version:'1.0.0'}});
     send({method:'notifications/initialized'});
     const tools=new Map(), seen=new Set();
     let cursor;
@@ -69,7 +69,7 @@ export async function withWorkbench(exe, run, {env=process.env,cwd,clientName='w
       return response.structuredContent??JSON.parse(plain);
     };
     const port={
-      toolNames:[...tools.keys()],
+      toolNames:[...tools.keys()],hostVersion:hello?.serverInfo?.version,
       // No generic desktop pass-through, write, or approval route.
       async inspectWorkflow(){
         requireThat(tools.has('desktop_query'),'工作台缺少桌面查询入口');
@@ -107,7 +107,8 @@ export async function diagnoseWorkflow(port,{project_id,work_id,client_tools}={}
   requireThat(client_tools==null||(Array.isArray(client_tools)&&client_tools.every(valid)),'client_tools 应为工具名列表');
   const required=['list_plugin_extensions','plugin_query','plugin_action'];
   const missing=names=>required.filter(name=>!names.includes(name));
-  const report={fresh_missing:missing(port.toolNames),client_missing:client_tools?missing(client_tools):null,
+  const report={reported_host_version:port.hostVersion,fresh_missing:missing(port.toolNames),client_missing:client_tools?missing(client_tools):null,
+    client:!client_tools?'unknown':missing(client_tools).length?'missing_tools':'tools_reported',
     extension:'unknown',catalog:'not_checked',execution:'unverified',hints:[]};
   const stop=(key,state,msg)=>{report[key]=state;report.hints.push(msg);return report;};
   if(report.client_missing?.length&&!report.fresh_missing.length)
@@ -132,6 +133,8 @@ export async function diagnoseWorkflow(port,{project_id,work_id,client_tools}={}
   try{config=await query('catalog',{project_id});}
   catch{return stop('catalog','failed','未能读取项目工作流，请检查项目、插件版本和当前授权。');}
   report.catalog='read';
+  report.connection=config.connection||{state:'unknown',source:'catalog',label:'旧版未提供接入诊断'};
+  if(!config.connection)report.hints.push('当前插件没有接入诊断。请按旧约定从原记录核对进展。');
   report.profile=config.preference?.default_profile;
   report.collaboration=config.collaboration;
   if(!work_id)return stop('execution','not_checked','已读取项目设置。要核对具体任务，请同时提供 work_id。');
@@ -143,6 +146,15 @@ export async function diagnoseWorkflow(port,{project_id,work_id,client_tools}={}
     const v=await query('resume',{project_id,work_id});
     requireThat(v.work_id===work_id&&v.project_id===project_id,'工作记录不匹配');
     report.execution='resumed';
+    report.connection=v.connection||{state:'legacy',run_id:v.run_id,run_version:v.plan?.version,
+      label:'已读回原工作，旧版没有新版接入依据'};
+    if(config.connection){
+      const checked=(await query('catalog',{project_id,work_id})).connection;
+      if(!checked||checked.run_id!==v.connection?.run_id||checked.revision!==v.connection?.revision)
+        return stop('execution','unverified','核对过程中记录已有变化，请重新读取。');
+      report.connection=checked;
+      if(checked.external_run_id)report.hints.push(checked.next);
+    }
     report.run_id=v.run_id;
     report.run_version=v.plan?.version;
     report.stage=v.agreement?.stage??null;
@@ -155,8 +167,14 @@ export async function diagnoseWorkflow(port,{project_id,work_id,client_tools}={}
       ({role,status,verification:verification||'unverified'}));
     return report;
   }catch(e){
-    if(/当前任务还没有工作流记录/.test(e.message))
+    if(/当前任务还没有工作流记录/.test(e.message)){
+      if(config.connection)try{
+        report.connection=(await query('catalog',{project_id,work_id})).connection;
+        if(report.connection?.state!=='available')
+          return stop('execution','unverified','接入记录无法确认或刚有变化，请先回查原执行，勿重复开工。');
+      }catch{return stop('execution','unverified','未能核对待办的工作流接入情况。');}
       return stop('execution','not_started','当前任务尚未登记工作流。新工作核对授权后再开工。');
+    }
     return stop('execution','unverified','未能恢复原执行。先核对原始记录与版本，避免重复开工。');
   }
 }

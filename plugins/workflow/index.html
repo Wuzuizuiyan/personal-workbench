@@ -44,6 +44,7 @@ dd b{font-weight:600}ul,ol{padding-left:1.4em}li+li{margin-top:6px}li::marker{co
 .caption{margin:0 0 10px;font-size:13px;color:var(--muted)}
 .history>summary,.common>summary{padding:9px 0;font-size:14px}
 .history{margin-top:24px}.history>summary,.common{border-top:1px solid var(--line)}
+.common .inner p+p{margin-top:12px}.work>.inner>.common:first-child{border-top:0;margin-bottom:12px}
 footer{margin:18px 0 0;color:var(--muted);font-size:12px}
 @media(max-width:500px){.work>summary,.guide>summary,.block,.inner{padding:13px}h1{font-size:21px}.tagline time{margin-left:0}summary{gap:9px}dl{grid-template-columns:1fr;gap:3px}dd+dt{margin-top:5px}.sheet strong{font-size:15px}.row{gap:6px;grid-template-columns:3.3em minmax(0,1fr)}}
 </style>
@@ -57,9 +58,9 @@ footer{margin:18px 0 0;color:var(--muted);font-size:12px}
 <section class="block">
   <h2>第一次使用</h2>
   <p>在上方展开「查看权限与说明」，了解本机数据的读写范围。确认信任后点「核对并启用扩展」。你可以编辑默认流程、给项目指定规则，并在「工作进展」查看最近登记。</p>
-  <p>如未看到上方的权限入口，请使用支持插件接口第 2 版的桌面工作台，并让外部 AI 重新连接工作台。</p>
+  <p>此处仅显示使用说明，不能证明已接入。若旧版工作台不支持插件接口第 2 版，升级后让外部 AI 重新连接，再核对原执行。</p>
   <h3>交给外部 Agent</h3>
-  <div class="copy" tabindex="0">请先读工作台状态和今天的安排，再按插件说明核对本项目。已有工作用 resume。新工作查 catalog。大需求或要求先对齐时用 stage=align，先审计划时加 plan_required=true。复述后停下，按用户实际授权推进。关键动作前用 check。</div>
+  <div class="copy" tabindex="0">请先读工作台状态和今天的安排，再按插件说明核对本项目。行动前用 catalog 传 project_id 和原待办 work_id 核对接入。已有工作用 resume。新工作获准后才 begin 并注明 task_type。大需求或要求先对齐时用 stage=align，先审计划时加 plan_required=true。复述后停下，按用户实际授权推进。按 quality 在对应行动前用 checkpoint 留存方案和依据，再用 check。</div>
 </section>
 <!-- workspace:end -->
 <details class="guide" open>
@@ -84,6 +85,7 @@ footer{margin:18px 0 0;color:var(--muted);font-size:12px}
     <p>进度有实质变化才更新。小而可回退的细节由 Agent 自行验证。改变用途、权限或验收方式时，先记下待决定，再结合当前工作解释各选项的实际后果和建议依据。收到明确答复后，留下结论和理由。</p>
     <h3>阶段复核与交付</h3>
     <p>验收者逐项对照完整目标、实际结果和未覆盖部分。仅有自查或局部测试时，请明确缺少独立验收意见。插件只登记请求和结论，不启动模型。交付前复筛资料，保留必要入口和完整决策记录。</p>
+    <p>展开原工作查看「这次用了哪些经验」，对照事前方案、实际行动和修正依据。需要回查多次尝试时，在「查看任务审计」填写交接文字中的项目和待办编号。查看不会重新提交交付或复盘。</p>
     <!-- checks -->
   </div>
 </details>
