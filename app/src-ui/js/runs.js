@@ -21,6 +21,40 @@ window.RunList = (() => {
     return b;
   };
 
+  // A run proves who registered it, not what a different client did. Read
+  // installation state on demand, even when a provider has been disabled.
+  function connection(filter) {
+    const panel=node('details','run-connection');
+    const body=node('div','');
+    panel.append(node('summary','','查看接入情况'),body);
+    let seq=0;
+    panel.ontoggle=async()=>{
+      const request=++seq;
+      if(!panel.open)return;
+      body.textContent='正在核对…';
+      try{
+        const plugins=(await api.listPlugins()).filter(p=>p.has_extension);
+        const results=await Promise.all(plugins.map(async p=>{
+          try{
+            const ext=await api.inspectPluginExtension(p.id);
+            if(!ext.write.includes('start_run'))return null;
+            const {items}=await api.listRuns({...filter,provider:'plugin/'+p.id,limit:1});
+            const current=ext.enabled?'已启用':ext.changed?'版本已变，暂停使用':'未启用';
+            const last=items[0];
+            return [p.title,[ext.version||p.version,current,
+              last?'本插件最近登记于 '+last.updated_at:'本插件未登记执行'].filter(Boolean).join(' · ')];
+          }catch{return [p.title,'无法核对，重新展开可重试'];}
+        }));
+        if(request!==seq)return;
+        body.replaceChildren();
+        for(const result of results)if(result)field(body,...result);
+        if(!results.some(Boolean))body.append(node('div','','未找到可登记执行的插件'));
+        body.append(node('small','','仅显示本机记录。未上报的外部操作无法判断。'));
+      }catch{if(request===seq)body.textContent='无法读取接入情况，重新展开可重试';}
+    };
+    return panel;
+  }
+
   function card(item,project) {
     const root=node('details','run-row');
     const head=node('summary','');
@@ -29,10 +63,12 @@ window.RunList = (() => {
     tag.dataset.status=item.state;
     meta.append(tag,node('span','',item.actor),node('time','','登记于 '+item.updated_at));
     if(item.provider?.startsWith('plugin/'))meta.append(node('span','run-source','插件 · '+item.provider.slice(7)));
+    else if(item.provider==='client')meta.append(node('span','run-source','客户端直接登记'));
     head.append(meta,node('strong','',project&&item.title?item.title:item.goal));
     if(project&&item.title!==item.goal)field(head,'目标',item.goal);
     field(head,'最近',item.summary);
     if(['running','waiting'].includes(item.state)) {
+      if(item.task_status==='done')field(head,'待核对','待办已勾选，执行尚无交付回执');
       field(head,'待处理',item.blockers.slice(0,1));
       field(head,'下一步',item.next);
     }
@@ -121,7 +157,17 @@ window.RunList = (() => {
         }
         switcher.textContent=active?'含历史':'只看进行中';
         switcher.hidden=!active&&!response.items.some(r=>['running','waiting'].includes(r.state));
-        if(!response.items.length&&reset)return;
+        if(!response.items.length&&reset&&!project){
+          if(filter.project_id&&api.listPlugins&&api.inspectPluginExtension){
+            container.replaceChildren(connection(filter));
+            container.hidden=false;
+          }
+          return;
+        }
+        if(reset&&api.listPlugins&&api.inspectPluginExtension){
+          heading.querySelector('.run-connection')?.remove();
+          heading.append(connection(filter));
+        }
         for(const item of response.items)rows.append(card(item,project));
         offset=response.next_offset;
         next.hidden=offset==null;

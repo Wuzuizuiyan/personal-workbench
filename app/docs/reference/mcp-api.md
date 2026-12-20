@@ -28,6 +28,12 @@
 
 用 `list_desktop_operations` 核对当前版本的操作和必填项。通过 `desktop_query` 查询 `list_runs`、`read_run`，通过 `desktop_action` 提交 `start_run`、`append_run`。参数见[执行接口](./plugin-extensions.md#执行接口)。桌面 MCP 直接提交的记录归 `client`，插件提交的记录归 `plugin/插件标识`。工作台能读取全部执行，同一提供方才能续写。普通客户端通过 `plugin_action` 使用已启用插件的策略。服务端不会因本机增加接口而获得这些数据。
 
+### 开工与接手
+
+桌面端读取 `workbench://status` 时，在同一只读快照附上“执行接续”。按项目和待办编号核对，取最近的在办执行（`running` 或 `waiting`），列出提供方、执行编号、修订、登记授权和下一步。执行记录与旧备注冲突时，先用 `desktop_query` 的 `read_run` 传 `run_id` 核对原约定和最新事件，再按提供方说明恢复。摘要不授予权限。待办已勾完但执行未结束，或同一待办有多个在办执行时，先核对状态。
+
+只检查最近 50 条在办记录，最多显示 5 个待办。标明省略时用 `list_runs` 传 `active=true`、`project_id` 和 `todo_id`，按 `next_offset` 续读。仅看见客户端直接登记时，完整列表可确认该待办没有在办插件执行，列表截断则保留未知。登记不证明插件仍已启用或实际完成了检查。无记录的普通待办不判作 AI 工作，未上报的外部行动无法观察。读取不运行插件，也不创建记录。
+
 
 > 软件**内置**的 MCP Server——AI agent 是工作台的「第二类用户」。
 > 共享工具、参数和资源见 `workbench-mcp/src/tools.rs`、`params.rs` 和 `resources.rs`。`src-tauri/src/mcp/mod.rs` 注册本机专有的 8 个工具并提供 `run_stdio`。`server/src/mcp.rs` 仅接入共享工具。
@@ -380,7 +386,7 @@
 | `workbench://skill/{name}` | `skill` | `text/markdown` | `skills::render_skill` → 单 skill 全文直读文件（`{name}` = 文件 stem，如 `讨论存档`；比较按小写归一） |
 | `workbench://plugins` | `plugin-index` | `text/markdown` | 仅桌面，已批准的本机扩展索引 |
 | `workbench://plugin/{plugin_id}` | `plugin-guide` | `text/markdown` | 仅桌面，扩展说明和操作 |
-| `workbench://status` | `status` | `text/markdown` | `overview::render_status` → 概览：当前项目 / 进行中任务（普通待办 `doing`）/ 今日日历 / 最近 7 天事件流摘要 / **板块进度与悬置决定计数**（G11） |
+| `workbench://status` | `status` | `text/markdown` | `overview::render_status` → 概览：当前项目 / 进行中任务（普通待办 `doing`）/ 今日日历 / 最近 7 天事件流摘要 / **板块进度与悬置决定计数**（G11）。桌面另附[执行接续](#开工与接手) |
 
 > `{period_type}` = `day|week|month|quarter|year`；`{key}` 对应 `YYYY-MM-DD` / `YYYY-Www` / `YYYY-MM` / `YYYY-Qn` / `YYYY`。
 > 项目索引链接使用项目 UUID，文件名按 UTF-8 分段编码。可直接回读返回的链接。路由分段后只解码一次，兼容直接传入中文名称。

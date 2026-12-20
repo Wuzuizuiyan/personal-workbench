@@ -1,5 +1,6 @@
 //! Local stdio transport, desktop-only tools, and guarded database access.
 pub(crate) mod extensions;
+mod handoff;
 mod operations;
 pub(crate) mod review;
 use crate::{db, domain::*, export::markdown};
@@ -469,7 +470,7 @@ impl ServerHandler for WorkbenchMcp {
         let host = &self.business.host;
         let c = host.access()?;
         let uri = request.uri.as_str();
-        let md = match uri {
+        let mut md = match uri {
             "workbench://plugins" => {
                 let index = extensions::index(&c, &host.db_path);
                 if index.is_empty() { "没有已启用的本机插件。".to_owned() } else { index }
@@ -478,16 +479,18 @@ impl ServerHandler for WorkbenchMcp {
                 extensions::guide(&c, &host.db_path, &uri["workbench://plugin/".len()..])
                     .map_err(err)?
             }
-            _ => {
-                let mut text = resources::render(&c.context(), uri, host).map_err(err)?;
-                if matches!(uri, "workbench://status" | "workbench://skills")
-                    || uri.starts_with("workbench://project-skills/")
-                {
-                    text.push_str(&extensions::entry(&c, &host.db_path));
-                }
-                text
-            }
+            "workbench://status" => with_read_snapshot(&c, |conn| {
+                let mut text = resources::render(&c.context(), uri, host)?;
+                handoff::append(conn, &mut text);
+                Ok(text)
+            }).map_err(err)?,
+            _ => resources::render(&c.context(), uri, host).map_err(err)?,
         };
+        if matches!(uri, "workbench://status" | "workbench://skills")
+            || uri.starts_with("workbench://project-skills/")
+        {
+            md.push_str(&extensions::entry(&c, &host.db_path));
+        }
         Ok(resources::response(request.uri, md))
     }
 }

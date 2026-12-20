@@ -319,6 +319,83 @@ async fn create_via_mcp(srv: WorkbenchMcp, title: &str) -> model::Todo {
     serde_json::from_value(shared["structuredContent"].clone()).unwrap()
 }
 
+#[tokio::test]
+async fn status_recovers_live_run_without_activating_a_plugin() -> anyhow::Result<()> {
+    use workbench_core::domain::{projects, runs, todos};
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("status.db");
+    let c = db::open_initialized(&path)?;
+    let ctx = db::context(&c);
+    let project = projects::create(&ctx, "项目", "#123456", None)?;
+    let task = || -> anyhow::Result<_> {
+        let t = todos::create(&ctx, &todos::NewTodo {
+            title: "同名任务".into(),
+            project_id: Some(project.id.clone()),
+            note: Some("旧备注待审".into()),
+            ..Default::default()
+        })?;
+        todos::set_status(&ctx, &t.id, "doing")
+    };
+    let manual = task()?;
+    let active = task()?;
+    let (mut io, handle) = start(WorkbenchMcp::new(path, None)).await;
+    let status = json!({"uri":"workbench://status"});
+    let first = rpc(&mut io, 2, "resources/read", status.clone()).await;
+    let md = first["contents"][0]["text"].as_str().unwrap();
+    assert!(md.contains(&manual.id) && !md.contains("未接入"));
+
+    let register = |id: &str, provider: &str, state: &str| -> anyhow::Result<_> {
+        runs::start(&ctx, provider, serde_json::from_value(json!({
+            "project_id":project.id,"todo_id":id,
+            "origin":{"goal":"目标","authorization":"旧授权","parameters":{"private":"不应出现"}},
+            "event":{"kind":"start","state":state,"actor":"甲","summary":"开始",
+                "details":{"next":"token=不应出现"}}
+        }))?)
+    };
+    let old = register(&active.id, "plugin/peer", "cancelled")?;
+    let live = register(&active.id, "plugin/peer", "running")?;
+    runs::append(&ctx, "plugin/peer", serde_json::from_value(json!({
+        "run_id":live.run_id,"expected_revision":1,
+        "event":{"kind":"progress","state":"waiting","actor":"乙","summary":"不应出现",
+            "details":{"current_authorization":"已批准计划","next":"核对接入","data":"不应出现"}}
+    }))?)?;
+    let direct = task()?;
+    let external = register(&direct.id, "client", "running")?;
+    let read = rpc(&mut io, 3, "resources/read", status.clone()).await;
+    let md = read["contents"][0]["text"].as_str().unwrap();
+    let section = md.split("## 执行接续").nth(1).unwrap();
+    let row = section.lines().find(|s| s.contains(&live.run_id)).unwrap();
+    for part in [&project.id[..], &active.id, "plugin/peer", "等待中", "第 2 版", "已批准计划", "核对接入"] {
+        assert!(row.contains(part), "{row}");
+    }
+    assert!(!row.contains("旧授权"));
+    assert!(section.lines().any(|s| s.contains(&external.run_id) && s.contains("未接入")));
+    for hidden in [&manual.id[..], &old.run_id, "旧备注待审", "不应出现"] {
+        assert!(!section.contains(hidden), "{section}");
+    }
+    assert_eq!(todos::get(&c, &active.id)?, active);
+    todos::set_done(&ctx, &active.id, true, None)?;
+    let done = rpc(&mut io, 4, "resources/read", status.clone()).await;
+    let md = done["contents"][0]["text"].as_str().unwrap();
+    assert!(md.contains("待办已完成，执行未结束") && !md.contains("核对接入"));
+
+    // The prior plugin execution for this client is just outside the first page.
+    register(&direct.id, "plugin/peer", "waiting")?;
+    for _ in 0..49 {
+        register(&active.id, "plugin/peer", "running")?;
+    }
+    let latest = register(&direct.id, "client", "running")?;
+    let limited = rpc(&mut io, 5, "resources/read", status.clone()).await;
+    let md = limited["contents"][0]["text"].as_str().unwrap();
+    assert!(md.contains(&latest.run_id) && md.contains("插件接入未知"));
+    assert!(md.contains("多次执行在办") && md.contains("list_runs") && !md.contains("未接入"));
+    projects::set_archived(&ctx, &project.id, true)?;
+    let closed = rpc(&mut io, 6, "resources/read", status).await;
+    assert!(!closed["contents"][0]["text"].as_str().unwrap().contains("## 执行接续"));
+    stop(io, handle).await;
+    Ok(())
+}
+
 /// V5 S7：MCP 侧会话来源回填——带会话上下文（env 继承而来）的实例 create_todo
 /// 回填 todos.session_id；无上下文恒 NULL（普通 MCP 行为不变）；工具参数面不变。
 #[tokio::test]

@@ -40,6 +40,7 @@ const workflowImages = new Map([
   ['plugins/workflow/images/project.png','ec31ec8253544ccbb2ebd11519c3de0b68dc40b9fd7d394f50c66aca6b53ee3d'],
 ]);
 const approvedAdditions = [
+  'app/src-tauri/src/mcp/handoff.rs',
   'app/scripts/workflow-package.ps1',
   ...pluginPaths('workflow'), ...pluginPaths('library'), ...pluginPaths('retrospective'),
   ...workflowImages.keys(), 'plugins/README.md', 'plugins/author-kit/README.md',
