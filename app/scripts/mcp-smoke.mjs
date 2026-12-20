@@ -331,6 +331,11 @@ try {
   const links = (await tool('list_links', { folder_id: folder.id })).items;
   ok(links.length === 1 && links[0].id === link.id && links[0].title === 'itch.io',
     `G1 list_links 回读链接条目（实际 ${links.length} 条）`);
+  const changed = (await tool('desktop_action', { action:'update_link', params:{
+    id:link.id, expected:links[0], note:'发布参考'
+  }})).result;
+  ok(changed.note === '发布参考' && changed.url === link.url && changed.title === link.title,
+    'MCP 编辑资料只改指定字段，原记录用于检查冲突');
 
   // 三态往返：doing 清完成态、done 重写 done_at；完成后计数仍为 1（只改 done_at 不改口径）
   const s1 = await tool('set_todo_status', { id: todo.id, status: 'doing' });

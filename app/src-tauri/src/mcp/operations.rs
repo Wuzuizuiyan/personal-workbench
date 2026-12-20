@@ -324,7 +324,7 @@ fn execute(db: &Path, action: &str, p: &Value, write: bool) -> Result<Value> {
         "reorder_projects" => cmd!(reorder_projects, ids),
         "update_link_folder" => material!(update_link_folder, id, name),
         "delete_link_folder" => material!(delete_link_folder, id),
-        "update_link" => material!(update_link, id, expected, title, url, note),
+        "update_link" => material!(update_link, id, title, url, note, expected),
         "delete_link" => material!(delete_link, id),
         "restore_link" => material!(restore_link, id),
         "get_preferences" => {
