@@ -33,7 +33,9 @@ export function checkText(name, text) {
     !localRoots.some(x => norm.includes(x)) &&
     !/(?:[a-z]:\/(?:users|documents and settings)\/|\/(?:home|users)\/(?!(?:build|u)\/)[^/\s]+\/|[a-z]:\/(?:workbonus|个人工作台|个人工作区|文档)\/|[.]workbuddy\/|[.]kimi-code\/|\.codex\/(?:agents|auth|config)\.)/i.test(norm),
     '本机路径或私人协作内容 ' + name);
-  requireSafe(!/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-(?:proj-|ant-)?)[a-zA-Z0-9_-]{28,}|AKIA[A-Z0-9]{16}|https?:\/\/[^/\s:@]+:[^/\s@]+@|(?:api[_-]?key|access[_-]?token|password|secret)["']?\s*[:=]\s*["'][^\s"']{16,}["'])/i.test(text),
+  // 可执行文件里的 URL 用户信息必须在同一段文字内。NUL 终止该段，
+  // 不能把另一段里的冒号和 @ 拼成凭据。宽字符另按两种对齐读取。
+  requireSafe(!/(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-(?:proj-|ant-)?)[a-zA-Z0-9_-]{28,}|AKIA[A-Z0-9]{16}|https?:\/\/[^/\s:@\x00]+:[^/\s@\x00]+@|(?:api[_-]?key|access[_-]?token|password|secret)["']?\s*[:=]\s*["'][^\s"']{16,}["'])/i.test(text),
     '疑似访问凭据 ' + name);
 }
 const image = /\.(?:png|ico)$/i;

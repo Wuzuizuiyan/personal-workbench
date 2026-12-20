@@ -3,11 +3,13 @@
 > status: active
 > updated: 2026-12-20
 
-0.4.0 是 Windows 桌面应用，采用 Tauri 2、Rust、原生 HTML / CSS / JS 与 SQLite。主窗口默认进入「全景」，可继续正在做的任务、处理截止提醒，或从侧栏进入「待决定」查看问题、记录结论。需要执行时可将结论转成未排期任务。
+0.5.0 是 Windows 桌面应用，采用 Tauri 2、Rust、原生 HTML / CSS / JS 与 SQLite。主窗口默认进入「全景」，可继续正在做的任务、处理截止提醒，或从侧栏进入「待决定」查看问题、记录结论。需要执行时可将结论转成未排期任务。
 
 [项目总览](../README.md) · [项目状态](../STATUS.md) · [开发与排错](./docs/reference/dev-guide.md)
 
 桌面默认使用本机个人空间。如需在多台设备间同步，可按[单人自托管说明](./docs/reference/self-hosting.md)部署服务，并在设置中手动配对。构建桌面端时请保留同级 `workbench-core`、`workbench-mcp` 两个 Rust 包。
+
+0.5.0 起，桌面插件可申请接入外部 AI，并在主窗口提供本机设置。用户在插件目录放入完整文件夹、重新加载、核对权限后即可启用。外部客户端需要连接桌面程序的 MCP，是否采用工作流由客户端控制。
 
 ## 在本地启动
 
@@ -68,6 +70,7 @@ node scripts/mcp-edge.mjs
 | 运行模式、模块与调用关系 | [架构](./docs/reference/architecture.md) |
 | 主窗口、待决定、样式与外部写入刷新 | [前端](./docs/reference/frontend.md) |
 | 97 个桌面命令 | [Tauri API](./docs/reference/commands-api.md) |
-| 42 个 MCP 工具、7 个资源模板 | [MCP API](./docs/reference/mcp-api.md) |
+| 45 个桌面 MCP 工具、9 个资源模板 | [MCP API](./docs/reference/mcp-api.md) |
+| 本地插件的说明、权限和外部调用 | [插件扩展](./docs/reference/plugin-extensions.md) |
 | 数据结构、历史关联与迁移 | [数据模型](./docs/reference/data-model.md) |
 | 数据目录、备份恢复与安装 | [开发指南](./docs/reference/dev-guide.md) |

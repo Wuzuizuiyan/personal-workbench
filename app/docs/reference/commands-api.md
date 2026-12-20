@@ -4,9 +4,9 @@
 > updated: 2026-12-20
 
 
-> **0.4.0 · 主窗口 99 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
+> **当前源码 · 主窗口 102 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
 > 业务命令在 `commands.rs` 和 `commands/materials.rs`，跨进程修订号在 `desktop.rs`，Skill 审校在 `skill_commands.rs`，备份恢复在 `backup_commands.rs`。仅创建 `main` 窗口。
-> 0.3.0 已移除助理、会话窗、模型配置、授权和派发命令。外部 AI 的 42 个工具与 7 个资源见 [MCP 接口](./mcp-api.md)。
+> 0.3.0 已移除助理、会话窗、模型配置、授权和派发命令。外部 AI 的 45 个工具与 9 个资源见 [MCP 接口](./mcp-api.md)。
 > 前端封装：`src-ui/js/api.js`（所有 `invoke` 都经此层，统一错误提示）。
 > 返回的 DTO 字段见 [`data-model.md §7`](./data-model.md)。
 > `scripts/static-check.mjs` D8 核对注册表、Rust 命令、`api.js` 与下方现行表格。折叠的旧签名仅用于对应历史版本的代码。
@@ -24,7 +24,7 @@
 
 ---
 
-## 2. 分组索引（13 组 / 99 个）
+## 2. 分组索引（13 组 / 102 个）
 
 | 组 | 数量 | 命令 |
 |---|---|---|
@@ -38,11 +38,11 @@
 | 导出 / 设置 / 同步 / 完整备份 | 16 | workspace_sync, export_report, export_today, export_all_json, get_setting, get_migration_report, set_setting, get_export_dir, set_export_dir, backup_now, seed_demo, create_full_backup, preview_backup_file, restore_full_backup, backup_progress, cancel_backup_wait |
 | 项目（V2） | 6 | list_projects, create_project, update_project, archive_project, delete_project, reorder_projects |
 | 链接文件夹 / 链接（V2） | 11 | get_project_materials, list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link |
-| 插件（P2 加载器，只读） | 3 | list_plugins, read_plugin_entry, open_plugins_dir |
+| 本机插件和授权 | 6 | plugin_settings, list_plugins, read_plugin_entry, inspect_plugin_extension, set_plugin_extension, open_plugins_dir |
 | 跨进程同步 | 1 | get_change_revision |
 | Skill 修订闸门（V8，仅 GUI） | 8 | skill_catalog, propose_skill_template, open_skills_dir, list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
 
-> 表内 99 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
+> 表内 102 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
 > 全景双模式新增 1 个：`get_pano_gantt`（时间条：42 天窗口待办跨度 + 里程碑按板块分组，见 §3.7）。
 > D2 S1 宏观里程碑视图（2026-10-15）新增 1 个：`get_pano_macro`（全景第三模式 `macro`：方向（板块）泳道 × 里程碑节点；无参、窗口策略内置（默认 12 月档）；**不消费项目过滤**，见 §3.7 尾注）。同批 `update_milestone` 扩可选 `phase` 入参（阶段 / 期次，V6 列，见 §3.6）。
 > 全景首屏重构（2026-10-14）新增 1 个：`list_todos_for_day`（日视图口径对外读口，全景「最近几天」未做/要做(今天) 区块消费，见 §3.2）。
@@ -314,14 +314,19 @@
 
 </details>
 
-### 3.13 插件（P2 加载器，只读，2）
+### 3.13 插件页面和授权（4）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
 | `list_plugins` | — | `Vec<PluginInfo>` | — | `api.listPlugins` |
-| `read_plugin_entry` | `id: String` | `String`（入口 HTML 内容） | — | `api.readPluginEntry` |
+| `read_plugin_entry` | `id: String, expected?: String` | `String`（省略指纹只读静态页，传入已启用版本的指纹才可生成只读视图） | — | `api.readPluginEntry` |
+| `inspect_plugin_extension` | `id: String` | `Preview`（说明、操作、权限、指纹、启用状态） | — | `api.inspectPluginExtension` |
+| `plugin_settings` | `id: String, expected: String, revision: Option<String>, request: Value` | `Value` | 仅主窗口，读取或保存本机配置 | `api.pluginSettings` |
+| `set_plugin_extension` | `id: String, expected: String, enabled: bool` | `()` | — | `api.setPluginExtension` |
 
 > 插件 = `plugins 根目录/{id}/manifest.json` + 入口 HTML（清单 v1 字段：`name`/`title`/`entry` 必填，`version`/`description` 可选）。根目录默认 `文档/个人工作台/plugins`，settings 键 `plugins.dir` 可覆盖（相对路径按文档目录解析，与 `skills.dir` 同模式）。
+> 主窗口核对权限与说明后，启用必须提交刚展示的内容指纹。停用仅撤销本机批准。标准 MCP 没有授权操作。见[插件扩展接口](./plugin-extensions.md)。
+>
 > `list_plugins`：目录扫描即索引（不建表）；清单缺失/非法的插件不丢出列表，以 `error` 字段带回原因（前端不进导航）。
 > `read_plugin_entry`：`id` 必须命中本次扫描（不接受任意路径）；`entry` 拒绝绝对路径与 `..` 穿越，canonicalize 二次校验仍在插件目录内；内容 512KB 上限 + UTF-8 校验。仅本地文件，无远程加载。
 > 渲染隔离在前端。入口 HTML 放入 `sandbox=""` iframe（srcdoc，不透明源），只显示声明式 HTML/CSS，禁用脚本和同源访问。插件内容接触不到宿主 DOM、`__TAURI__` 桥和宿主存储。

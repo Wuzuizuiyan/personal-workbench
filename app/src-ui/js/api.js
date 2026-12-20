@@ -149,9 +149,12 @@ window.api = (() => {
       call('apply_skill_revision', { todoId, fingerprint }),
     recoverSkillTransactions: () => call('recover_skill_transactions'),
     ensureSkillReferenceProposal: () => call('ensure_skill_reference_proposal'),
-    // 插件（P2 加载器，只读）
+    // 本机插件。只读视图和主窗口内的扩展授权分开。
     listPlugins: () => call('list_plugins'),
-    readPluginEntry: (id) => call('read_plugin_entry', { id }),
+    readPluginEntry: (id, expected = null) => call('read_plugin_entry', { id, expected }),
+    pluginSettings: (id, expected, revision = null, request = {}) => call('plugin_settings', { id, expected, revision, request }),
+    inspectPluginExtension: (id) => call('inspect_plugin_extension', { id }),
+    setPluginExtension: (id, expected, enabled) => call('set_plugin_extension', { id, expected, enabled }),
     // 打开本地插件目录（GUI 专用；无 MCP 任意路径打开能力，失败由 call 层统一 toast）
     openPluginsDir: () => call('open_plugins_dir'),
     // 板块未完成统计（后端统计：todo/doing，含排期与 backlog；排除 done/deleted）

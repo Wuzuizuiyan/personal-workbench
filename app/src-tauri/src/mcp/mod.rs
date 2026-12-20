@@ -1,4 +1,5 @@
 //! Local stdio transport, desktop-only tools, and guarded database access.
+pub(crate) mod extensions;
 use crate::{db, domain::*, export::markdown};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::handler::server::{router::tool::ToolRouter, tool::ToolCallContext};
@@ -63,6 +64,28 @@ impl resources::SkillSource for Local {
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ExtensionListParams {
+    /// 省略列出已启用的本机插件，指定后另附该插件的协作说明
+    pub plugin_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct ExtensionCallParams {
+    /// 已获本机批准的插件目录标识
+    pub plugin_id: String,
+    /// 清单声明的操作名
+    pub action: String,
+    /// 操作参数对象，按已批准的插件说明填写
+    pub params: serde_json::Value,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct ExtensionResponse {
+    /// 插件返回值，或包含 items 的已启用插件清单
+    pub result: serde_json::Value,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct GetSettingParams {
     /// 设置键（白名单只读：skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray）
     pub key: String,
@@ -113,8 +136,62 @@ pub struct SettingValue {
     pub value: Option<String>,
 }
 
+impl Local {
+    fn plugin_index(&self) -> String {
+        self.access().ok()
+            .map(|conn| extensions::index(&conn, &self.db_path))
+            .unwrap_or_default()
+    }
+
+    async fn run_extension(
+        &self,
+        p: ExtensionCallParams,
+        write: bool,
+    ) -> Result<Json<ExtensionResponse>, McpError> {
+        let result = extensions::invoke(self.clone(), p.plugin_id, p.action, p.params, write)
+            .await
+            .map_err(|e| McpError::invalid_params(e.to_string(), None))?;
+        Ok(Json(ExtensionResponse { result }))
+    }
+}
+
 #[tool_router(router = desktop_router)]
 impl Local {
+    #[tool(
+        description = "开工或接手时发现本机已启用的插件。传 plugin_id 同时读取该插件说明。不会执行代码、启用插件或改变授权",
+        annotations(read_only_hint = true)
+    )]
+    async fn list_plugin_extensions(
+        &self,
+        Parameters(p): Parameters<ExtensionListParams>,
+    ) -> Result<Json<ExtensionResponse>, McpError> {
+        extensions::catalog(self, p.plugin_id.as_deref())
+            .map(|result| Json(ExtensionResponse { result }))
+            .map_err(err)
+    }
+
+    #[tool(
+        description = "调用已批准插件的只读操作。先用 list_plugin_extensions 核对说明和操作名",
+        annotations(read_only_hint = true)
+    )]
+    async fn plugin_query(
+        &self,
+        Parameters(p): Parameters<ExtensionCallParams>,
+    ) -> Result<Json<ExtensionResponse>, McpError> {
+        self.run_extension(p, false).await
+    }
+
+    #[tool(
+        description = "调用已批准插件声明的写入操作。先核对用户授权及插件说明。部分写入中断后请先重读",
+        annotations(read_only_hint = false)
+    )]
+    async fn plugin_action(
+        &self,
+        Parameters(p): Parameters<ExtensionCallParams>,
+    ) -> Result<Json<ExtensionResponse>, McpError> {
+        self.run_extension(p, true).await
+    }
+
     #[tool(
         description = "读取设置值（G10 白名单只读：skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray；null = 未设置即用默认；写面永久不开）",
         annotations(read_only_hint = true)
@@ -254,10 +331,23 @@ impl ServerHandler for WorkbenchMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         if self.routes.shared.has_route(&request.name) {
-            self.routes
+            // Keep the business payload and first content block byte-compatible.
+            // Clients that can handle embedded resources get a fresh link on
+            // re-entry, even if they connected before the user enabled the plugin.
+            let reentry = matches!(request.name.as_ref(), "get_day" | "get_work_focus" | "get_todo");
+            let mut reply = self.routes
                 .shared
                 .call(ToolCallContext::new(&self.business, request, context))
-                .await
+                .await?;
+            if reentry {
+                if let CallToolResponse::Complete(result) = &mut reply {
+                    let index = self.business.host.plugin_index();
+                    if !index.is_empty() && result.is_error != Some(true) {
+                        result.content.push(ContentBlock::embedded_text("workbench://plugins", index));
+                    }
+                }
+            }
+            Ok(reply)
         } else {
             self.routes
                 .local
@@ -267,6 +357,7 @@ impl ServerHandler for WorkbenchMcp {
     }
 
     fn get_info(&self) -> ServerConfig {
+        let additions = self.business.host.plugin_index();
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()
@@ -274,10 +365,11 @@ impl ServerHandler for WorkbenchMcp {
                 .build(),
         )
         .with_instructions(
-            "个人工作台 MCP：面向独立游戏开发者的本地工作台。\
+            format!("个人工作台 MCP：面向独立游戏开发者的本地工作台。\
              典型用法：get_day 读今日 → add_quick_note 写随手记 → write_report_section 写日报 B 层。\
              报告 A 层为程序实时聚合，B 层只追加不覆盖。\
-             内置助理已经停用。新工作请用 create_decision 或 create_todo 记录，历史助理任务只能查询或取消。",
+             内置助理已经停用。新工作请用 create_decision 或 create_todo 记录，历史助理任务只能查询或取消。\
+             开工或接手请读取 workbench://status 和工作台已批准的插件说明。{additions}"),
         )
     }
 
@@ -286,7 +378,16 @@ impl ServerHandler for WorkbenchMcp {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListResourceTemplatesResult, McpError> {
-        Ok(resources::templates())
+        let mut all = resources::templates();
+        all.resource_templates.extend([
+            ResourceTemplate::new("workbench://plugins", "plugin-index")
+                .with_description("已在本机批准且内容未变化的插件列表")
+                .with_mime_type("text/markdown"),
+            ResourceTemplate::new("workbench://plugin/{plugin_id}", "plugin-guide")
+                .with_description("指定本机插件的说明和可用操作")
+                .with_mime_type("text/markdown"),
+        ]);
+        Ok(all)
     }
 
     async fn read_resource(
@@ -296,7 +397,26 @@ impl ServerHandler for WorkbenchMcp {
     ) -> Result<ReadResourceResponse, McpError> {
         let host = &self.business.host;
         let c = host.access()?;
-        let md = resources::render(&c.context(), &request.uri, host).map_err(err)?;
+        let uri = request.uri.as_str();
+        let md = match uri {
+            "workbench://plugins" => {
+                let index = extensions::index(&c, &host.db_path);
+                if index.is_empty() { "没有已启用的本机插件。".to_owned() } else { index }
+            }
+            _ if uri.starts_with("workbench://plugin/") => {
+                extensions::guide(&c, &host.db_path, &uri["workbench://plugin/".len()..])
+                    .map_err(err)?
+            }
+            _ => {
+                let mut text = resources::render(&c.context(), uri, host).map_err(err)?;
+                if matches!(uri, "workbench://status" | "workbench://skills")
+                    || uri.starts_with("workbench://project-skills/")
+                {
+                    text.push_str(&extensions::index(&c, &host.db_path));
+                }
+                text
+            }
+        };
         Ok(resources::response(request.uri, md))
     }
 }

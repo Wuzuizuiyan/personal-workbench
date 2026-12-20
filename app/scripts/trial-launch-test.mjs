@@ -116,12 +116,12 @@ async function mcp(mode, check) {
     assert.ok(handshake.serverInfo.name);
     send({ method: 'notifications/initialized' });
     const tools = (await request('tools/list', {})).tools;
-    assert.equal(tools.length, 42);
+    assert.equal(tools.length, 45);
     for (const retired of ['assign_todo_agent', 'dispatch_task', 'dispatch_business_task']) {
       assert.ok(!tools.some(tool => tool.name === retired), '验收版不得创建内置派发 ' + retired);
     }
     assert.ok(tools.some(tool => tool.name === 'update_todo' && tool.inputSchema.properties.expected));
-    assert.equal((await request('resources/templates/list', {})).resourceTemplates.length, 7);
+    assert.equal((await request('resources/templates/list', {})).resourceTemplates.length, 9);
     await check(async (name, args = {}) => {
       const result = await request('tools/call', { name, arguments: args });
       assert.ok(!result.isError, JSON.stringify(result.content));

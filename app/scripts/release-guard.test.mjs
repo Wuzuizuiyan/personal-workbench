@@ -20,6 +20,24 @@ test('阻止私人指令、访问凭据、家目录和非文本伪装',()=>{
   assert.throws(()=>checkContent('README.md',Buffer.from('x\0y')),/非 UTF-8/);
   assert.doesNotThrow(()=>checkText('README.md','本机工作台使用说明'));
 });
+test('程序内各段独立的 URL 片段不能拼成凭据，完整凭据在三种编码对齐下仍被阻止', () => {
+  const prefix = 'http' + '://';
+  for (const text of ['local\0entry:tag@', 'local:entry\0tag@']) {
+    assert.doesNotThrow(() => checkText('workbench.exe', prefix + text));
+  }
+  for (const scheme of [prefix, 'https' + '://']) {
+    const value = scheme + 'reviewer' + ':' + 'fixture' + '@example.invalid';
+    assert.throws(() => checkText('test', value), /疑似访问凭据/);
+    for (const [encoding, offset] of [['utf8', 0], ['utf16le', 0], ['utf16le', 1]]) {
+      const marker = Buffer.from('WORKBENCH_ISOLATION_V1');
+      const bytes = Buffer.concat([
+        marker, Buffer.alloc(2 + (marker.length % 2) + offset),
+        Buffer.from(value, encoding), Buffer.alloc(2),
+      ]);
+      assert.throws(() => verifyExe(bytes), /疑似访问凭据/);
+    }
+  }
+});
 test('禁止清单外文件和个人目录，即使误加到允许列表也拒绝私人文件',()=>{
   for(const name of ['AGENTS.md','nested/AGENT.md','skills/local.md','.env.local',
     'p/.codex/'+'config.toml','p/archive.sqlite','mcp.json','p/user.log']) {

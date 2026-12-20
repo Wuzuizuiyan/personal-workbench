@@ -7,7 +7,13 @@
 
 ![铅印风格的全景页，展示截止提醒、上次的工作和今天的任务](./app/docs/design/decisions-20261218/press.png)
 
-## 0.4.0 试用版
+## 0.5.0 桌面版
+
+[下载 Windows 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.5.0) · [单独下载工作流插件](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v1.0.0)
+
+在「插件」中打开目录，把解压后的完整文件夹放进去并重新加载。在插件页面核对权限后启用。外部 AI 重新连接桌面 MCP 后可以发现规则、按项目接续任务。是否采用工作流由客户端控制。插件单独安装，原有静态插件仍可用。
+
+## 项目和多设备
 
 一台电脑直接使用。需要在多台个人设备上接续工作时，可以[自行部署同步服务](./app/docs/reference/self-hosting.md)，在设置中配对、查看预览并确认。服务器端单独提供源码，Windows 安装包仅包含桌面程序。
 
@@ -56,7 +62,7 @@
 
 > 找出今天试玩反馈中还需要我拍板的问题，按项目去重，把背景和出处放进「待决定」，先别排期。
 
-接口以当前进程的 `tools/list` 和 [MCP 参考](./app/docs/reference/mcp-api.md) 为准。目前提供 42 个工具和 7 个资源模板。客户端负责推理和工具调用，桌面接收变更并刷新。
+接口以当前进程的 `tools/list` 和 [MCP 参考](./app/docs/reference/mcp-api.md) 为准。桌面提供 45 个工具和 9 个资源模板。客户端负责推理和工具调用，桌面接收变更并刷新。
 
 ## 本地开发
 

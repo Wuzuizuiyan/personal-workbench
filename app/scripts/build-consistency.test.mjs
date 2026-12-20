@@ -22,6 +22,9 @@ test("desktop builds keep interface and isolation checks without model runtime p
 	assert.match(pkg.scripts["build:review"], /build-review\.mjs$/);
 	const wrapper = fs.readFileSync(path.join(appRoot, "scripts", "build-review.mjs"), "utf8");
 	assert.match(wrapper, /--remap-path-prefix=/);
+	assert.match(wrapper, /\/experimental:deterministic/);
+	assert.match(wrapper, /\/pathmap:/);
+	assert.match(wrapper, /\[target, '\/target'\]/);
 	assert.match(wrapper, /installer \? \['--bundles', 'nsis'\] : \['--no-bundle'\]/);
 	assert.match(wrapper, /review \? \['--features', 'desktop-review'\] : \[\]/);
 	assert.match(wrapper, /verifyFile\(join\(release, 'workbench\.exe'\)\)/);

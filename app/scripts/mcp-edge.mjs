@@ -102,7 +102,7 @@ try {
   const edgeTools = (await S.req('tools/list', {})).result?.tools || [];
   const edgeNames = edgeTools.map(t => t.name);
   for (const n of ['get_work_focus', 'get_todo']) ok(edgeNames.includes(n), '工作接续接口 ' + n);
-  ok(edgeNames.length === 42, `工具总数=42（实际 ${edgeNames.length}）`);
+  ok(edgeNames.length === 45, `工具总数=45（实际 ${edgeNames.length}）`);
   for (const n of ['assign_todo_agent','dispatch_task','dispatch_business_task']) {
     ok(!edgeNames.includes(n), '派发工具已撤下 ' + n);
   }
@@ -264,7 +264,7 @@ try {
   // ---------- Slice 1 skill 资源边界 ----------
   console.log('== Slice 1 skill 资源边界 ==');
   const tplsEdge = await S.req('resources/templates/list', {});
-  ok((tplsEdge.result?.resourceTemplates || []).length === 7, 'resource 模板 = 7');
+  ok((tplsEdge.result?.resourceTemplates || []).length === 9, 'resource 模板 = 9');
   // 未配置 skills.dir：读索引不报错、恒出表头（目录内容不参与断言）
   const idxDefault = await S.req('resources/read', { uri: 'workbench://skills' });
   ok((idxDefault.result?.contents?.[0]?.text || '').includes('| 名称 | 类 | scope | 版本 | 状态 | inject |'),
@@ -404,6 +404,11 @@ try {
   // 典型非法参数调用全部命中 invalid_params；消息文本与领域层一致
   await expectErrCode('create_todo', { title: '  ' }, -32602, '空标题', '待办标题不能为空');
   await expectErrCode('get_day', { date: 'not-a-date' }, -32602, '非法日期');
+  for (const name of ['plugin_query','plugin_action']) {
+    await expectErrCode(name, {plugin_id:'hello-world',action:'test',params:{}}, -32602, '静态插件没有扩展操作');
+    await expectErrCode(name, {plugin_id:'../other',action:'test',params:{}}, -32602, '插件编号限本地目录名');
+  }
+  await expectErrCode('list_plugin_extensions', {plugin_id:'hello-world'}, -32602, '不向外部客户端交付静态插件资料');
   await expectErrCode('list_todos', { from: '2026-10-01' }, -32602, '单边区间', 'from 与 to 必须同时提供');
   await expectErrCode('set_todo_status', { id: t4.id, status: 'wip' }, -32602, '非法 status');
   await expectErrCode('complete_todo', { id: t4.id, done_at: '2999-01-01' }, -32602, '未来 done_at');

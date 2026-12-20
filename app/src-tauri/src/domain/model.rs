@@ -114,6 +114,8 @@ pub struct PluginInfo {
     pub entry: String,       // 入口 HTML（相对插件目录）
     pub description: String,
     pub dir: String,         // 插件目录绝对路径（排错用）
+    #[serde(default)]
+    pub has_extension: bool, // 声明了可选扩展，不代表已通过本机批准
     pub error: Option<String>,
 }
 

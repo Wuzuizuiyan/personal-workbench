@@ -80,6 +80,8 @@ struct Manifest {
     version: String,
     #[serde(default)]
     description: String,
+    #[serde(default)]
+    extension: Option<serde_json::Value>,
 }
 
 fn default_version() -> String {
@@ -117,6 +119,7 @@ fn scan_dir(root: &Path, id: &str) -> PluginInfo {
         entry: String::new(),
         description: String::new(),
         dir: dir.to_string_lossy().to_string(),
+        has_extension: false,
         error: None,
     };
     let fail = |mut i: PluginInfo, msg: String| {
@@ -124,10 +127,22 @@ fn scan_dir(root: &Path, id: &str) -> PluginInfo {
         i
     };
     let manifest_path = dir.join("manifest.json");
-    let src = match std::fs::read_to_string(&manifest_path) {
-        Ok(s) => s,
+    // Discovery runs before an optional extension has its stricter caps.
+    // Don't load an unbounded file into every catalog refresh.
+    let mut src = String::new();
+    if !manifest_path.is_file() {
+        return fail(info, "manifest.json 不存在或不是普通文件".into());
+    }
+    match std::fs::File::open(&manifest_path).and_then(|file| {
+        use std::io::Read;
+        file.take(ENTRY_MAX_BYTES + 1).read_to_string(&mut src)
+    }) {
+        Ok(n) if n as u64 > ENTRY_MAX_BYTES => {
+            return fail(info, "manifest.json 超过 512 KiB".into());
+        }
+        Ok(_) => {}
         Err(e) => return fail(info, format!("manifest.json 不可读: {e}")),
-    };
+    }
     let m: Manifest = match serde_json::from_str(&src) {
         Ok(m) => m,
         Err(e) => return fail(info, format!("manifest.json 解析失败: {e}")),
@@ -138,6 +153,7 @@ fn scan_dir(root: &Path, id: &str) -> PluginInfo {
     if !dir.join(m.entry.trim()).is_file() {
         return fail(info, format!("入口文件不存在: {}", m.entry.trim()));
     }
+    info.has_extension = m.extension.is_some();
     info.name = m.name.trim().to_string();
     info.title = m.title.trim().to_string();
     info.entry = m.entry.trim().to_string();
@@ -301,6 +317,8 @@ mod tests {
     fn manifest_validation() {
         let (conn, tmp) = setup();
         let root = tmp.path();
+        write_plugin(root, "large", &" ".repeat(ENTRY_MAX_BYTES as usize + 1), None);
+        assert!(scan_dir(root, "large").error.unwrap().contains("512 KiB"));
         write_plugin(root, "no-title", r#"{"name":"x","entry":"index.html"}"#, None);
         write_plugin(root, "dotdot", r#"{"name":"x","title":"X","entry":"../evil.html"}"#, None);
         write_plugin(root, "abs", r#"{"name":"x","title":"X","entry":"C:/evil.html"}"#, None);

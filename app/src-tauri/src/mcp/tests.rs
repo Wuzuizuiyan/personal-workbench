@@ -3,7 +3,7 @@ use super::*;
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
-async fn rpc(io: &mut BufReader<DuplexStream>, id: i32, method: &str, params: Value) -> Value {
+pub(super) async fn rpc(io: &mut BufReader<DuplexStream>, id: i32, method: &str, params: Value) -> Value {
     let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     io.get_mut()
         .write_all(format!("{msg}\n").as_bytes())
@@ -20,7 +20,7 @@ async fn rpc(io: &mut BufReader<DuplexStream>, id: i32, method: &str, params: Va
     message["result"].clone()
 }
 
-async fn start(srv: WorkbenchMcp) -> (BufReader<DuplexStream>, tokio::task::JoinHandle<()>) {
+pub(super) async fn start(srv: WorkbenchMcp) -> (BufReader<DuplexStream>, tokio::task::JoinHandle<()>) {
     let (client, server) = tokio::io::duplex(65536);
     let handle = tokio::spawn(async move {
         let running = srv.serve(tokio::io::split(server)).await.unwrap();
@@ -45,7 +45,7 @@ async fn start(srv: WorkbenchMcp) -> (BufReader<DuplexStream>, tokio::task::Join
     (io, handle)
 }
 
-async fn stop(io: BufReader<DuplexStream>, handle: tokio::task::JoinHandle<()>) {
+pub(super) async fn stop(io: BufReader<DuplexStream>, handle: tokio::task::JoinHandle<()>) {
     drop(io);
     tokio::time::timeout(std::time::Duration::from_secs(5), handle)
         .await
@@ -115,7 +115,7 @@ async fn project_index_links_roundtrip_through_the_transport() {
 async fn create_via_mcp(srv: WorkbenchMcp, title: &str) -> model::Todo {
     let (mut io, handle) = start(srv).await;
     let all = rpc(&mut io, 2, "tools/list", json!({})).await;
-    assert_eq!(all["tools"].as_array().unwrap().len(), 42);
+    assert_eq!(all["tools"].as_array().unwrap().len(), 45);
     let local = rpc(
         &mut io,
         3,
@@ -217,7 +217,7 @@ fn tool_output_schemas_are_object() {
     let tools = srv.routes.list_all();
     assert!(tools.windows(2).all(|p| p[0].name < p[1].name));
     assert!(tools.iter().all(|tool| srv.get_tool(&tool.name).is_some()));
-    assert_eq!(tools.len(), 42, "工具面变化时同步本断言与 mcp-api.md");
+    assert_eq!(tools.len(), 45, "工具面变化时同步本断言与 mcp-api.md");
     for name in [
         "dispatch_task",
         "assign_todo_agent",
@@ -234,6 +234,9 @@ fn tool_output_schemas_are_object() {
         "get_agent_task",
         "cancel_task",
         "get_work_focus",
+        "list_plugin_extensions",
+        "plugin_query",
+        "plugin_action",
         "create_decision",
         "resolve_decision",
         "create_todo",
@@ -247,8 +250,9 @@ fn tool_output_schemas_are_object() {
     assert!(
         tools
             .iter()
-            .all(|t| !t.name.contains("approve") && !t.name.contains("grant")),
-        "MCP 不得暴露 approve/grant"
+            .all(|t| !t.name.contains("approve") && !t.name.contains("grant")
+                && t.name != "set_plugin_extension"),
+        "MCP 不得暴露批准或授权接口"
     );
     for t in &tools {
         let schema = t

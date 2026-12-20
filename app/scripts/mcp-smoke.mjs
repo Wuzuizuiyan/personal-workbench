@@ -119,10 +119,15 @@ try {
   const forbiddenApprovalTools = names.filter(n => /approve|grant|create_agent|update_agent|delete_agent|set_agent/i.test(n));
   ok(forbiddenApprovalTools.length === 0,
     `MCP 无批准/授权/agent 名册写工具（实际 ${forbiddenApprovalTools.join(',') || '无'}）`);
-  ok(names.length === 42, `工具总数=42（实际 ${names.length}）`);
+  ok(names.length === 45, `工具总数=45（实际 ${names.length}）`);
   const tools = list.result?.tools || [];
   ok(tools.every(t => typeof t.annotations?.readOnlyHint === 'boolean') &&
-    tools.filter(t => t.annotations.readOnlyHint).length === 20, '所有工具声明读写类型，桌面共 20 个只读工具');
+    tools.filter(t => t.annotations.readOnlyHint).length === 22, '所有工具声明读写类型，桌面共 22 个只读工具');
+  for (const [name, readOnly] of [['list_plugin_extensions',true],['plugin_query',true],['plugin_action',false]]) {
+    ok(tools.find(t=>t.name===name)?.annotations.readOnlyHint===readOnly, '插件操作权限 '+name);
+  }
+  const extensions = await tool('list_plugin_extensions', {});
+  ok(extensions.result.items.length === 0, '新工作台不自动启用扩展');
   ok(tools.every(t => !t.inputSchema?.properties?.request_id), '桌面工具不注入服务端 request_id');
 
   // 真实空库经 MCP 建立板块，确保新装桌面无需预置种子。
@@ -193,7 +198,7 @@ try {
   const qKey = `${today.getFullYear()}-Q${Math.floor(today.getMonth() / 3) + 1}`;
   const yKey = String(today.getFullYear());
   const tpls = await req('resources/templates/list', {});
-  ok((tpls.result?.resourceTemplates || []).length === 7, 'resource 模板 = 7');
+  ok((tpls.result?.resourceTemplates || []).length === 9, 'resource 模板 = 9');
   const rc1 = await req('resources/read', { uri: `workbench://calendar/${todayStr}` });
   const text1 = rc1.result?.contents?.[0]?.text || '';
   ok(text1.includes('冒烟测试待办') && text1.includes('## A 层统计'), 'calendar resource 含待办与 A 层');

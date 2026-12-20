@@ -795,7 +795,7 @@ CREATE UNIQUE INDEX idx_decisions_live_source ON decisions(source_note_id)
 | `AgentTask` | agent 任务信封（V3/V8） | id, todo_id, agent_id, prompt, status（八态）, attempt, run_log, result_text, error, idem_key, session_id（来源会话）, execution_session_id（执行会话，V8）, approval_id/scopes_json（V8）, queued_at/started_at/finished_at, … |
 | `Session` | 会话（V5） | id, agent_id, title（首条消息截断 50 字生成）, project_id, todo_id, status（active/archived）, worktree_dir, branch, native_session_ref, summary, last_msg_at, archived_at, … |
 | `Message` | 消息（V5） | id, session_id, role, content（assistant = 产出正文第二落点，64KB 尾部截断）, status, attempt, error, token_count, queued_at/started_at/finished_at, … |
-| `PluginInfo` | 插件信息（P2 加载器） | id（目录名）, name, version, title, entry, description, dir, error（非空 = 清单缺失/非法不可加载） |
+| `PluginInfo` | 本机插件信息 | id（目录名）, name, version, title, entry, description, dir, has_extension（仅表示有声明，须另查批准状态）, error（非空 = 清单缺失/非法不可加载） |
 | `PiRuntimeStatus` | Pi 运行时状态（V8） | available, configured, credential_configured, error?（绝不回传密钥） |
 | `PiSessionSummary` | Pi 会话列表项（V8） | `#[serde(flatten)] Session` + runtime_kind, agent_name, writable, turn_status?, task_id?, task_status? |
 | `PiMessage` | Pi 历史消息（V8） | id（原生 entry id / `queue:<turn>`）, role, content, created_at, turn_id?, state |

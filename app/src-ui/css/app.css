@@ -810,7 +810,7 @@ h2.page-title { font-size: var(--fs-display); font-weight: var(--fw-bold); color
 
 /* ---- 插件宿主（P2 加载器 hello-world）：外壳卡片样式见「页面 11」段；此处仅保留视图填充布局 ---- */
 #view-plugin.active { display: flex; flex-direction: column; height: 100%; }
-.plugin-page { flex: 1; max-width: none; box-sizing: border-box; display: flex; flex-direction: column; }
+.plugin-page { flex: 1; width: 100%; min-width: 0; min-height: 0; max-width: none; box-sizing: border-box; display: flex; flex-direction: column; }
 
 /* =====================================================================
    设计基线 v1.1 增量层（源：design/ui/_baseline.css）
@@ -1386,7 +1386,66 @@ h2.page-title { font-size: var(--fs-display); font-weight: var(--fw-bold); color
 .plug-h { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .plug-h .nm { font-size: var(--fs-body); font-weight: var(--fw-bold); color: var(--t1); }
 .plug-h .src { font-size: var(--fs-micro); color: var(--t3); font-family: var(--font-mono); }
-.plug-h .ops { margin-left: auto; display: flex; gap: var(--sp-1); }
+.plug-h .ops { flex-shrink: 0; margin-left: auto; display: flex; gap: var(--sp-1); }
+.plug-h .src { min-width: 0; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.plug-consent { flex: 0 0 auto; max-height: 55%; overflow: auto; border-bottom: 1px solid var(--line); color: var(--t1); font-size: var(--fs-body); }
+.plug-consent summary { cursor: pointer; font-weight: var(--fw-bold); padding: var(--sp-2) var(--sp-4); }
+.plug-consent summary:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
+.plug-consent summary span { color: var(--t2); font-weight: normal; margin-left: var(--sp-3); }
+.plug-review { padding: 0 var(--sp-4) var(--sp-3); line-height: 1.65; overflow-wrap: anywhere; }
+.plug-review p { margin: var(--sp-2) 0; }
+.plug-review p b { padding-right: var(--sp-3); }
+.plug-review details { border-top: 1px solid var(--line2); }
+.plug-review summary { padding-inline: 0; }
+.plug-review pre { font: var(--fs-micro)/1.7 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.plug-review button { margin-top: var(--sp-2); }
+.plug-card .plug-h .src { font-family:var(--font-sans); color:var(--t3); }
+.plug-consent summary::marker { color:var(--t3); }
+.plug-consent:not([open]) > summary { color:var(--t2); font-size:var(--fs-sub); }
+.plug-consent[data-state="off"]:not([open]) > summary { background:var(--sand); color:var(--warning); }
+.plug-tabs { display:flex; flex:none; gap:24px; overflow:auto; padding:0 22px; border-bottom:1px solid var(--line); }
+.plug-tab { white-space:nowrap; padding:13px 1px 10px; background:none; color:var(--t2); cursor:pointer; border:none; border-bottom:3px solid transparent; font-weight:600; }
+.plug-tab:hover,.plug-tab[aria-current] { color:var(--t1); border-bottom-color:var(--accent); }
+.plug-options { container-type:inline-size; flex:1; min-height:0; overflow:auto; padding:20px clamp(14px,2vw,32px) 32px; color:var(--t1); }
+.plug-options section, .plug-tip { max-width:980px; margin-inline:auto; }
+.plug-options section + section { margin-top:24px; }
+.plug-options header, .plug-option { display:flex; align-items:center; gap:18px; justify-content:space-between; padding:13px 0; overflow-wrap:anywhere; }
+.plug-options header { padding-top:2px; }
+.plug-options h2, .plug-editor h2 { color:var(--t1); margin:0; font-size:18px; font-weight:var(--fw-bold); line-height:1.35; }
+.plug-options .plug-feature { border:1px solid var(--line); border-left:4px solid var(--accent); background:color-mix(in srgb,var(--surface2) 68%,var(--surface)); padding:16px 19px; border-radius:var(--r-md); }
+.plug-feature header { padding:0; }
+.plug-feature small, .plug-editor header small { display:block; color:var(--t2); font-weight:600; font-size:12px; letter-spacing:.08em; margin:0 0 5px; }
+.plug-feature h2 { font-size:22px; }
+.plug-options p, .plug-editor p, .plug-editor label small { color:var(--t2); font-size:13px; line-height:1.6; margin-top:4px; white-space:pre-line; }
+.plug-options .plug-tip { margin-top:20px; color:var(--t3); }
+.plug-option { border-top:1px solid var(--line2); }
+.plug-options section:not(.plug-feature) header { border-bottom:1px solid var(--line); }
+.plug-options section header + .plug-option { border-top:0; }
+.plug-actions { display:flex; align-items:center; gap:7px; flex:none; flex-wrap:wrap; }
+.plug-options .btn { padding:5px 11px; font-size:13px; }
+.plug-num { color:var(--t3); align-self:flex-start; padding-top:2px; font:13px/1.5 var(--font-mono); }
+.plug-desc { flex:1; min-width:0; }
+.plug-desc .pill { color:var(--accent); background:var(--wash); font-weight:600; font-size:11px; margin-left:10px; }
+.plug-desc strong { font-size:15px; }
+.plug-desc summary { cursor:pointer; color:var(--t2); margin-top:5px; font-size:12px; }
+.plug-desc ol { padding:6px 4px 0 22px; color:var(--t2); user-select:text; font-size:13px; }
+.plug-desc li + li { margin-top:6px; }
+.plug-editor { margin:auto; padding:0; width:min(560px,92vw); max-height:92vh; border:1px solid var(--line); border-radius:var(--r-lg); background:var(--surface); color:var(--t1); box-shadow:var(--shadow-3); }
+.plug-editor::backdrop { background:#15161966; }
+.plug-editor form { display:flex; flex-direction:column; max-height:89vh; }
+.plug-editor header { padding:20px 24px 14px; border-bottom:1px solid var(--line2); }
+.plug-fields { display:grid; gap:16px; overflow:auto; min-height:0; padding:18px 24px; }
+.plug-fields label span { display:block; margin-bottom:6px; font-weight:600; }
+.plug-fields :is(input,select,textarea) { background:var(--surface); color:var(--t1); font:inherit; border:1px solid var(--line); border-radius:var(--ctrl-radius); padding:9px 11px; width:100%; user-select:text; }
+.plug-fields textarea { resize:vertical; line-height:1.6; display:block; }
+.plug-fields label small { display:block; color:var(--t3); }
+.plug-editor footer { padding:13px 24px; border-top:1px solid var(--line2); display:flex; justify-content:flex-end; gap:10px; }
+.plug-error:not(:empty) { color:var(--danger); padding:5px 24px 12px; overflow-wrap:anywhere; }
+@container (max-width:560px) {
+  .plug-options header, .plug-option { flex-wrap:wrap; gap:9px; }
+  .plug-options .plug-actions { width:100%; }
+  .plug-option .plug-actions { padding-left:24px; }
+}
 .plug-frame { flex: 1; width: 100%; border: none; background: var(--surface); min-height: 0; }
 .plug-f { padding: var(--sp-2) var(--sp-4); border-top: 1px solid var(--line2); font-size: var(--fs-micro); color: var(--t3); flex-shrink: 0; }
 .plug-empty { flex: 1; display: grid; place-items: center; padding: var(--sp-10); text-align: center; }

@@ -864,10 +864,68 @@ pub fn list_plugins(state: State<AppState>) -> Result<Vec<model::PluginInfo>, St
     plugins::list(&*conn(&state)?).map_err(|e| e.to_string())
 }
 
-/// 读取插件入口 HTML：id 必须命中本次扫描，路径二次校验限插件目录内，512KB 上限。
+/// 无扩展时读取静态 HTML。已授权视图仅可调用声明过的只读接口。
 #[tauri::command]
-pub fn read_plugin_entry(state: State<AppState>, id: String) -> Result<String, String> {
-    plugins::read_entry(&*conn(&state)?, &id).map_err(|e| e.to_string())
+pub async fn read_plugin_entry(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+    expected: Option<String>,
+) -> Result<String, String> {
+    crate::desktop::require_main_window(&window)?;
+    let db_path = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::mcp::extensions::desktop_entry(db_path, &id, expected.as_deref())
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "插件视图中断，请重新加载".to_owned())?
+}
+
+/// 已授权扩展的本机配置，仅接受主窗口直接提交的表单。
+#[tauri::command]
+pub async fn plugin_settings(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+    expected: String,
+    revision: Option<String>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    crate::desktop::require_main_window(&window)?;
+    let db = state.db_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::mcp::extensions::configure(db, &id, &expected, revision, request)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|_| "插件设置中断，请重新加载".to_owned())?
+}
+
+/// 只读取可选扩展的申请内容。主窗口在用户做决定前展示原文和权限。
+#[tauri::command]
+pub fn inspect_plugin_extension(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<crate::mcp::extensions::Preview, String> {
+    crate::desktop::require_main_window(&window)?;
+    crate::mcp::extensions::inspect(&*conn(&state)?, &state.db_path, &id)
+        .map_err(|e| e.to_string())
+}
+
+/// 启用必须与主窗口刚才展示的内容完全一致。没有对应的 MCP 写权限。
+#[tauri::command]
+pub fn set_plugin_extension(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    id: String,
+    expected: String,
+    enabled: bool,
+) -> Result<(), String> {
+    crate::desktop::require_main_window(&window)?;
+    crate::mcp::extensions::set_enabled(&*conn(&state)?, &state.db_path, &id, &expected, enabled)
+        .map_err(|e| e.to_string())
 }
 
 /// Shell/Explorer 边界转换：`std::fs::canonicalize` 在 Windows 返回

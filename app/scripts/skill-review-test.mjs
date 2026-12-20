@@ -387,19 +387,19 @@ function fixtureRoot() {
 
 test('生成器：真实仓库可生成完整工具签名/字段/口径与 resource', () => {
   const built = buildReference({ root: REPO });
-  assert.equal(built.tools.length, 42);
+  assert.equal(built.tools.length, 45);
   for (const name of ['assign_todo_agent','dispatch_task','dispatch_business_task']) {
     assert.ok(!built.tools.some(t => t.name === name), '已停用的派发入口仍在工具清单中 ' + name);
   }
   for (const name of ['create_board','get_todo','get_work_focus','list_report_completions',
     'create_decision','resolve_decision','drop_decision','write_report_section',
-    'list_agent_tasks','get_agent_task','cancel_task']) {
+    'list_plugin_extensions','plugin_query','plugin_action','list_agent_tasks','get_agent_task','cancel_task']) {
     assert.ok(built.tools.some(t => t.name === name), '缺少桌面同源工具 ' + name);
   }
   for (const field of ['note_id','todo_title','expected']) {
     assert.ok(built.content.includes('| `' + field + '` |'), '缺少同步参数 ' + field);
   }
-  assert.equal(built.resources.length, 7);
+  assert.equal(built.resources.length, 9);
   const [major, minor] = built.version.replace(/^v/, '').split('.').map(Number);
   assert.ok(
     major > 1 || (major === 1 && minor > 0),

@@ -1,6 +1,6 @@
 [package]
 name = "workbench"
-version = "0.4.0"
+version = "0.5.0"
 description = "个人工作台 - 面向独立游戏开发者的本地桌面工作台"
 edition = "2021"
 # 1.89：Skill 文件事务使用标准库跨进程锁；构建机 rustc 1.95
@@ -37,6 +37,8 @@ tauri-plugin-notification = "2"
 tauri-plugin-shell = "2"
 # 启动初始化失败时的系统原生阻塞弹窗（release 无控制台，静默退出用户无从知晓原因）
 tauri-plugin-dialog = "2"
+# Only explicitly approved, in-memory plugin modules. No filesystem or system loader.
+rquickjs = { version = "=0.11.0", features = ["loader"] }
 # —— 序列化 ——
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

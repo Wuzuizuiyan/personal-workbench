@@ -5,7 +5,7 @@
 
 
 > 软件**内置**的 MCP Server——AI agent 是工作台的「第二类用户」。
-> 共享工具、参数和资源见 `workbench-mcp/src/tools.rs`、`params.rs` 和 `resources.rs`。`src-tauri/src/mcp/mod.rs` 注册本机专有的 5 个工具并提供 `run_stdio`。`server/src/mcp.rs` 仅接入共享工具。
+> 共享工具、参数和资源见 `workbench-mcp/src/tools.rs`、`params.rs` 和 `resources.rs`。`src-tauri/src/mcp/mod.rs` 注册本机专有的 8 个工具并提供 `run_stdio`。`server/src/mcp.rs` 仅接入共享工具。
 > 请求/返回的 DTO 见 [`data-model.md §7`](./data-model.md#7-dto-清单domainmodelrs共-42-个)；命令侧对应见 [`commands-api.md §3`](./commands-api.md#3-命令签名)。
 > 工具名双向一致性（共享及本机声明 ⟷ 本文）由 `scripts/static-check.mjs` D9 校验。
 
@@ -13,11 +13,11 @@
 
 ## 1. 概览
 
-本文的 42 项工具描述本机入口。独立服务器的同机 stdio 入口保留日常业务读写及 7 种资源模板，不开放设备设置或旧助理工具。服务端工具发现以实际返回的 37 项为准。可读取的工作流程限已部署的通用任务创建规范，其他工作流不会自动同步。配对、凭据、导入导出原库和恢复不属于 MCP 工具。详情见[自托管说明](./self-hosting.md)。
+本文的 45 项工具描述本机入口。独立服务器的同机 stdio 入口保留日常业务读写及 7 种资源模板，不开放设备设置或旧助理工具。服务端工具发现以实际返回的 37 项为准。可读取的工作流程限已部署的通用任务创建规范，其他工作流不会自动同步。配对、凭据、导入导出原库和恢复不属于 MCP 工具。详情见[自托管说明](./self-hosting.md)。
 
 每个工具声明 `annotations.readOnlyHint`。服务器的 16 个查询工具和资源读取在只读快照内运行。21 个写工具使用独立写事务，可以传 `request_id`（1 至 120 个 Unicode 字符）。重连后按原编号和原参数重试会复用成功结果，编号相同但参数不同会返回 `-32602`。失败不会写入回执。一次实际变更对应一个业务版本，成功但没有变更的写请求仅保留回执。
 
-- **共 42 个工具**（核心 13 + 扩展 17 + 项目/链接 8 + 历史助理记录 4），另有 **7 个 resource 模板** 和 **36 个参数结构体**。
+- **共 45 个工具**（核心 13 + 扩展 17 + 项目/链接 8 + 历史助理记录 4 + 本机插件 3），另有 **9 个 resource 模板** 和 **38 个参数结构体**。
 - **运行模式**：独立 **stdio** 进程——同一二进制以 `--mcp` 启动，由 AI agent 按 MCP 标准配置拉起。
 - **数据访问**：直接读写本地 SQLite（WAL），**不要求主界面运行**；每个 handler 新建短连接。
 - **一致性**　普通业务工具与桌面共用领域函数，依赖本地数据，不依赖内置模型、密钥或桌面窗口。
@@ -235,7 +235,19 @@
 
 ---
 
-## 8. 参数结构体索引（36 个）
+## 7.1 本机插件扩展
+
+| 工具 | 入参 | 返回 | 联动导出 | 使用边界 |
+|---|---|---|---|---|
+| `list_plugin_extensions` | `ExtensionListParams` | `ExtensionResponse` | — | 列出本机已批准且文件匹配的插件。指定编号附协作说明。发现不执行模块 |
+| `plugin_query` | `ExtensionCallParams` | `ExtensionResponse` | — | 只接受只读操作。页面也使用此权限等级 |
+| `plugin_action` | `ExtensionCallParams` | `ExtensionResponse` | 沿用各业务工具 | 只接受声明的写入操作，工作台不会逐次弹窗 |
+
+初次连接、接手或上下文压缩后，请读取 `workbench://status`。本机启用插件时，初始化说明、工作台状态和 Skill 索引都给出说明入口。`get_day`、`get_work_focus` 和 `get_todo` 成功时在响应中另附 `workbench://plugins` 内嵌资源，包含当前已批准的短提示。原本的结构化结果和首个内容块保持不变。没有资源读取能力的客户端可调用 `list_plugin_extensions`，先取 `result.items`，再传 `plugin_id` 获取该插件的 `guide` 与 `actions`。选择操作后发送 `{"plugin_id":"counter","action":"count","params":{}}` 这样的参数对象，结果在 `result`。新连接仍应核对用户本次授权和实际进展。
+
+插件文件、用户授权、说明及其变更仅在当前桌面端生效。客户端不可通过 MCP 启用插件。旧客户端需重连以刷新工具清单。独立服务器不托管桌面插件。每个业务调用独立提交，中断后先核对已有结果。开发与权限边界见[插件扩展接口](./plugin-extensions.md)。
+
+## 8. 参数结构体索引（38 个）
 
 | # | 结构体 | 字段（含类型/默认） | 用于 |
 |---|---|---|---|
@@ -275,6 +287,8 @@
 | 34 | `GetSettingParams` | key（白名单） | get_setting（G10） |
 | 35 | `WorkFocusParams` | date?, days?, include_overdue?, project_id? | get_work_focus |
 | 36 | `CreateBoardParams` | name, color | create_board |
+| 37 | `ExtensionListParams` | plugin_id? | list_plugin_extensions |
+| 38 | `ExtensionCallParams` | plugin_id, action, params | plugin_query / plugin_action |
 
 > 所有结构体 derive `Deserialize + JsonSchema`，由 rmcp 自动生成 tool 的 JSON Schema。字段注释会进入 tool 描述。
 > 19–25 为 V2（S5）新增；26 为 V3（H4）新增；27–28 为 MCP 补全批 P0（G1/G3）、29–32 为 P1（G4/G6/G7）、33–34 为 P2（G9/G10）新增。`IdParam` 在 V3 被复用于 `get_agent_task / cancel_task`。
@@ -283,7 +297,7 @@
 
 ---
 
-## 9. Resource 模板（7）
+## 9. Resource 模板（9）
 
 | URI 模板 | name | MIME | 渲染 |
 |---|---|---|---|
@@ -293,6 +307,8 @@
 | `workbench://project-skills/{project_id}` | `project-skill-index` | `text/markdown` | delivery 索引（项目 UUID；只读该项目可送达 Skill） |
 | `workbench://project-skill/{project_id}/{name}` | `project-skill` | `text/markdown` | delivery 单项全文（项目 UUID + name；仅该项目 scope） |
 | `workbench://skill/{name}` | `skill` | `text/markdown` | `skills::render_skill` → 单 skill 全文直读文件（`{name}` = 文件 stem，如 `讨论存档`；比较按小写归一） |
+| `workbench://plugins` | `plugin-index` | `text/markdown` | 仅桌面，已批准的本机扩展索引 |
+| `workbench://plugin/{plugin_id}` | `plugin-guide` | `text/markdown` | 仅桌面，扩展说明和操作 |
 | `workbench://status` | `status` | `text/markdown` | `overview::render_status` → 概览：当前项目 / 进行中任务（普通待办 `doing`）/ 今日日历 / 最近 7 天事件流摘要 / **板块进度与悬置决定计数**（G11） |
 
 > `{period_type}` = `day|week|month|quarter|year`；`{key}` 对应 `YYYY-MM-DD` / `YYYY-Www` / `YYYY-MM` / `YYYY-Qn` / `YYYY`。

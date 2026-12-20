@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const app = dirname(dirname(fileURLToPath(import.meta.url)));
+const target = process.env.CARGO_TARGET_DIR ? resolve(app, process.env.CARGO_TARGET_DIR) : join(app, 'src-tauri', 'target');
 const flags = process.env.CARGO_ENCODED_RUSTFLAGS?.split('\x1f') ||
   process.env.RUSTFLAGS?.split(/\s+/).filter(Boolean) || [];
 const privateRoots = [];
@@ -16,6 +17,7 @@ for (const [path, alias] of [
   [process.env.CARGO_HOME, '/cargo'],
   [process.env.RUSTUP_HOME, '/rustup'],
   [resolve(app, '..'), '/workbench'],
+  [target, '/target'],
 ]) {
   if (!path) continue;
   const root = resolve(path);
@@ -61,15 +63,24 @@ const bundle = installer ? ['--bundles', 'nsis'] : ['--no-bundle'];
 const config = JSON.parse(readFileSync(join(app, 'src-tauri', 'tauri.conf.json'), 'utf8'));
 verifyInputs();
 verifyFrontend(resolve(app, 'src-tauri', config.build.frontendDist));
+const env = { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') };
+// QuickJS compiles C from Cargo OUT_DIR. Rust's remap flags do not cover
+// MSVC __FILE__ in its assertions. Keep the assertions and map their paths.
+// cc-rs watches the per-target flag for rebuilds. Use _CL_ for the quoted
+// path so that paths with spaces do not get split into multiple CFLAGS.
+const archName = { x64: 'x86_64', arm64: 'aarch64', ia32: 'i686' }[process.arch];
+if (process.platform === 'win32' && archName) {
+  const key = 'CFLAGS_' + archName + '_pc_windows_msvc';
+  env[key] = [env[key], '/experimental:deterministic'].filter(Boolean).join(' ');
+  env._CL_ = [env._CL_, '"/pathmap:' + target + '=/target"'].filter(Boolean).join(' ');
+}
 const result = spawnSync(process.execPath, [cli, 'build', ...bundle, ...features, '--', '--locked'], {
-  cwd: app, stdio: 'inherit', windowsHide: true,
-  env: { ...process.env, CARGO_ENCODED_RUSTFLAGS: flags.join('\x1f') },
+  cwd: app, stdio: 'inherit', windowsHide: true, env,
 });
 if (result.error) throw result.error;
 if (result.status !== 0) {
   process.exitCode = result.status ?? 1;
 } else {
-  const target = process.env.CARGO_TARGET_DIR ? resolve(app, process.env.CARGO_TARGET_DIR) : join(app, 'src-tauri', 'target');
   const release = join(target, 'release');
   const bytes = verifyFile(join(release, 'workbench.exe'));
   verifyInputs();

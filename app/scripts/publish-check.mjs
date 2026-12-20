@@ -12,6 +12,15 @@ const git = (...args) => execFileSync('git',['--no-replace-objects',...args],opt
 const head = () => git('rev-parse','HEAD');
 const validId = id => /^[a-f0-9]{40}$/.test(id);
 const approvedAdditions = [
+  // 0.5.0 桌面插件扩展。每份文件都按公开源码检查路径、全文和历史。
+  'app/docs/reference/plugin-extensions.md',
+  'app/scripts/plugin-extension-test.mjs',
+  'app/src-tauri/src/mcp/extensions/mod.rs',
+  'app/src-tauri/src/mcp/extensions/package.rs',
+  'app/src-tauri/src/mcp/extensions/runtime.rs',
+  'app/src-tauri/src/mcp/extensions/settings.rs',
+  'app/src-tauri/src/mcp/extensions/tests.rs',
+  'app/workbench-mcp/src/tools/plugin_port.rs',
   'app/scripts/release-guard.mjs','app/scripts/release-assets.json',
   'app/scripts/publish-check.mjs','app/scripts/release-guard.test.mjs',
   'app/docs/reference/release.md',

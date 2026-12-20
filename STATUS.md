@@ -1,11 +1,18 @@
-# 个人工作台 0.4.0
+# 个人工作台 0.5.0
 
 > status: active
 > updated: 2026-12-20
 
-Windows x64 试用版。默认使用本机个人空间，桌面和本机 stdio MCP 共用一个程序。安装包不含服务器，也不会自动向其他设备发送工作内容。
+Windows x64 桌面版。默认使用本机个人空间，桌面和本机 stdio MCP 共用一个程序。安装包不含服务器，也不会自动向其他设备发送工作内容。
 
 ## 这次更新
+
+- 用户可以在主窗口查看本地插件的权限、使用说明和版本，启用、配置或撤销扩展。更新代码后需要重新核对。
+- 桌面 MCP 提供 45 个工具和 9 个资源模板。已连接的外部 AI 可以从工作台得知已启用的扩展，使用声明的查询和操作。
+- [工作流插件](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v1.0.0)独立发布，支持通用、软件开发、策划设计和调研分析。可新建、复制、编辑流程并指定项目默认值。
+- 0.4.0 用户可以直接升级。请先备份并退出旧版，更新后重新连接外部 AI。原有静态插件和工作记录保留。
+
+## 0.4.0 的功能
 
 - 在设置中可以把多台设备配对到自己的服务器。首次同步先显示预览，确认后再同步。网络中断仍可在本机记录，重新连接后处理待发变更和冲突。
 - 右键或按 Shift+F10，可按当前页的项目、板块与日期新建任务、随手记或待决定。全局页面不沿用之前页面的隐藏筛选。
@@ -15,6 +22,6 @@ Windows x64 试用版。默认使用本机个人空间，桌面和本机 stdio M
 
 ## 升级前
 
-保存编辑，在设置中创建并妥善保管完整备份。退出旧版托盘和使用旧程序的 MCP 客户端，再安装并重新连接。旧版无法直接读取新版数据结构，回退时应使用匹配旧版的升级前备份。未签名的安装包请核对 SHA-256。
+保存编辑，在设置中创建并妥善保管完整备份。退出旧版托盘和使用旧程序的 MCP 客户端，再安装并重新连接。如需回退，请保留匹配旧版的升级前备份。未签名的安装包请核对 SHA-256。
 
-[安装包与校验文件](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.4.0) · [使用说明](README.md) · [自托管](app/docs/reference/self-hosting.md) · [MCP 接口](app/docs/reference/mcp-api.md)
+[安装包与校验文件](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.5.0) · [使用说明](README.md) · [自托管](app/docs/reference/self-hosting.md) · [MCP 接口](app/docs/reference/mcp-api.md)

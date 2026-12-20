@@ -1,4 +1,6 @@
 //! The common tool list, including its access annotations, is defined once.
+mod plugin_port;
+
 use crate::{err, params::*, Business, Host};
 use rmcp::handler::server::wrapper::{Json, Parameters};
 use rmcp::{tool, tool_router, ErrorData as McpError};

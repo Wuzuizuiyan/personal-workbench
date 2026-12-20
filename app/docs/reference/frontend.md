@@ -4,8 +4,8 @@
 > updated: 2026-12-20
 
 > `src-ui/` 是 Tauri 的 `frontendDist`。原生 HTML、CSS 和 JS 由一个主窗口 `index.html` 加载。
-> 0.4.0 沿用待处理优先的布局。主导航为「待决定」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
-> `api.js` 提供 99 个封装，对应 [99 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [42 个 MCP 工具和 7 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
+> 0.5.0 沿用待处理优先的布局。主导航为「待决定」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
+> `api.js` 提供 102 个封装，对应 [102 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [45 个 MCP 工具和 9 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
 > 启动和跨进程数据流见[架构](./architecture.md)。
 
 ---
@@ -52,7 +52,7 @@ src-ui/
 └─ js/
    ├─ util.js          window.U：日期/ISO 周/周期键/转义/toast/DOM 查询 + collapsible/clamp
    ├─ icons.js         window.ICO 公共 SVG 图标字典
-   ├─ api.js           window.api 统一封装 99 个 Tauri 命令
+   ├─ api.js           window.api 统一封装 102 个 Tauri 命令
    ├─ dialog.js        window.Dialog：应用内对话框（form/confirm/prompt；支持 textarea / hint / onReady）
    ├─ revision.js      版本跟踪，独立于 DOM 和 Tauri
    ├─ workspace.js     路由快照、页面模型、请求有效性
@@ -130,7 +130,7 @@ util.js → icons.js → api.js → dialog.js → revision.js
 | **项目** | `views/project.js` | 概览活跃与归档项目，详情查看任务、待决定、随手记与资料。归档内容可回查，概览和详情分别只请求一次资料 | `list_projects`、`list_todos_range`、`list_decisions`、`search_notes`、`get_project_materials` |
 | **待决定** | `views/decisions.js` | 列表与详情联动。默认看待决定，可切到已决定、已放弃或全部，按项目、板块和关键词筛选 | `list_decisions`、`list_decisions_page`、`create_decision`、`resolve_decision`、`drop_decision` |
 | **设置** | `views/settings.js` | 分组导航管理偏好、板块、技能、备份恢复和迁移记录。保留技能审阅和恢复预览两个独立确认流程 | `get_setting`、`set_setting`、`list_board_open_counts`、`reorder_boards` |
-| **插件** | `views/plugin.js` | 从「插件」进入列表，主动选择后加载对应页面。保留本地插件检查与受限 iframe | `list_plugins`、`read_plugin_entry` |
+| **插件** | `views/plugin.js` | 从「插件」进入列表，主动选择后加载对应页面。本地静态页保留受限 iframe，扩展另需核对说明并批准。只读页面保留被动标签，禁止网络资源和脚本 | `list_plugins`、`read_plugin_entry`、`inspect_plugin_extension`、`set_plugin_extension`、`plugin_settings` |
 
 **待决定与来源**　从项目、看板、灵感池进入待决定时沿用项目筛选，从全景等跨项目视图进入时查看全部项目。侧栏角标显示对应范围内可见的待决定数量。搜索时切到全部状态。详情通过 `Capture` 按编号回查来源，结论可单独保存，也可勾选生成未排期任务。放弃时保留理由。外部 AI 调用 `resolve_decision` 时应显式指定 `spawn_todo`，省略时 MCP 默认生成任务。
 
@@ -159,12 +159,12 @@ window.api = (() => {
     try { return await window.__TAURI__.core.invoke(cmd, args); }
     catch (e) { U.toast('操作失败：' + msg); throw e; }
   };
-  return { /* 99 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
+  return { /* 102 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
 })();
 ```
 
 - 参数名必须与 Rust 形参一致（Tauri 按名注入）。`null` 参数照传（Rust 侧 `Option`）。
-- 99 个方法对应 99 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
+- 102 个方法对应 102 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
 - `list_todos_range` 与 `list_decisions` 继续返回数组，分页查询使用对应的 `*_page` 命令。
 - 主窗不再调用 `pi_*` 方法。MCP 与主窗各有独立接口，工具数和命令数分别统计。
 
@@ -210,3 +210,5 @@ WebView2 不支持原生对话框，全部交互走此组件：
 ## 9. 相关文档
 
 - 命令 API：[`commands-api.md`](./commands-api.md) · 数据模型：[`data-model.md`](./data-model.md) · 架构：[`architecture.md`](./architecture.md) · 开发/排错：[`dev-guide.md`](./dev-guide.md)
+
+桌面 0.5.0 起支持 [本机插件扩展](./plugin-extensions.md)。用户核对后，外部客户端能读取插件说明并按已授权范围调用。主窗口提供本地设置表单，外部客户端不能提交。

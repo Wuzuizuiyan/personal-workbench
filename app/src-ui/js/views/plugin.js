@@ -8,8 +8,7 @@
    声明式入口用 sandbox="" + srcdoc，禁用脚本和同源访问。
    无 allow-same-origin → 不透明源，插件内容访问不到宿主 DOM、window.__TAURI__
    （invoke 桥）与宿主本地存储；入口内容只来自本地 plugins 目录（read_plugin_entry
-   只读命令），无远程加载。受控注入方案（解析白名单标签重建 DOM）对本期的
-   「自包含 HTML」清单口径复杂度不成比例，且样式隔离反而更差。
+   只读命令）。可选扩展另经主窗口确认，视图只允许被动标签并禁止网络资源。
    已知限制：宿主 CSP（script-src 'self'）沿承到 srcdoc 文档 → 插件内联脚本 v1
    不执行，插件内容以声明式 HTML/CSS 为限（清单 v1 也只声明 .html 入口）。 */
 window.App.registerView('plugin', (model, App) => {
@@ -161,13 +160,275 @@ window.App.registerView('plugin', (model, App) => {
     empty.appendChild(wrap);
   }
 
+  // Extension pages can contain data from the workbench. Keep the opaque sandbox,
+  // use an inert template, and retain only passive HTML and local styles. No
+  // external links, form actions, SVG, subframes, scripts, or resource requests.
+  function passivePage(source) {
+    const t = document.createElement('template');
+    t.innerHTML = source;
+    const tags = new Set(('main article header footer section div span strong b em i small mark p pre code '
+      + 'dl dt dd ul ol li time br hr blockquote h1 h2 h3 h4 h5 h6 details summary style '
+      + 'table caption thead tbody tfoot tr th td').split(' '));
+    const attributes = new Set(['class', 'lang', 'dir', 'open', 'title', 'tabindex', 'role',
+      'aria-label', 'aria-hidden', 'colspan', 'rowspan', 'datetime']);
+    for (const element of t.content.querySelectorAll('*')) {
+      if (element.namespaceURI !== 'http://www.w3.org/1999/xhtml' || !tags.has(element.localName)) {
+        element.remove();
+        continue;
+      }
+      for (const a of [...element.attributes]) {
+        if (!attributes.has(a.name)) element.removeAttribute(a.name);
+      }
+    }
+    return '<!doctype html><html><head><meta charset="utf-8">'
+      + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">'
+      + '</head><body>' + t.innerHTML + '</body></html>';
+  }
+
+  const rights = {
+    get_todo: '待办详情和备注', list_todos: '待办列表和备注', list_backlog: '未排期待办',
+    list_projects: '项目列表', list_decisions: '决定和背景', list_link_folders: '项目资料分组',
+    list_links: '资料地址和备注', read_report: '报告', 'project-skills': '项目规则索引',
+    'project-skill': '项目规则原文', create_todo: '新建待办', update_todo: '修改待办内容和安排',
+    set_todo_status: '改变待办状态', complete_todo: '完成待办', create_decision: '登记待决定',
+    resolve_decision: '记录决定并可生成待办', write_report_section: '追加报告',
+  };
+  let consentPane = null;
+  function clearConsent() {
+    if (consentPane) consentPane.remove();
+    consentPane = null;
+  }
+
+  function showConsent(s, plugin, preview, isCurrent) {
+    clearConsent();
+    const panel = document.createElement('details');
+    panel.className = 'plug-consent';
+    consentPane = panel;
+    const add = (parent, tag, text) => {
+      const el = document.createElement(tag);
+      el.textContent = text;
+      parent.appendChild(el);
+      return el;
+    };
+    const status = !preview ? '扩展内容无效' : preview.enabled ? '扩展已启用'
+      : preview.changed ? '内容有变，已暂停' : '扩展未启用';
+    panel.dataset.state = preview?.enabled ? 'on' : 'off';
+    const label = add(panel, 'summary', status);
+    add(label, 'span', '查看权限与说明');
+    const body = add(panel, 'div', '');
+    body.className = 'plug-review';
+    s.head.parentNode.insertBefore(panel, s.frame);
+    if (!preview) {
+      add(body, 'p', '扩展未运行。请先检查插件目录和文件，再重新加载。');
+    } else {
+      add(body, 'p', '只有信任来源时才启用。已连接这台工作台的外部客户端将能读取下方说明并调用插件。权限适用于本机工作台的所有项目。');
+      add(body, 'p', '本机目录　' + plugin.dir);
+      if (preview.settings) add(body, 'p', '插件能读取本机保存的设置。仅在这里提交表单时保存，设置不会随工作台同步。');
+      if (preview.hint) {
+        const hint = add(body, 'p', '');
+        add(hint, 'b', '交给客户端的入口提示');
+        add(hint, 'span', preview.hint);
+      }
+      const list = (name, items) => {
+        const group = add(body, 'p', '');
+        add(group, 'b', name);
+        add(group, 'span', items.map(k => rights[k] || k).join('、') || '无');
+      };
+      list('可读取', preview.read);
+      list('可写入', preview.write);
+      add(body, 'p', preview.write.length
+        ? '打开页面只允许读取。外部客户端发起写入时，工作台不会逐次弹窗。停用后，已写入的记录会保留。'
+        : '此版本没有申请写入权限。停用后，将撤下插件操作和说明。');
+      const actions = add(body, 'details', '');
+      add(actions, 'summary', '操作清单和技术权限');
+      for (const a of preview.actions) add(actions, 'p', (a.write ? '写入' : '查询') + ' · ' + a.name + '　' + a.description);
+      add(actions, 'pre', '读取　' + preview.read.join(' / ') + '\n写入　' + preview.write.join(' / ')
+        + '\n版本指纹　' + preview.fingerprint);
+      const guide = add(body, 'details', '');
+      add(guide, 'summary', '发给外部 Agent 的完整说明');
+      add(guide, 'pre', preview.guide);
+    }
+    const enable = !!preview && !preview.enabled;
+    const toggle = add(body, 'button', enable ? '核对并启用扩展' : '撤销本机授权');
+    toggle.className = enable ? 'btn primary sm' : 'btn sm';
+    toggle.type = 'button';
+    const current = () => isCurrent() && model.active() && consentPane === panel
+      && model.data.id === plugin.id && App.catalog.plugins.includes(plugin);
+    toggle.onclick = async () => {
+      if (toggle.disabled || !current()) return;
+      toggle.disabled = true;
+      try {
+        const ok = await Dialog.confirm({
+          title: (enable ? '启用' : '停用') + '「' + plugin.title + '」的扩展？',
+          message: enable
+            ? (preview.write.length
+              ? '外部客户端可通过这个插件读取和修改本机工作台记录，写入时不会逐次询问。确认信任此版本及所列权限后再启用。'
+              : '外部客户端可以读取插件说明，并按所列权限查询本机工作台。确认信任此版本后再启用。')
+            : '工作台将撤下此插件的操作和说明。插件文件和已写入的资料都会保留。',
+          okText: enable ? '启用此版本' : '确认停用',
+        });
+        if (!ok || !current()) return;
+        await api.setPluginExtension(plugin.id, preview?.fingerprint || '', enable);
+        if (!current()) return;
+        s.frame.removeAttribute('srcdoc');
+        s.frame.style.display = 'none';
+        await App.refreshCurrentView();
+      } catch { /* api provides feedback, an outdated preview must be reloaded */ }
+      finally { toggle.disabled = false; }
+    };
+  }
+
+  // The extension supplies text, field values and action identifiers. Host
+  // controls own the submit event. No HTML or commands cross this boundary.
+  let panelRoot, navigation, selectedTab, tabOwner, editor;
+  function add(parent, tag, text, cls = '') {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = String(text);
+    parent.appendChild(node);
+    return node;
+  }
+  function button(parent, label, fn, cls = 'btn sm') {
+    const node = add(parent, 'button', label, cls);
+    node.type = 'button';
+    node.onclick = fn;
+    return node;
+  }
+  function removePanel() {
+    panelRoot?.remove();
+    navigation?.remove();
+    panelRoot = navigation = null;
+  }
+  function editSettings(p, preview, revision, spec) {
+    if (editor || !spec.id) return;
+    const dialog = editor = add(document.body, 'dialog', null, 'plug-editor');
+    dialog.onclose = () => { dialog.remove(); editor = null; };
+    const form = add(dialog, 'form');
+    const title = add(form, 'header');
+    add(title, 'small', p.title + '  /  本机设置');
+    add(title, 'h2', spec.title || spec.label);
+    if (spec.help) add(title, 'p', spec.help);
+    const body = add(form, 'div', null, 'plug-fields');
+    const controls = new Map();
+    for (const f of spec.fields || []) {
+      const label = add(body, 'label');
+      add(label, 'span', f.label);
+      const input = add(label, ['select', 'textarea'].includes(f.type) ? f.type : 'input');
+      if (f.type === 'select') {
+        for (const o of f.options || []) add(input, 'option', o.label).value = o.value;
+      } else {
+        input.maxLength = Math.min(16000, Number(f.max) || 1000);
+        if (f.type === 'textarea') input.rows = Math.min(10, Number(f.rows) || 3);
+        input.placeholder = f.placeholder || '';
+      }
+      input.value = f.value ?? '';
+      input.required = !!f.required;
+      if (f.help) add(label, 'small', f.help);
+      controls.set(f.key, input);
+    }
+    const feedback = add(form, 'div', '', 'plug-error');
+    feedback.setAttribute('role', 'alert');
+    const foot = add(form, 'footer');
+    const cancel = button(foot, controls.size ? '取消' : '关闭', () => dialog.close(), 'btn');
+    if (controls.size) {
+      const save = add(foot, 'button', spec.save || '保存设置', 'btn primary');
+      save.type = 'submit';
+      const current = () => model.active() && model.data.id === p.id && dialog.open;
+      dialog.oncancel = e => { if (save.disabled) e.preventDefault(); };
+      form.onsubmit = async e => {
+        e.preventDefault();
+        if (!current() || save.disabled) return;
+        const values = Object.fromEntries([...controls].map(([k, input]) => [k, input.value]));
+        save.disabled = cancel.disabled = true;
+        try {
+          await api.pluginSettings(p.id, preview.fingerprint, revision, { id: spec.id, values });
+          if (!current()) return;
+          dialog.close();
+          U.toast('本机设置已保存');
+          await App.refreshCurrentView();
+        } catch (e) {
+          feedback.textContent = String(e.message || e).replace(/^.*?扩展执行失败 · (Error: )?/, '');
+        } finally { save.disabled = cancel.disabled = false; }
+      };
+    } else form.onsubmit = ev => ev.preventDefault();
+    dialog.showModal();
+  }
+
+  function showPanel(s, p, preview, { panel, revision }) {
+    const tabs = Array.isArray(panel.tabs) ? panel.tabs.slice(0, 8) : [];
+    if (!tabs.length) throw Error('配置缺少分组');
+    if (tabOwner !== p.id || ![...tabs.map(t => t.id), '@view'].includes(selectedTab)) {
+      tabOwner = p.id;
+      selectedTab = tabs[0].id;
+    }
+    navigation = document.createElement('nav');
+    navigation.className = 'plug-tabs';
+    navigation.setAttribute('aria-label', '插件分区');
+    s.head.parentNode.insertBefore(navigation, s.frame);
+    for (const tab of [...tabs, {id:'@view', label:panel.viewLabel || '详情'}]) {
+      const b = button(navigation, tab.label, async () => {
+        if (selectedTab === tab.id) return;
+        selectedTab = tab.id;
+        await App.refreshCurrentView();
+      }, 'plug-tab');
+      if (tab.id === selectedTab) b.setAttribute('aria-current', 'page');
+    }
+    if (selectedTab === '@view') return false;
+    const current = tabs.find(t => t.id === selectedTab);
+    const wrap = panelRoot = document.createElement('div');
+    wrap.className = 'plug-options';
+    s.head.parentNode.insertBefore(wrap, s.frame);
+    const actions = (parent, list) => {
+      if (!list?.length) return;
+      const group = add(parent, 'div', null, 'plug-actions');
+      for (const spec of list) button(group, spec.label, () => editSettings(p, preview, revision, spec),
+        spec.primary ? 'btn primary sm' : 'btn sm');
+    };
+    for (const section of current.groups) {
+      const block = add(wrap, 'section', null, section.featured ? 'plug-feature' : '');
+      const head = add(block, 'header');
+      const text = add(head, 'div');
+      if (section.caption) add(text, 'small', section.caption);
+      add(text, 'h2', section.title);
+      if (section.info) add(text, 'p', section.info);
+      actions(head, section.actions);
+      for (const [i, item] of (section.items || []).entries()) {
+        const row = add(block, 'div', null, 'plug-option');
+        add(row, 'small', String(i + 1).padStart(2, '0'), 'plug-num');
+        const area = add(row, 'div', null, 'plug-desc');
+        const line = add(area, 'div');
+        add(line, 'strong', item.title);
+        if (item.badge) add(line, 'span', item.badge, 'pill');
+        if (item.info) add(area, 'p', item.info);
+        if (item.details?.length) {
+          const details = add(area, 'details');
+          add(details, 'summary', item.detailLabel || '查看详情');
+          const list = add(details, 'ol');
+          for (const s of item.details) add(list, 'li', s);
+        }
+        actions(row, item.actions);
+      }
+    }
+    if (current.note) add(wrap, 'p', current.note, 'plug-tip');
+    return true;
+  }
+
+  function themePage(html) {
+    const computed = getComputedStyle(document.documentElement);
+    const props = ['bg','surface','surface2','t1','t2','t3','accent','on-accent','success','danger','sand','warning','line','line2','r-lg','r-sm','font-sans','wash'];
+    const vars = props.map(k => '--wb-' + k + ':' + computed.getPropertyValue('--' + k)).join(';');
+    return html.replace('</head>', () => '<style>:root{'+vars+'}</style></head>');
+  }
+
   async function render(isCurrent = model.begin()) {
     const s = ensureShell();
     if (!s) return false;
+    removePanel();
     const plugins = App.catalog.plugins || [];
     const p = plugins.find((x) => x.id === model.data.id);
     // 标题、来源目录和正文必须属于同一份清单。换插件时不能沿用旧 iframe。
-    if (!p || p !== displayedPlugin) {
+    clearConsent();
+    if (!p || p !== displayedPlugin || p.has_extension) {
       displayedPlugin = null;
       s.frame.style.display = 'none';
       if (s.frame.removeAttribute) s.frame.removeAttribute('srcdoc');
@@ -188,20 +449,46 @@ window.App.registerView('plugin', (model, App) => {
     }
     s.name.textContent = p.title;
     s.version.textContent = 'v' + p.version;
-    s.src.textContent = p.dir;
+    s.src.textContent = p.has_extension ? '本机插件' : p.dir;
     s.src.title = p.dir;
-    // 读取失败：api 层 toast + 重抛 → app.js runViewRender 挂视图错误块（可重试）
+    let preview = null;
+    if (p.has_extension) {
+      try {
+        preview = await api.inspectPluginExtension(p.id);
+      } catch { /* A broken update leaves a way to revoke the previous grant. */ }
+      if (!isCurrent() || model.data.id !== p.id || !App.catalog.plugins.includes(p)) return false;
+      showConsent(s, p, preview, isCurrent);
+    }
+    if (preview?.enabled && preview.settings) {
+      try {
+        const reply = await api.pluginSettings(p.id, preview.fingerprint);
+        if (!isCurrent() || p !== App.catalog.plugins.find(x => x.id === p.id)) return false;
+        if (showPanel(s, p, preview, reply)) {
+          s.empty.style.display = 'none';
+          s.head.style.display = '';
+          displayedPlugin = p;
+          return true;
+        }
+      } catch (error) {
+        if (!isCurrent()) return false;
+        removePanel();
+        U.toast('未能载入配置，保留原设置。' + String(error.message || error));
+      }
+    }
+    // 静态插件读取失败时沿用通用重试入口。扩展页失败时保留上方授权控制。
     let html;
     try {
-      html = await api.readPluginEntry(p.id);
+      html = await api.readPluginEntry(p.id, preview?.enabled ? preview.fingerprint : null);
     } catch (err) {
       if (!isCurrent()) return false; // 旧插件请求失败不得覆盖新页面
-      throw err;
+      if (!p.has_extension) throw err;
+      // A broken extension must never hide the permissions or the revoke button.
+      html = '<p>插件页面加载失败。请核对扩展文件后重新加载，或在上方撤销授权。</p>';
     }
     if (!isCurrent() || model.data.id !== p.id || !App.catalog.plugins.includes(p)) return false;
     s.empty.style.display = 'none';
     s.head.style.display = '';
-    s.frame.srcdoc = html;
+    s.frame.srcdoc = p.has_extension ? themePage(passivePage(html)) : html;
     displayedPlugin = p;
     s.frame.style.display = '';
     return true;
