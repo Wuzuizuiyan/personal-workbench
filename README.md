@@ -1,15 +1,15 @@
 # 个人工作台
 
 > status: active
-> updated: 2026-12-20
+> updated: 2026-12-21
 
 **把今天要做的事、还没想定的问题和已经做过的选择留在同一个地方。** 这是一款 Windows 本地桌面应用，面向独立游戏开发者和需要在多个项目间切换的个人。
 
 ![铅印风格的全景页，展示截止提醒、上次的工作和今天的任务](./app/docs/design/decisions-20261218/press.png)
 
-## 0.7.0 桌面版
+## 0.7.1 桌面版
 
-[下载 Windows x64 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.7.0) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
+[下载 Windows x64 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.7.1) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
 
 个人工作可直接使用。把决定关联到正在做的任务，或给它一个明确的下一步。加入团队后，可以从项目里认领工作，回到全景和个人待办一起处理。
 
@@ -21,6 +21,17 @@
 | [插件开发包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/plugin-author-kit-v0.6.0) | 根据公开接口制作带数据、表单和操作的独立插件，无需编译桌面程序 |
 
 在「插件」中打开目录，解压需要的插件，重新加载并核对权限后启用。更换版本需要本人再次确认。客户端决定是否以及怎样调用外部 Agent。工作台不会启动模型，也不会改动客户端配置。
+
+### 0.7.1 新增团队接入操作
+
+可以请已连接工作台的 AI 查看这台电脑的团队登录是否过期，或申请打开团队页。升级后重新连接个人 MCP，在 `list_desktop_operations` 中核对 [两项操作](./app/docs/reference/mcp-api.md)。
+
+| 想做的事 | 调用方式 | 接下来 |
+| --- | --- | --- |
+| 查询登录及期限 | `desktop_query({"action":"team_connection"})` | 只读本机记录，联网状态请到团队页核实 |
+| 申请打开团队页 | `desktop_action({"action":"open_team"})` | 每次由你在主窗口确认。可选的 `params.server` 仅接受 HTTPS 根地址，只预填未登录时的空白栏 |
+
+项目读写需本人另行授权，详见[团队资料和 AI 委托](./app/docs/reference/team-materials.md)。工作流 2.2.1 仍是独立可选插件，无需为这次升级重新安装。
 
 ## 团队项目
 
@@ -45,7 +56,7 @@
 ## 安装与升级
 
 - Windows x64 用户可以从 [Releases](https://github.com/Wuzuizuiyan/personal-workbench/releases) 下载安装包。首次安装无需配置模型或密钥。桌面程序使用 WebView2，系统缺少该组件时安装引导程序可能需要联网。
-- 从旧版升级前，在设置中创建完整备份并保存未提交的编辑，再从托盘选择「退出」。先断开正在使用旧程序的 MCP 客户端，安装后重新连接。首次打开会升级本机数据结构，回退需要升级前的备份。
+- 从旧版升级前，在设置中创建完整备份并保存未提交的编辑，再从托盘选择「退出」。先断开正在使用旧程序的 MCP 客户端，安装后重新连接。从 0.7.0 升级沿用原数据结构。从更早版本升级会更新本机数据结构，回退需使用升级前的备份。
 - 程序使用本机个人空间。旧版助理入口和派发功能已移除，历史数据保留在原空间及完整备份中。备份包含工作内容，请妥善保管。
 - 关闭窗口后程序会驻留托盘。登录启动与最小化方式可以在「设置 → 常用 → 偏好」中分别设定。
 
