@@ -503,6 +503,9 @@ async fn adopted_scope_is_checked_before_delivery() -> Result<()> {
     let record = &first["quality"]["checkpoints"][0];
     assert_eq!(record["passed"], false);
     assert_eq!(record["checks"][0]["missing"], json!(["版本"]));
+    let gap = &first["quality"]["pending"][0];
+    assert_eq!(gap["reason"], "检查尚有遗漏");
+    assert_eq!(gap["missing"], json!(["版本"]));
     let deny = f.workflow("check", &task, action(&first), false).await?;
     assert_eq!(deny["allowed"], false);
     assert!(f

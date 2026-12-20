@@ -126,7 +126,7 @@ export async function qualityView(record,view,current,base=snapshot(record)){
     const c=e.checkpoint;
     const valid=c.scope===scope&&c.checks.every(s=>s.exempt||state.items.find(r=>r.change_id===s.change_id)?.active);
     const overlaps=c.checks.some(s=>s.covered.some(x=>narrowed.get(JSON.stringify([s.change_id,x.item]))>i));
-    const fresh=c.passed&&valid&&!overlaps&&i>latest&&(ended||c.basis===basis);
+    const fresh=valid&&!overlaps&&i>latest&&(ended||c.basis===basis);
     state.checkpoints.push({...c,revision:i+1,actor:e.actor,at:e.at,valid,fresh});
   }
   actionRecords(state.checkpoints,record,effective);
