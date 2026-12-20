@@ -73,6 +73,11 @@ window.RunList = (() => {
   function evidence(run,details){
     return run.provider==='plugin/workflow'?(details.evidence||[]).filter(s=>!s.startsWith('wbq1:')):details.evidence;
   }
+  function localTime(at){
+    if(!at||!/(Z|[+-]\d\d:\d\d)$/i.test(at))return at;
+    const d=new Date(at);
+    return Number.isNaN(d.getTime())?at:d.toLocaleString('sv-SE',{hour12:false});
+  }
   function auditPanel(parent,run){
     const out=fold(parent,'这次用了哪些经验 · 任务审计');
     const panel=out.parentNode;
@@ -89,15 +94,15 @@ window.RunList = (() => {
           return;
         }
         out.replaceChildren();
-        const q=a.task_quality;
+        const prior=a.task_run_id&&a.task_run_id!==run.run_id;
+        const q=prior?a.requested_quality:a.task_quality;
         const missing=Object.values(a.dimensions).filter(g=>g.status==='insufficient').map(g=>g.label);
-        const summary=[q?.items?.length?'带入 '+q.items.length+' 项':q?.status==='none'?'已查，未命中':'开工依据不足',
-          a.violations_total?'已知违规 '+a.violations_total+' 次':'未记录违规',
-          missing.length?missing.length+' 项证据不足':'',a.retrospective?.state==='saved'?'复盘已回传':
+        const summary=[prior?'所选历史执行':'',q?.items?.length?'带入 '+q.items.length+' 项':q?.status==='none'?'已查，未命中':'开工依据不足',
+          a.retrospective?.state==='saved'?'复盘已回传':
             a.retrospective?'复盘待核对':''].filter(Boolean);
         out.append(node('strong','',summary.join(' · ')));
-        if(a.task_run_id!==run.run_id)field(out,'当前执行',a.task_run_id);
-        field(out,'待核对',[...(a.gaps||[]),...(q?.note?[q.note]:[])]);
+        if(prior)field(out,'本次结果',a.requested_run?.result||run.summary);
+        field(out,'待核对',q?.note);
         for(const item of q?.items||[]){
           const b=fold(out,item.subject+' · v'+item.version);
           field(b,'适用',item.scope);
@@ -107,7 +112,7 @@ window.RunList = (() => {
             const s=c.checks.find(x=>x.change_id===item.change_id);
             if(!s)continue;
             const origin=({user:'用户纠正',self:'自行修正',first:'首次',unknown:'来源未知'})[c.origin];
-            field(b,'事件 '+c.revision,[c.at+' · '+origin+' · '+(c.timing==='after'?'事后补记':'事前检查'),c.proposal,
+            field(b,'事件 '+c.revision,[localTime(c.at)+' · '+origin+' · '+(c.timing==='after'?'事后补记':'事前检查'),c.proposal,
               ...s.covered.map(x=>x.item+' · '+x.evidence),...s.exceptions.map(x=>'本次排除 '+x.item+' · '+x.source),
               ...s.missing.map(x=>'缺少 '+x)]);
             const event=c.action_record;
@@ -124,17 +129,22 @@ window.RunList = (() => {
           }),result);
           result.className='run-audit-text';
         }
+        const full=prior?fold(out,'整项任务的最新审计 · 含后续执行'):out;
+        if(prior)field(full,'最新结果',a.result||'暂无交付');
+        field(full,'任务审计',[a.violations_total?'已知违规 '+a.violations_total+' 次':'未记录违规',
+          missing.length?missing.length+' 项证据不足':''].filter(Boolean).join(' · '));
+        field(full,'待核对',a.gaps);
         const status={observed:'有记录',insufficient:'证据不足',violation:'有违规记录'};
         for(const key of ['understanding','boundary','execution','verification','learning']){
           const g=a.dimensions[key];
-          const b=fold(out,g.label+' · '+status[g.status]);
+          const b=fold(full,g.label+' · '+status[g.status]);
           for(const r of [...g.violations,...g.evidence]){
             field(b,r.feedback_revision?'反馈 '+r.feedback_revision:'事件 '+r.revision,[r.text,r.patch,
-              [r.actor,r.at,r.run_id].filter(Boolean).join(' · ')].filter(Boolean));
+              [r.actor,localTime(r.at),r.run_id].filter(Boolean).join(' · ')].filter(Boolean));
           }
           if(!b.childElementCount)b.textContent='没有可核实的记录';
         }
-        const doc=fold(out,'查阅与导出原审计');
+        const doc=fold(full,'查阅与导出原审计');
         doc.append(node('pre','run-audit-text',a.markdown));
         const copy=button('复制 Markdown',async()=>{
           try{await navigator.clipboard.writeText(a.markdown);copy.textContent='已复制';}
