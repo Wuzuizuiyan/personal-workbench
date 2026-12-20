@@ -22,6 +22,7 @@ const TABLES: &[&str] = &[
     "todos",
     "quick_notes",
     "decisions",
+    "decision_followups",
     "projects",
     "link_folders",
     "links",

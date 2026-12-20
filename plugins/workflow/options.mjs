@@ -41,7 +41,7 @@ function describe(flows, settings, projects) {
       action('default','切换默认','选择默认工作流',[choice('profile','新任务默认采用',default_profile,pick)],scope,true),
       action('collaboration',team==='solo'?'分工 · 单人自查':'分工 · 优先协作','选择新工作的分工方式',[
         choice('mode','默认方式',team,[{label:'优先分工，简单工作可自查',value:'auto'},{label:'单人工作并自查',value:'solo'}])
-      ],'优先协作时，协调者把握方向，获准的外部客户端可分派不同参与者实现、测试、验收。此处不授予权限，也不会启动模型。'+scope)
+      ],'优先协作时，主会话整合交付，获准的外部客户端可分派不同参与者设计实现、测试、独立验收。验收按完整目标核对，已充分的证据无需复跑。此处不授予权限，也不会启动模型。'+scope)
     ]},
     {title:'可用流程 · '+profiles.length,info:'展开查看核对问题。复制已有流程，可以保留原版再调整。',actions:[edit()],
       items:profiles.map(p=>({title:p.name,info:p.focus,badge:p.id===default_profile?'默认':'',
@@ -65,7 +65,7 @@ function describe(flows, settings, projects) {
         '保存后优先采用这里的选择。全部恢复为默认时继续使用已批准的项目偏好（如有）。')]};
   });
   return {viewLabel:'工作进展',tabs:[
-    {id:'profiles',label:'工作流库',groups,note:'工作台提供规则和记录，外部 AI 决定如何执行。'+scope},
+    {id:'profiles',label:'工作流库',groups,note:'较大或要求先对齐的工作用 stage=align。先复述再停下，获准后推进。实际派发由外部 AI 客户端负责。'+scope},
     {id:'projects',label:'项目设置',groups:[{title:'按项目指定工作流',info:items.length?
       '没有本机单独设置时，先采用已批准的项目偏好，其余项目跟随默认。':'在工作台创建项目后，即可为它指定流程。',items}],note:scope}
   ]};

@@ -466,13 +466,13 @@ impl<H: Host> Business<H> {
     }
 
     #[tool(
-        description = "读取待决定项（悬置/已决定/已放弃；可按项目过滤、按关键词检索）",
+        description = "按项目、状态或关键词读取待决定。followup_supported 表示可记录去向，followup 给出关联行动现状，hold 给出暂留条件。",
         annotations(read_only_hint = true)
     )]
     async fn list_decisions(
         &self,
         Parameters(p): Parameters<ListDecisionsParams>,
-    ) -> Result<Json<ItemsPage<model::Decision>>, McpError> {
+    ) -> Result<Json<DecisionList>, McpError> {
         let c = self.host.access()?;
         let page = decisions::list(
             &c,
@@ -481,9 +481,10 @@ impl<H: Host> Business<H> {
             p.keyword.as_deref(),
         )
         .map_err(err)?;
-        Ok(Json(ItemsPage {
+        Ok(Json(DecisionList {
             items: page.items,
             truncated: page.truncated,
+            followup_supported: true,
         }))
     }
 
@@ -513,7 +514,7 @@ impl<H: Host> Business<H> {
     }
 
     #[tool(
-        description = "做出决定，默认生成未排期待办并返回 spawned_todo_id，可传 todo_title。只记录结论请传 spawn_todo=false",
+        description = "落定传 resolution 和 followup。旧调用省略 followup 时默认生成未排期待办。显式 task 可用 todo_id 或 spawn_todo=true 加 todo_title。暂留、恢复、复验只传 id 和 update，不能代本人登记启用规则。",
         annotations(read_only_hint = false)
     )]
     async fn resolve_decision(
@@ -521,15 +522,21 @@ impl<H: Host> Business<H> {
         Parameters(p): Parameters<ResolveDecisionParams>,
     ) -> Result<Json<decisions::ResolvedDecision>, McpError> {
         let c = self.host.access()?;
-        let d = decisions::resolve_with_todo_title(
+        let settling = p.update.is_none();
+        let d = decisions::submit(
             &self.host.context(&c),
             &p.id,
-            &p.resolution,
-            p.spawn_todo.unwrap_or(true),
-            p.todo_title.as_deref(),
+            decisions::DecisionAction {
+                resolution: p.resolution,
+                spawn_todo: p.spawn_todo,
+                todo_title: p.todo_title,
+                followup: p.followup,
+                update: p.update,
+            },
+            decisions::EntryPoint::Mcp,
         )
         .map_err(err)?;
-        if let Some(date) = &d.decision.decided_date {
+        if let Some(date) = d.decision.decided_date.as_ref().filter(|_| settling) {
             self.host.refresh(&c, ReportChange::Date(date));
         }
         Ok(Json(d))
@@ -575,7 +582,7 @@ impl<H: Host> Business<H> {
 
     /// 三态切换（与 GUI 看板拖列同入口）：done 同步写 done_at，反向改回清除
     #[tool(
-        description = "待办三态切换：todo | doing | done；done 同步写 done_at，改回清除（与 GUI 看板同口径）",
+        description = "待办三态切换 todo | doing | done。done 同步写 done_at，改回清除。可传 get_todo 返回的完整 expected 快照，防止覆盖其他人的更改。",
         annotations(read_only_hint = false)
     )]
     async fn set_todo_status(
@@ -585,7 +592,7 @@ impl<H: Host> Business<H> {
         let c = self.host.access()?;
         let change = todos::StatusChange::Column(&p.status);
         let (before, t) =
-            todos::transition(&self.host.context(&c), &p.id, None, change).map_err(err)?;
+            todos::transition(&self.host.context(&c), &p.id, p.expected.as_ref(), change).map_err(err)?;
         self.host.refresh(
             &c,
             ReportChange::Todo {

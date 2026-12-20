@@ -5,6 +5,11 @@ use crate::db;
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
+mod followup;
+#[cfg(test)]
+mod followup_tests;
+pub use followup::{submit, DecisionAction, EntryPoint, FollowupInput, FollowupUpdate};
+
 pub const PENDING: &str = "pending";
 pub const DECIDED: &str = "decided";
 pub const DROPPED: &str = "dropped";
@@ -40,6 +45,7 @@ pub struct NewDecision {
 }
 
 fn row_to_decision(r: &rusqlite::Row) -> rusqlite::Result<Decision> {
+    let (followup, hold) = followup::projection(r)?;
     Ok(Decision {
         id: r.get("id")?,
         board_id: r.get("board_id")?,
@@ -53,6 +59,9 @@ fn row_to_decision(r: &rusqlite::Row) -> rusqlite::Result<Decision> {
         source_ref: r.get("source_ref")?,
         created_date: r.get("created_date")?,
         decided_date: r.get("decided_date")?,
+        followup_revision: r.get("followup_revision")?,
+        followup,
+        hold,
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
     })
@@ -60,7 +69,7 @@ fn row_to_decision(r: &rusqlite::Row) -> rusqlite::Result<Decision> {
 
 pub fn get(conn: &Connection, id: &str) -> anyhow::Result<Decision> {
     conn.query_row(
-        "SELECT * FROM decisions WHERE id=?1 AND deleted=0",
+        &format!("{} WHERE id=?1 AND deleted=0", followup::SELECT),
         [id],
         row_to_decision,
     )
@@ -131,6 +140,29 @@ fn insert(
     }
     let source_kind = resolve_source_kind(input)?;
     let source_ref = resolve_source_ref(input, &source_kind);
+    // A retry after an interrupted immediate answer must find the exact
+    // original question. Never deduplicate ordinary entries merely by title.
+    if source_kind == "session" && input.source_note_id.is_none() {
+        if let Some(run) = source_ref.as_deref().and_then(|s| s.strip_prefix("工作流即时 ")) {
+            let valid: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM work_runs WHERE id=?1 AND project_id=?2)",
+                rusqlite::params![run, project_id], |r| r.get(0),
+            )?;
+            if !valid {
+                return Err(super::validation("即时决定需要本项目的原执行编号"));
+            }
+            let prior: Option<String> = conn.query_row(
+                "SELECT id FROM decisions WHERE deleted=0 AND source_kind='session'
+                 AND source_note_id IS NULL AND source_ref=?1 AND project_id=?2
+                 AND title=?3 AND context=?4 AND board_id IS ?5 ORDER BY created_at,id LIMIT 1",
+                rusqlite::params![source_ref, project_id, title, input.context.as_deref().unwrap_or(""), board_id],
+                |r| r.get(0),
+            ).optional()?;
+            if let Some(id) = prior {
+                return get(conn, &id);
+            }
+        }
+    }
     // 同源幂等：同一随手记已有未删除决定时拒绝，
     // create 与 from_note 两条写入路径同守卫，防重复转化刷出多条同源 pending
     if let Some(nid) = &input.source_note_id {
@@ -204,7 +236,7 @@ fn ensure_pending(d: &Decision) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 只在本次落定的响应中提供新待办的准确 id。平铺原字段，列表与备份仍为 Decision。
+/// 派生行动时返回原任务编号，显式去向的精确重试也沿用该编号。
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 pub struct ResolvedDecision {
     #[serde(flatten)]
@@ -231,6 +263,17 @@ pub fn resolve_with_todo_title(
     spawn_todo: bool,
     todo_title: Option<&str>,
 ) -> anyhow::Result<ResolvedDecision> {
+    resolve_action(conn, id, resolution, spawn_todo, todo_title, None)
+}
+
+fn resolve_action(
+    conn: &db::Context<'_>,
+    id: &str,
+    resolution: &str,
+    spawn_todo: bool,
+    todo_title: Option<&str>,
+    followup: Option<FollowupInput>,
+) -> anyhow::Result<ResolvedDecision> {
     let resolution = resolution.trim();
     if resolution.is_empty() {
         return Err(super::validation("结论不能为空"));
@@ -244,11 +287,28 @@ pub fn resolve_with_todo_title(
             return Err(super::validation("行动标题需为 1–200 个字符"));
         }
     }
+    let route = followup::Route::new(followup, spawn_todo, todo_title)?;
     // 可组合事务：独立调用 = BEGIN IMMEDIATE；被 Pi 宿主外层事务包裹时 = SAVEPOINT。
     // 先取得写锁再读状态，避免桌面与 MCP 同时看见 pending，重复派生待办。
     conn.write(|tx| {
         let d = get(tx, id)?;
+        if d.status == DECIDED && route.explicit() {
+            return route.retry(tx, d, resolution, spawn_todo);
+        }
         ensure_pending(&d)?;
+        route.validate_target(tx, &d)?;
+        if route.explicit() && spawn_todo {
+            let title = todo_title.filter(|title| *title != d.title.trim())
+                .ok_or_else(|| super::validation("请另填行动标题，不能直接沿用原问题"))?;
+            let duplicate: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM todos WHERE deleted=0 AND done=0
+                 AND project_id IS ?1 AND TRIM(title)=?2)",
+                rusqlite::params![d.project_id, title], |r| r.get(0),
+            )?;
+            if duplicate {
+                return Err(super::validation("本项目已有同名未完成任务，请核对并提供准确的 todo_id"));
+            }
+        }
         tx.execute(
             "UPDATE decisions SET status='decided', resolution=?2, decided_date=?3, updated_at=?4 WHERE id=?1",
             rusqlite::params![id, resolution, conn.today(), conn.now_ts()],
@@ -280,6 +340,7 @@ pub fn resolve_with_todo_title(
         } else {
             None
         };
+        route.record(tx, id, spawned_todo_id.as_deref())?;
         Ok(ResolvedDecision { decision: get(tx, id)?, spawned_todo_id })
     })
 }
@@ -335,7 +396,7 @@ pub fn list(
     project_id: Option<&str>,
     keyword: Option<&str>,
 ) -> anyhow::Result<super::ListPage<Decision>> {
-    let mut sql = String::from("SELECT * FROM decisions WHERE deleted=0");
+    let mut sql = format!("{} WHERE deleted=0", followup::SELECT);
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
     match status {
         Some(s @ (PENDING | DECIDED | DROPPED)) => sql.push_str(&format!(" AND status='{s}'")),

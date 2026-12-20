@@ -1,7 +1,7 @@
 //! Wire types shared by both MCP hosts.
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
-use workbench_core::domain::model;
+use workbench_core::domain::{decisions, model};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DateParam {
@@ -236,16 +236,29 @@ pub struct CreateDecisionParams {
     pub source_ref: Option<String>,
 }
 
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct DecisionList {
+    pub items: Vec<model::Decision>,
+    pub truncated: bool,
+    /// 无须创建试验数据即可判断当前连接是否支持决定去向和核实。
+    pub followup_supported: bool,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ResolveDecisionParams {
     /// 待决定 id
     pub id: String,
-    /// 结论
-    pub resolution: String,
-    /// 是否同时生成 backlog 待办（默认 true）
+    /// 落定时必填。仅更新暂留或复验时请省略。
+    pub resolution: Option<String>,
+    /// 省略 followup 的旧调用默认生成未排期待办。显式去向时默认不生成。
     pub spawn_todo: Option<bool>,
-    /// 行动标题。仅生成待办时可传，去除首尾空白后 1–200 字符，省略时沿用原问题标题
+    /// 仅生成待办时可传，去除首尾空白后 1–200 字符。显式 task 派生必填，须与原问题及本项目未完成任务标题不同。旧调用省略时沿用原问题。
     pub todo_title: Option<String>,
+    /// record 留据，current 改变已有工作，task 关联或派生行动，rule 登记规则修订来源。
+    pub followup: Option<decisions::FollowupInput>,
+    /// 仅传 id 和 update。defer 暂留，resume 恢复，verify 核实。expected_revision 取 followup_revision。
+    pub update: Option<decisions::FollowupUpdate>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -348,6 +361,8 @@ pub struct SetTodoStatusParams {
     pub id: String,
     /// 目标状态：todo | doing | done（done 同步写 done_at，与 GUI 三态看板同口径）
     pub status: String,
+    /// 可传 get_todo 返回的完整快照。状态已达到目标时只回读，其他并发变化请先核对。
+    pub expected: Option<model::Todo>,
 }
 
 /// 列表类工具的返回包装（结构化输出合规，2026-10-14）：MCP 规范与严格客户端
@@ -367,4 +382,22 @@ pub struct Items<T> {
 pub struct ItemsPage<T> {
     pub items: Vec<T>,
     pub truncated: bool,
+}
+
+#[cfg(test)]
+mod decision_contract {
+    use super::*;
+    use rmcp::serde_json::{from_value, json};
+
+    #[test]
+    fn reject_misspelled_routes_without_exposing_desktop_activation() {
+        let decode = from_value::<ResolveDecisionParams>;
+        assert!(decode(json!({"id":"d","resolution":"ok"})).is_ok());
+        assert!(decode(json!({"id":"d","resolution":"ok","follow_up":{"kind":"record"}})).is_err());
+        assert!(decode(json!({"id":"d","resolution":"ok","followup":{"kind":"record","todo_id":"t"}})).is_err());
+        assert!(decode(json!({"id":"d","update":{"op":"resume","expected_revision":1},"caller":"main"})).is_err());
+        let schema = json!(schemars::schema_for!(ResolveDecisionParams)).to_string();
+        assert!(schema.contains("defer") && schema.contains("verify") && schema.contains("resume"));
+        assert!(!schema.contains("activate_rule"));
+    }
 }

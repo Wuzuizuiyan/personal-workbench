@@ -2,7 +2,7 @@
 import {decode,digest,encode,isWork,keys,outside,relative,requireThat,strings,text,unique} from './record.mjs';
 import {additions,groups,items,packet,related,stateOf,unlink} from './context.mjs';
 import {assessment} from './assessment.mjs';
-import {handoffUpdates,mode} from './collaboration.mjs';
+import {handoffUpdates,mode,requiredRoles} from './collaboration.mjs';
 import {instanceActions} from './launcher.mjs';
 import {methodActions,methodPlan,selector} from './methods.mjs';
 import {localPreference} from './options.mjs';
@@ -11,6 +11,7 @@ import {catalog as validateCatalog,preferences,snapshot,today} from './rules.mjs
 
 import {supportsRuns,readRecord,persist,identity,latest as latestRun,confirmDelivery} from './runs.mjs';
 import {promise,movement} from './direction.mjs';
+import {agreementFields,agreementGuide,initialAgreement,preflight,progressRules,stages} from './agreement.mjs';
 
 const ids=['project_id','work_id','run_id'];
 const writing=[...ids,'head','actor'];
@@ -24,12 +25,15 @@ function describe(row,t,r,view,detail){
   const s=view.current, effective=view.effective||r.plan;
   if(r.run)Object.assign(row,{run_id:r.run.run_id,revision:r.run.revision});
   if(!['stop','finish'].includes(r.events.at(-1).kind)&&(t.done && s.state!=='已交付'||!t.done && t.status!=='doing'))s.state='待核对';
-  Object.assign(row,{state:s.state,goal:effective.goal,original_goal:r.plan.goal,profile:r.plan.name,actor:s.actor,latest:s.latest,
+  Object.assign(row,{state:s.state,goal:effective.goal,original_goal:r.plan.goal,profile:r.plan.name,version:r.plan.version,
+    authorization:effective.authorization,stage:view.agreement?.stage,actor:s.actor,latest:s.latest,
     next:s.next,reported_at:s.updated_at,pending:view.pending.map(d=>d.title),assumptions:s.assumptions});
   if(detail)row.detail={authorization:effective.authorization,original_authorization:r.plan.authorization,deliverable:s.deliverable,
     changes:view.changes,observation:view.observation,action:s.action,basis:r.plan.basis,why:r.plan.why,acceptance:effective.acceptance,boundaries:effective.boundaries,
     corrections:s.corrections,alignment:s.alignment,documents:s.documents,checks:r.plan.checks,
     evidence:s.evidence,review:view.review,collaboration:view.collaboration,blockers:view.notices,
+    deliverables:effective.deliverables,acceptance_basis:view.acceptance_basis,
+    agreement:view.agreement,operation:view.last_operation,
     decisions:view.decided.map(d=>d.title+'　'+(d.resolution||d.status)),
     questions:view.pending.map(d=>({title:d.title,context:d.context})),
     materials:view.related.filter(r=>r.kind==='link').map(r=>r.title)};
@@ -91,7 +95,7 @@ export async function overview(port,p={},detail=false) {
       if(!instance&&(!run.todo_id||!run.task_status))continue;
       const row={project_id:run.project_id,project:names.get(run.project_id),work_id:run.todo_id,run_id:run.run_id,
         title:run.title,task_status:run.task_status,updated_at:run.updated_at,revision:run.revision,
-        goal:run.goal,actor:run.actor,latest:run.summary,next:run.next,blockers:run.blockers,
+        goal:run.goal,actor:run.actor,latest:run.summary,next:run.next,blockers:run.blockers,authorization:run.authorization,
         state:({running:'进行中',waiting:'待处理',failed:'尝试失败',cancelled:'已中止',completed:'已交付'})[run.state]};
       if(instance){
         Object.assign(row,{instance:true,title:run.goal,profile:'组合执行',reported_at:run.updated_at});
@@ -135,7 +139,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     const preference=localPreference(port,flows,owner) || await preferences(port,flows,owner);
     return {project_id:owner.id,project:owner.name,preference,version:flows.version,
       common:flows.common,profiles:flows.profiles,method:selector(port,owner.id),
-      ...(supportsRuns(port)?{collaboration:mode(port.settings?.collaboration)}:{})};
+      ...(supportsRuns(port)?{collaboration:mode(port.settings?.collaboration),agreement:agreementGuide}:{})};
   }
 
   async function load(p,write=false) {
@@ -166,20 +170,21 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
   }
 
   async function check(p) {
-    keys(p,[...ids,'changes','deliverable','action']);
+    keys(p,[...ids,'changes','deliverable','action','head','intent','can_continue','requested','on_topic']);
     const view=await resume({project_id:p.project_id,work_id:p.work_id,run_id:p.run_id});
     const plan=view.effective||view.plan;
     const motion=view.run_id&&p.action?movement({...p,summary:p.action},{plan}):null;
     const violations=outside(plan,cleanPaths(p.changes));
-    return {head:view.head,goal:plan.goal,original_goal:view.plan.goal,why:plan.why,boundaries:plan.boundaries||[],
-      deliverables:plan.deliverables,authorization:plan.authorization,changes:view.changes,
+    const verdict=preflight(p,view,motion,violations);
+    return {...verdict,head:view.head,version:plan.version,goal:plan.goal,original_goal:view.plan.goal,why:plan.why,boundaries:plan.boundaries||[],
+      deliverables:plan.deliverables,authorization:plan.authorization,original_authorization:view.plan.authorization,changes:view.changes,
       deviation:motion?.warning??(motion?undefined:view.current.warning),
-      corrections:view.current.corrections,acceptance:plan.acceptance,violations,
-      pending:view.pending,assumptions:view.current.assumptions,next:view.current.next,
+      corrections:view.current.corrections,acceptance:plan.acceptance,violations,decision_limits:view.decision_limits,discussion_only:view.discussion_only,
+      pending:view.pending,assumptions:view.current.assumptions,next:view.current.next,acceptance_basis:view.acceptance_basis,
       ...(view.collaboration?{collaboration:view.collaboration}:{}),
       question:'即使下一步完全成功，能证明用户原目标的哪一部分？',
-      instruction:violations.length?'停下越界分支，回到已确认范围。若确需改变边界，先让用户知情决定。':
-        '路径检查只覆盖提交的路径，仍需按用户场景核对方向。'};
+      instruction:verdict.reasons[0]||(view.agreement?'仅核对本次提交的事实，实际权限、目标关联和外部操作由客户端核实。':
+        '未登记确认阶段，仍按原约定核实权限。路径检查只覆盖提交的路径。')};
   }
 
   async function save(todo,record,refs) {
@@ -196,13 +201,17 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
   }
 
   async function begin(p) {
-    keys(p,[...ids,'actor','goal','why','acceptance','boundaries','allowed_paths','profile','assumptions','next','deliverables','authorization','basis','retry','method','parameters','collaboration',...groups]);
+    keys(p,[...ids,'actor','goal','why','acceptance','boundaries','allowed_paths','profile','assumptions','next','deliverables','authorization','basis','retry','method','parameters','collaboration','require_collaboration',...agreementFields,...groups]);
     // Reuse a real deliverable. Creating and scheduling a new one remains the normal
     // workbench action, so an already registered task never needs a shadow task.
     const owner=await project(p.project_id,true);
     const todo=await task(p);
     requireThat(!todo.done,'已完成的待办不能重复开工');
     const separate=supportsRuns(port);
+    const agreement=initialAgreement(p,separate);
+    const collaboration=separate?mode(p.collaboration===undefined?port.settings?.collaboration:p.collaboration):undefined;
+    const required=requiredRoles(p.require_collaboration,agreement,collaboration);
+    const commitment=agreement&&p.authorization===undefined?{...p,authorization:stages[agreement.stage]}:p;
     requireThat(separate||p.collaboration===undefined,'选择分工方式需要支持独立执行记录的工作台');
     requireThat(!p.run_id,'开工会建立新执行，请用 resume 接续指定的执行');
     const prior=await latestRun(port,todo);
@@ -225,8 +234,8 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     const record={original:todo.note||'',plan:{
       project_id:owner.id,work_id:todo.id,goal,why:text(p.why,'动机'),acceptance:text(p.acceptance,'验收场景'),
       boundaries:strings(p.boundaries,'已确认边界'),allowed_paths:cleanPaths(p.allowed_paths),
-      ...snapshot(flows,pref,p.profile),...(separate?{...promise(p),
-        collaboration:mode(p.collaboration===undefined?port.settings?.collaboration:p.collaboration)}:{}),
+      ...snapshot(flows,pref,p.profile),...(agreement?{agreement}:{}),
+      ...(separate?{...promise(commitment),collaboration,...required}:{}),
       ...await methodPlan(port,owner.id,p.method,p.parameters),
     },events:[{...event('begin',p),summary:'已登记目标',next:text(p.next,'下一步'),
       assumptions:strings(p.assumptions,'待验证假设'),...additions(p)}]};
@@ -266,7 +275,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
 
   async function progress(p) {
     keys(p,[...writing,'summary','alignment','next','correction','assumptions','verified','changes',
-      'evidence','paused','detach','reason','deliverable','action','blockers','handoffs',...groups]);
+      'evidence','paused','detach','reason','deliverable','action','blockers','handoffs','gate','correction_scope','resume_authorization',...groups]);
     return append(p,({record,view})=>{
       const previous=view.current;
       const assumptions=p.assumptions===undefined?previous.assumptions:strings(p.assumptions,'假设');
@@ -274,11 +283,15 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       if(previous.assumptions.some(a=>!assumptions.includes(a))) requireThat(verified,'移除假设前请说明验证依据');
       const evidence=strings(p.evidence,'验收证据',16,1800);
       const changes=cleanPaths(p.changes);
+      const motion=record.run?movement(p,{plan:view.effective}):{};
+      const update=progressRules(p,view,motion,outside(view.effective||record.plan,changes));
+      const paused=p.paused||view.agreement&&view.current.state==='已暂停'&&p.paused!==false;
+      if(view.agreement&&(p.gate||p.correction||p.paused!==undefined)&&p.deliverable===undefined)delete motion.warning;
       requireThat(p.paused===undefined||typeof p.paused==='boolean','暂停标记必须是真假值');
-      return {...event(p.paused?'pause':'progress',p),summary:text(p.summary,'进展'),
+      return {...event(paused?'pause':'progress',p),summary:text(p.summary,'进展'),
         alignment:text(p.alignment,'这一步如何证明目标或哪里偏离'),next:text(p.next,'下一步'),
         correction:p.correction===undefined?undefined:text(p.correction,'用户纠正'),assumptions,verified,
-        ...(record.run?movement(p,{plan:view.effective}):{}),...handoffUpdates(p,record,view.collaboration),
+        ...motion,...update,...handoffUpdates(p,record,view.collaboration),
         changes,evidence,...additions(p),...unlink(p)};
     });
   }
@@ -304,6 +317,8 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
   async function requestReview(p) {
     keys(p,[...writing,'question']);
     return append(p,async ({record,refs,view})=>{
+      requireThat(!view.agreement||view.agreement.stage==='implement','当前阶段尚未获准实施或请求独立复核');
+      requireThat(!view.agreement||view.current.state!=='已暂停','当前工作已暂停，请先核对后恢复');
       const last=record.events.at(-1);
       requireThat(['begin','progress'].includes(last.kind)||view.review?.stale&&['pass','request'].includes(last.kind),
         '请先更新进展，不能对同一阶段重复送审');
@@ -314,10 +329,14 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
   async function submitReview(p) {
     keys(p,[...writing,'passed','findings']);
     return append(p,({record,view})=>{
+      requireThat(!view.agreement||view.agreement.stage==='implement','当前阶段尚未获准实施或独立复核');
       const request=record.events.at(-1);
       requireThat(request.kind==='request'&&!view.review.stale,'没有有效的复核请求，请重新核对并送审');
       requireThat(typeof p.passed==='boolean','请明确复核是否通过');
       const result=event(p.passed?'pass':'return',p);
+      const reviewer=view.collaboration?.handoffs.find(h=>same(h.actor,result.actor));
+      if(view.agreement&&reviewer)requireThat(reviewer.role==='accept'&&reviewer.dispatch&&!reviewer.recheck&&
+        ['assigned','dispatched','blocked'].includes(reviewer.status),'请先核对验收者的真实派发依据和当前职责');
       requireThat(!record.events.some(e=>authors(e)&&same(result.actor,e.actor)||
         e.handoffs?.some(h=>h.role!=='accept'&&same(result.actor,h.actor))),
         '请由未参与实现、测试和送审的独立复核者填写');
@@ -336,6 +355,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     let seal=record.events.at(-1);
     if(seal.kind!=='finish') {
       requireThat(todo.status==='doing','请先核对原待办，只有进行中的工作可提交交付');
+      requireThat(!view.delivery_issues.length,view.delivery_issues.join('。'));
       seal={...event('finish',p),result,documents,...(view.notices.length?{notices:view.notices}:{}),basis:await digest(refs)};
       record.events.push(seal);
       await save(todo,record,refs);

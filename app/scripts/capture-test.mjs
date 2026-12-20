@@ -22,7 +22,7 @@ try {
     const file = join(ui, css);
     if (existsSync(file)) await page.addStyleTag({ path: file });
   }
-  for (const js of ['util', 'icons', 'api', 'revision', 'workspace', 'catalog', 'app', 'views/pool', 'views/decisions', 'capture', 'task-panel', 'find']) {
+  for (const js of ['util', 'icons', 'api', 'revision', 'workspace', 'catalog', 'app', 'views/pool', 'views/decisions', 'decision-actions', 'capture', 'task-panel', 'find']) {
     await page.addScriptTag({ path: join(ui, 'js', js + '.js') });
   }
   await page.evaluate(async () => {

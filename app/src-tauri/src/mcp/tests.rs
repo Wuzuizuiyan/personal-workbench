@@ -61,7 +61,16 @@ fn desktop_catalog_covers_user_operations_but_not_the_review_channel() {
     let handlers = source.split("generate_handler![").nth(1).unwrap().split(']').next().unwrap();
     for route in handlers.lines().filter_map(|line| line.split("//").next()?.trim().strip_suffix(',')) {
         let Some((_, name)) = route.rsplit_once("::") else { continue };
-        if name == "review_mcp_action" { continue; }
+        // These two authority boundaries belong to the signed-in person.
+        // A delegated AI has no access to the user's full team session.
+        if matches!(name, "review_mcp_action" | "workspace_team") {
+            assert!(!rows.iter().any(|v| v["action"] == name), "暴露本机权限 {name}");
+            for write in [true, false] {
+                assert!(operations::validate(name, &json!({"action":"status"}), write).is_err());
+                assert!(operations::validate(name, &json!({"request":{"action":"snapshot"}}), write).is_err());
+            }
+            continue;
+        }
         assert!(rows.iter().any(|v| v["action"] == name), "缺少桌面操作 {name}");
     }
     assert!(!rows.iter().any(|v| v["action"] == "review_mcp_action"));

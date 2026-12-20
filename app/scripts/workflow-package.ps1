@@ -12,8 +12,8 @@ $files = @(switch ($Package) {
     @(
       'manifest.json','README.md','cli.mjs','stdio.mjs',
       'entry.mjs','options.mjs','record.mjs','rules.mjs','context.mjs',
-      'workflow.mjs','view.mjs','decisions.mjs','proposal.mjs','runs.mjs',
-      'direction.mjs','collaboration.mjs','methods.mjs','method-panel.mjs',
+      'workflow.mjs','view.mjs','decisions.mjs','decision-followup.mjs','proposal.mjs','runs.mjs',
+      'direction.mjs','agreement.mjs','collaboration.mjs','methods.mjs','method-panel.mjs',
       'steps.mjs','program.mjs','transitions.mjs','instances.mjs','launcher.mjs',
       'assessment.mjs','index.html','flows.json','工作台协作.md','组合执行.md'
     ) | ForEach-Object { 'workflow/' + $_ }

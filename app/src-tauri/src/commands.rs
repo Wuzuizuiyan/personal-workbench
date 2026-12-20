@@ -30,6 +30,43 @@ pub struct AppState {
     pub db_path: PathBuf,
 }
 
+#[tauri::command]
+pub async fn workspace_team(
+    window: tauri::WebviewWindow,
+    client: tauri::State<'_, crate::team::Client>,
+    request: crate::team::Request,
+) -> Result<serde_json::Value, crate::team::Error> {
+    crate::desktop::require_main_window(&window)
+        .map_err(|_| crate::team::err("forbidden", "请在工作台主窗口中操作团队"))?;
+    client
+        .dispatch(
+            request,
+            |url| {
+                // Only open the validated, Rust-built OAuth URL.
+                #[allow(deprecated)]
+                tauri_plugin_shell::ShellExt::shell(&window)
+                    .open(url, None)
+                    .map_err(|_| crate::team::err("browser", "无法打开系统浏览器，请检查默认浏览器"))
+            },
+            |suggestion| {
+                use tauri_plugin_dialog::DialogExt;
+                let picker = window.dialog().file().set_parent(&window);
+                let selected = match suggestion {
+                    Some(name) => picker
+                        .set_title("另存团队附件，请选择新的文件名")
+                        .set_file_name(name)
+                        .blocking_save_file(),
+                    None => picker.set_title("选择要与团队共享的文件").blocking_pick_file(),
+                };
+                selected
+                    .ok_or_else(|| crate::team::err("cancelled", "已取消选择文件"))?
+                    .into_path()
+                    .map_err(|_| crate::team::err("file", "请选择本机文件"))
+            },
+        )
+        .await
+}
+
 /// Only the main desktop window can enroll a device or review a private draft.
 #[tauri::command]
 pub async fn workspace_sync(
@@ -476,18 +513,26 @@ pub fn note_to_decision(state: State<AppState>, note_id: String) -> Result<model
 
 #[tauri::command]
 pub fn resolve_decision(
+    window: tauri::WebviewWindow,
     state: State<AppState>,
     id: String,
-    resolution: String,
+    resolution: Option<String>,
     spawn_todo: Option<bool>,
     todo_title: Option<String>,
+    followup: Option<decisions::FollowupInput>,
+    update: Option<decisions::FollowupUpdate>,
 ) -> Result<decisions::ResolvedDecision, String> {
+    crate::desktop::require_main_window(&window)?;
     let c = conn(&state)?;
-    let d = decisions::resolve_with_todo_title(
-        &c.context(), &id, &resolution, spawn_todo.unwrap_or(false), todo_title.as_deref(),
+    let settling = update.is_none();
+    let d = decisions::submit(
+        &c.context(),
+        &id,
+        decisions::DecisionAction { resolution, spawn_todo, todo_title, followup, update },
+        decisions::EntryPoint::MainWindow,
     )
     .map_err(|e| e.to_string())?;
-    if let Some(date) = &d.decision.decided_date {
+    if let Some(date) = d.decision.decided_date.as_ref().filter(|_| settling) {
         refresh_reports(&c, ReportChange::Date(date));
     }
     Ok(d)

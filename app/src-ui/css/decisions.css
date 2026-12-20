@@ -126,3 +126,20 @@
   .decision-status button { font-size:13px; gap:4px; }
   .decision-step { gap:2px; }
 }
+
+/* 行动和闭环证据与原结论共享同一处详情。 */
+#decision-history { margin-left:auto; }
+.decision-tools,.decision-actions { flex-wrap:wrap; }
+.decision-tools .decision-status { max-width:100%; overflow-x:auto; }
+.decision-row .decision-state { color:var(--accent); font-size:12px; }
+.decision-follow { padding:13px 14px; border:1px solid var(--line); border-radius:10px; }
+.decision-follow p,.decision-history-group p { white-space:pre-wrap; overflow-wrap:anywhere; }
+.decision-follow .btn { margin-top:8px; }
+.decision-effect { color:var(--t2); font-size:13px; line-height:1.65; margin:0; }
+.capture-next [hidden] { display:none !important; }
+.decision-history-group { border-top:1px solid var(--line); padding:12px 0; }
+.decision-history-group summary { cursor:pointer; font-weight:600; }
+.decision-history-group section { margin:16px 0; overflow-wrap:anywhere; user-select:text; }
+.decision-history-group small,.decision-history-group p { display:block; margin:5px 0; color:var(--t2); }
+.tp-reasons h4 { margin:14px 0 6px; color:var(--t2); font-size:13px; }
+.tp-reasons .tp-link { display:block; text-align:left; white-space:normal; overflow-wrap:anywhere; }

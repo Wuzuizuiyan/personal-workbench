@@ -432,12 +432,14 @@ impl ServerHandler for WorkbenchMcp {
                 .enable_resources()
                 .build(),
         )
+        .with_server_info(rmcp::model::Implementation::new("personal-workbench", env!("CARGO_PKG_VERSION")))
         .with_instructions(
             format!("个人工作台 MCP：面向独立游戏开发者的本地工作台。\
              典型用法：get_day 读今日 → add_quick_note 写随手记 → write_report_section 写日报 B 层。\
              报告 A 层为程序实时聚合，B 层只追加不覆盖。\
              内置助理已经停用。新工作请用 create_decision 或 create_todo 记录，历史助理任务只能查询或取消。\
-             整理、备份、设置和本机确认见 list_desktop_operations。开工或接手读 workbench://status，用 desktop_query 的 discover 按需查资料和工具，核对相关说明与授权。{additions}"),
+             整理、备份、设置和本机确认见 list_desktop_operations。开工或接手读 workbench://status，用 desktop_query 的 discover 按需查资料和工具，核对相关说明与授权。\
+             已启用插件时先读说明，接手已有工作先恢复原记录。缺少 plugin_query 或 plugin_action 时重新读取 tools/list，必要时重连，未核实前不要重复开工或声称已执行。{additions}"),
         )
     }
 

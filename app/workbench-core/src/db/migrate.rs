@@ -615,7 +615,61 @@ CREATE TRIGGER trg_rev_receipts_ins AFTER INSERT ON plugin_receipts BEGIN UPDATE
 CREATE TRIGGER trg_rev_receipts_upd AFTER UPDATE ON plugin_receipts BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
 ";
 
-const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15];
+// Local evidence is intentionally outside the protocol-1 projection. Append
+// invalidations in the same transaction even when a change arrives by sync.
+const V16: &str = r#"
+CREATE TABLE decision_followups (
+    decision_id TEXT NOT NULL, revision INTEGER NOT NULL CHECK(revision>0),
+    operation TEXT NOT NULL CHECK(operation IN
+      ('resolve','defer','resume','activate_rule','verify','legacy','invalidate','recheck')),
+    kind TEXT CHECK(kind IN ('record','current','task','rule')),
+    todo_id TEXT, rule_ref TEXT, request_json TEXT,
+    version TEXT, activation_evidence TEXT, evidence TEXT,
+    reason TEXT, owner TEXT, trigger_condition TEXT, created_at TEXT NOT NULL,
+    PRIMARY KEY(decision_id, revision)
+);
+CREATE INDEX idx_decision_followup_todo ON decision_followups(todo_id,decision_id,revision)
+    WHERE todo_id IS NOT NULL;
+INSERT INTO decision_followups(decision_id,revision,operation,kind,todo_id,created_at)
+    SELECT d.id,1,'legacy','task',t.id,d.updated_at FROM sync_derived s
+    JOIN decisions d ON d.id=s.decision_id AND d.status='decided' AND d.deleted=0
+    JOIN todos t ON t.id=s.todo_id AND t.deleted=0 AND t.project_id IS d.project_id;
+CREATE TRIGGER trg_rev_decision_followups_ins AFTER INSERT ON decision_followups
+    BEGIN UPDATE change_revision SET revision=revision+1 WHERE id=1; END;
+CREATE TRIGGER invalidate_decision_followup AFTER UPDATE ON decisions
+WHEN OLD.project_id IS NOT NEW.project_id OR OLD.board_id IS NOT NEW.board_id
+  OR OLD.deleted IS NOT NEW.deleted OR OLD.status IS NOT NEW.status
+  OR OLD.title IS NOT NEW.title OR OLD.context IS NOT NEW.context
+  OR OLD.resolution IS NOT NEW.resolution OR OLD.decided_date IS NOT NEW.decided_date
+  OR OLD.source_kind IS NOT NEW.source_kind OR OLD.source_ref IS NOT NEW.source_ref
+  OR OLD.source_note_id IS NOT NEW.source_note_id OR OLD.created_at IS NOT NEW.created_at
+BEGIN
+    INSERT INTO decision_followups(decision_id,revision,operation,created_at)
+    SELECT decision_id,revision+1,'invalidate',NEW.updated_at FROM decision_followups
+    WHERE decision_id=NEW.id AND revision=(SELECT MAX(revision) FROM decision_followups WHERE decision_id=NEW.id)
+      AND operation NOT IN ('invalidate','resume');
+END;
+CREATE TRIGGER invalidate_detached_action AFTER DELETE ON sync_derived
+BEGIN
+    INSERT INTO decision_followups(decision_id,revision,operation,created_at)
+    SELECT decision_id,revision+1,'invalidate',(SELECT updated_at FROM decisions WHERE id=OLD.decision_id)
+    FROM decision_followups
+    WHERE decision_id=OLD.decision_id AND todo_id=OLD.todo_id AND kind='task'
+      AND revision=(SELECT MAX(revision) FROM decision_followups WHERE decision_id=OLD.decision_id);
+END;
+CREATE TRIGGER recheck_decision_followup AFTER UPDATE ON todos
+WHEN OLD.deleted IS NOT NEW.deleted OR OLD.project_id IS NOT NEW.project_id
+  OR OLD.title IS NOT NEW.title OR (OLD.done=1 AND NEW.done=0)
+  OR (OLD.status='doing' AND NEW.status='todo')
+BEGIN
+    INSERT INTO decision_followups(decision_id,revision,operation,kind,todo_id,request_json,created_at)
+    SELECT f.decision_id,f.revision+1,'recheck',f.kind,f.todo_id,f.request_json,NEW.updated_at
+    FROM decision_followups f WHERE f.todo_id=NEW.id
+      AND f.revision=(SELECT MAX(revision) FROM decision_followups WHERE decision_id=f.decision_id);
+END;
+"#;
+
+const MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16];
 
 /// 当前 schema 版本；唯一来源是 MIGRATIONS 数组，禁止在其他地方手写版本号。
 pub const LATEST_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -785,7 +839,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(n, 1);
-        assert_eq!(MIGRATIONS.len(), 15);
+        assert_eq!(MIGRATIONS.len(), 16);
     }
 
     fn seed_v1_todo(conn: &Connection, id: &str, title: &str, done: i32) {
@@ -1152,7 +1206,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 45);
+        assert_eq!(n, 46);
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND sql LIKE '%phase%'",
@@ -1311,7 +1365,7 @@ mod tests {
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM sqlite_master WHERE type='table'", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(n, 35);
+        assert_eq!(n, 36);
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_%'",
@@ -1319,7 +1373,7 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(n, 45);
+        assert_eq!(n, 46);
         run(&conn).unwrap();
         let report2: String = conn
             .query_row(

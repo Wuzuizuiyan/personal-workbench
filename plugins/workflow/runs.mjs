@@ -1,7 +1,8 @@
 // Persistence adapter. One append per fact. The todo and its free text never
 // carry a second copy of the run, and old notes keep their original codec.
 import {decode,digest,requireThat} from './record.mjs';
-import {packet,stateOf} from './context.mjs';
+import {packet} from './context.mjs';
+import {awaitsUser} from './agreement.mjs';
 
 export const supportsRuns=port=>port.supports?.('read_run')===true;
 export const identity=(todo,run)=>({project_id:todo.project_id,work_id:todo.id,
@@ -51,10 +52,9 @@ function collect(e){
 export async function persist(port,todo,record,refs,receipt=false){
   const plan=record.plan, last=record.events.at(-1);
   const e=receipt?{kind:'receipt',actor:last.actor,at:last.at}:last;
-  const state=stateOf(record);
-  const {notices,effective=plan}=await packet(todo,record,refs);
+  const {notices,effective=plan,current:state,agreement}=await packet(todo,record,refs);
   const status=receipt?'completed':e.kind==='stop'?e.outcome:
-    ['finish','pause','request'].includes(e.kind)||state.state==='已暂停'?'waiting':'running';
+    ['finish','pause','request'].includes(e.kind)||state.state==='已暂停'||awaitsUser(agreement)?'waiting':'running';
   const event={actor:e.actor,kind:e.kind,state:status,
     summary:e.summary||e.findings||e.question||state.latest,
     details:{current_goal:effective.goal,current_authorization:effective.authorization,

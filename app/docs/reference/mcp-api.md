@@ -3,7 +3,15 @@
 > status: active
 > updated: 2026-12-20
 
+本文工具和资源属于个人工作台 `--mcp`。另有独立入口 `--team-mcp <委托编号>`，仅包含 team_snapshot、team_material 和 team_change 三项团队工具。它不载入个人资源和工具，也不能用个人插件权限代替委托。使用方式见[团队资料、工作流与 AI 委托](./team-materials.md)。
+
 ## 本机工作空间操作
+
+`workspace_team` 仅接受工作台主窗口调用。`list_desktop_operations` 不列出这条命令，`desktop_query`、`desktop_action` 和本地扩展均不能借此取得成员会话、读团队快照或代成员写入。个人同步授权与团队授权分开，详见[团队接口](./team-api.md)。
+
+桌面端初始化的 `serverInfo` 以 `personal-workbench` 和工作台本身的版本识别连接。检查外部流程时，分别确认客户端可见的工具、已批准的扩展、本项目的规则和这项工作的执行编号。状态摘要优先列出可维护执行的扩展，最多列三份。完整授权清单使用 `list_plugin_extensions`。若旧连接看不到插件操作，先刷新工具清单或重连，再读取原任务。启用状态不能证明客户端实际执行过流程。
+
+对于提供 `catalog`、`resume` 和 `check` 的工作流，先读本机已批准版本的说明。按原任务恢复，读取当前状态、授权阶段和最近操作。提问或实施前核对当前授权和交付关系。接手、重连和检查均无需再创建任务或执行。工作流中登记的外部分工由发起客户端核实，工作台本身不会启动其他模型。
 
 独立扩展的写入回执、停用后读取、按版本导出与双向授权见[第 2 版插件契约](./plugin-extensions.md#第-2-版公开契约)。通过 `desktop_query` 查询资料、回执和审批状态，`desktop_action` 提交操作。工具清单由 `list_desktop_operations` 按宿主动态返回。
 
@@ -62,17 +70,17 @@
 2. **局部更新**　`update_todo` 的 `board_id`、`milestone_id`、`project_id`、`start_date`、`due_date` 省略或传 `null` 时保留当前值，传 `""` 时清除。清除 `start_date` 会把任务退回未排期。
 3. **写后联动导出**　本机 MCP 与 GUI 在提交后共用 `markdown::refresh`，按日、周、月、季、年去重导出，个别文件失败只记日志并继续。服务端 MCP 不生成桌面文件。
    - `create_todo`、`update_todo`、`complete_todo`、`set_todo_status`、`schedule_todo`、`unschedule_todo` 通过 `todos::export_dates` 收集修改前后的开工日、截止日、完成日和今天。
-   - `add_quick_note`、`update_quick_note` 按手记日期，`resolve_decision`、`drop_decision` 按决定日期，`complete_milestone` 按变更前后的达成日期刷新。取消达成也刷新原达成日。
+   - `add_quick_note`、`update_quick_note` 按手记日期，`resolve_decision`、`drop_decision` 按决定日期，`complete_milestone` 按变更前后的达成日期刷新。取消达成也刷新原达成日。 暂留、恢复、复验只记本机事实，不触发报告导出。
    - `write_report_section` 写入日报时刷新当天所属的五种周期，写入周、月、季或年报时只刷新 `period_key` 指定的文件。
 4. **B 层只追加**：`write_report_section` 永不覆盖已有内容。
 5. **日期 / 完成时间格式**：`start_date` / `due_date` 只收规范 `YYYY-MM-DD`；周 key `YYYY-Www`（ISO）；月 key `YYYY-MM`。**全部周期 key 只收补零规范形**（评审修复批 2026-10-13 起）：`2026-1-5`、`2026-W1`、`2026-1`（月）、`2026-Q04`、`26`（短年）等非规范形一律 `invalid_params` 拒绝——全库日期比较与分组依赖补零字符串序，非规范形入库即静默错位。`complete_todo.done_at`（V7/R6）额外接受无歧义写法并归一为 `YYYY-MM-DD HH:MM:SS`：`YYYY-M-D` / `YYYY/M/D` / `YYYY.M.D` / `YYYY年M月D日` / `T` 分隔 / 省略秒，日期简写补 `12:00:00`；`MM/DD/YYYY`、`DD/MM/YYYY`、带时区偏移（`Z` / `+08:00`）、自然语言等歧义值 **一律拒绝、不猜**（历史迁移中此类值原样保留并写入 `migration.v7_report.issues`）。
-6. **三态语义**　`set_todo_status` 仅接受 `todo`、`doing`、`done`。进入 `done` 同步写入 `done_at`，回到 `todo` 或 `doing` 清除完成时间。与 GUI 看板共用 `todos::transition`。MCP 以新请求重复设为完成时，未指定时间会使用当前时间。
+6. **三态语义**　`set_todo_status` 仅接受 `todo`、`doing`、`done`。进入 `done` 同步写入 `done_at`，回到 `todo` 或 `doing` 清除完成时间。与 GUI 看板共用 `todos::transition`。MCP 以新请求重复设为完成时，未指定时间会使用当前时间。 可传 `expected` 为 `get_todo` 原样返回的整份快照。检查和变更在同一事务内完成，快照过期且目标状态尚未满足时拒绝写入。
 7. **project_id 维度**（批 1 起读写对齐）：`list_todos / search_notes / list_backlog / list_decisions` 的 `project_id` 可选过滤，省略 = 全部（旧行为不变）；`create_todo / update_todo / add_quick_note / create_decision` 写工具均可携带 `project_id`（后端校验存在性）。V2 前数据 `project_id` 全 `NULL`，过滤「无项目」请用 GUI 全局视图。
 8. **历史助理记录**　`list_agents / list_agent_tasks / get_agent_task` 只读，`cancel_task` 只用于取消存量任务，不触发联动导出。历史名册摘要中的 `enabled` 恒为 `false`。状态过滤接受 `queued|awaiting_approval|running|done|failed|timeout|cancelled|interrupted`。
 9. **错误码分流（S4 / C9 起）**：工具调用错误按性质区分 JSON-RPC 错误码——参数/状态校验失败（空标题、非法日期/周/月 key、`status`/任务状态、颜色、URL、`done_at`、单边 `from`/`to`、不存在 id、**归档板块 `board_id`**、终态取消、嵌套超 3 层、父文件夹跨项目等）返回 **`invalid_params`（-32602）**，AI 可据此修正参数后重试；数据库、时间换算等真内部错返回 **`internal_error`（-32603）**。错误消息文本与领域层完全一致（GUI 侧展示亦不变）。
 10. **链接文件夹嵌套（C6 / V4）**：`create_link_folder` 可带 `parent_id` 建子文件夹（省略 = 顶层）；嵌套最多 **3 层**、不能跨项目、父链不成环（`domain/links.rs::check_parent`）。`list_link_folders` 返回的 `LinkFolder` 含 `parent_id`（`NULL` = 顶层）。链接 URL 支持 `http/https/file`（`file://` = 本地文件指针，GUI 经系统默认程序打开；MCP 侧只读）。
 11. **会话来源回填**　旧客户端注入的 `WORKBENCH_SESSION_ID` 通过会话存在性校验后可作为 `create_todo` 的来源，未设置或无效时 `session_id` 为空。`list_todos` 仍可按会话过滤。来源只表示关联，不授予权限。
-12. **列表类返回包成对象（2026-10-14）**：MCP 规范与严格客户端要求工具 `outputSchema` 顶层 `type` 为 `object`；rmcp 按返回类型 `Json<T>` 自动生成 schema，裸 `Vec<T>` 会生成顶层 array（曾被客户端判 invalid 致整 server unavailable）。**列表工具的 structured 返回统一为 `{ "items": [...] }`**（`get_setting` 为 `{ "value": ... }`）——消费方取值改 `result.items` / `result.value`。涉及：`list_report_completions / list_todos / list_boards / list_backlog / list_milestones / get_event_stream / get_upcoming / list_decisions / search_notes / list_projects / list_link_folders / list_links / list_agents / list_agent_tasks`。回归防线：`src-tauri/src/mcp/tests.rs::tool_output_schemas_are_object` 单测（全工具 outputSchema 顶层必须 object）。其中 `list_todos` / `list_decisions` 自 E1 起为 `{ items, truncated }`（多一个截断旗标，见约定 13）。
+12. **列表类返回包成对象（2026-10-14）**：MCP 规范与严格客户端要求工具 `outputSchema` 顶层 `type` 为 `object`；rmcp 按返回类型 `Json<T>` 自动生成 schema，裸 `Vec<T>` 会生成顶层 array（曾被客户端判 invalid 致整 server unavailable）。**列表工具的 structured 返回统一为 `{ "items": [...] }`**（`get_setting` 为 `{ "value": ... }`）——消费方取值改 `result.items` / `result.value`。涉及：`list_report_completions / list_todos / list_boards / list_backlog / list_milestones / get_event_stream / get_upcoming / list_decisions / search_notes / list_projects / list_link_folders / list_links / list_agents / list_agent_tasks`。回归防线：`src-tauri/src/mcp/tests.rs::tool_output_schemas_are_object` 单测（全工具 outputSchema 顶层必须 object）。其中 `list_todos` / `list_decisions` 自 E1 起为 `{ items, truncated }`（多一个截断旗标，见约定 13）。 V16 的 `list_decisions` 另有 `followup_supported:true`。
 13. **关键词检索与截断旗标**：`list_todos` / `list_decisions` 扩 `keyword?`——LIKE **子串**匹配（`%` / `_` / `\` 预转义 + `ESCAPE '\'`，与 `search_notes` 完全同口径；大小写按 SQLite LIKE 默认：ASCII 不敏感、中文无关）。关键词与既有过滤（区间 / 板块 / 项目 / 会话 / backlog / status）是 **AND** 关系；空串 / 纯空白 = 未检索。范围 = T2（`todos.title` / `todos.note` + `decisions.title` / `decisions.context` / `decisions.resolution`）；**零 schema 改动**（无 FTS5、无新表）。带关键词时结果上限 **200 条**，响应**恒定**带 `truncated: bool`——`true` = 命中超过 200、只回了前 200（**不无声截断**；请收窄关键词或分批翻）。不带关键词的查询不设上限，`truncated` 恒 `false`（旧行为不变）。
 
 ---
@@ -166,7 +174,7 @@
 
 | 工具 | 参数结构 | 返回 | 联动导出 | 说明 |
 |---|---|---|---|---|
-| `set_todo_status` | `SetTodoStatusParams` | `Todo` | ✅ | `{id, status: todo\|doing\|done}` 三态切换（V2，S5 入 MCP）；与 GUI 看板拖列同入口 |
+| `set_todo_status` | `SetTodoStatusParams` | `Todo` | ✅ | `{id, status: todo\|doing\|done, expected?: Todo}` 三态切换（V2，S5 入 MCP）；与 GUI 看板拖列同入口 |
 | `list_backlog` | `ListBacklogParams` | `{ items: Todo[] }` | — | 已决定、未排期的待办（`board_id?` + `project_id?`） |
 | `schedule_todo` | `ScheduleParams` | `Todo` | ✅ | 把 backlog 排期到某日（`{id, date}`） |
 | `unschedule_todo` | `IdParam` | `Todo` | ✅ | 取消排期退回 backlog |
@@ -176,9 +184,9 @@
 | `complete_milestone` | `CompleteTodoParams` | `Milestone` | ✅ | 达成/取消达成；done=true 导出新达成日，done=false 重导原达成日（C2 口径收敛） |
 | `get_event_stream` | `EventStreamParams` | `{ items: DayEvents[] }` | — | 全景事件流（`days?` 默认 7，最大 90） |
 | `get_upcoming` | `UpcomingParams` | `{ items: Todo[] }` | — | 「接下来 N 天」（G3）：start 或 due 落（今天, 今天+days] 的未完成待办（`days?` 默认 7，最大 90；与 GUI 全景同口径） |
-| `list_decisions` | `ListDecisionsParams` | `{ items: Decision[], truncated: bool }` | — | `status?` + `project_id?`（省略 = 全部，悬置组在前，排序口径见下注）+ `keyword?`（E1：`title` / `context` / `resolution` 子串，与其余过滤 AND；带关键词时上限 200 条 + `truncated` 旗标） |
-| `create_decision` | `CreateDecisionParams` | `Decision` | — | `{title, context?, board_id?, project_id?, source_note_id?, source_kind?, source_ref?}`，新建即 pending；`source_note_id`（G8）= 随手记转化，board/project 省略时继承该记归属，同一随手记仅可转化一次；**V7 来源**：`source_kind` 枚举 `manual/note/review/gui/session/other/unknown`，省略 = `unknown`（带 note 来源默认 `note`），`source_ref` 只记录不读取 |
-| `resolve_decision` | `ResolveDecisionParams` | `ResolvedDecision` | ✅ | `{id, resolution, spawn_todo?, todo_title?}` 默认同事务生成未排期待办，继承项目和板块。省略标题时沿用原问题，显式标题去除首尾空白后为 1–200 个 Unicode 字符。仅保存结论时传 `spawn_todo=false` 并省略标题。保留 `Decision` 顶层字段，仅派生成功时附带 `spawned_todo_id`。 |
+| `list_decisions` | `ListDecisionsParams` | `{ items: Decision[], truncated: bool, followup_supported: true }` | — | `status?` + `project_id?`（省略 = 全部，悬置组在前，排序口径见下注）+ `keyword?`（E1：`title` / `context` / `resolution` 子串，与其余过滤 AND；带关键词时上限 200 条 + `truncated` 旗标） |
+| `create_decision` | `CreateDecisionParams` | `Decision` | — | `{title, context?, board_id?, project_id?, source_note_id?, source_kind?, source_ref?}`，新建即 pending，工作流即时结论的精确重试可返回原记录；`source_note_id`（G8）= 随手记转化，board/project 省略时继承该记归属，同一随手记仅可转化一次；**V7 来源**：`source_kind` 枚举 `manual/note/review/gui/session/other/unknown`，省略 = `unknown`（带 note 来源默认 `note`），`source_ref` 只记录不读取 |
+| `resolve_decision` | `ResolveDecisionParams` | `ResolvedDecision` | 仅落定 | `{id, resolution, followup?, spawn_todo?, todo_title?}` 或 `{id, update}`。返回决定的顶层字段，派生时附 `spawned_todo_id`。详见下文。 |
 | `drop_decision` | `DropDecisionParams` | `Decision` | ✅ | `{id, reason}` 放弃留痕 |
 | `search_notes` | `SearchNotesParams` | `{ items: QuickNote[] }` | — | 关键词、板块、项目、日期区间和 `note_id` 同时生效。可传决定的 `source_note_id` 精确查找原随手记，先过滤再限量，未找到或已删除返回空列表。 |
 | `update_quick_note` | `UpdateNoteParams` | `QuickNote` | ✅ | `{id, content}`（G4）：只改内容（自纠写错/写重），日期与归属不变；**删除不开**（MCP 无删除类） |
@@ -192,6 +200,36 @@
 >
 > `list_decisions` 按 `pending → decided → dropped` 分组。待决定项按创建日期、创建时间升序，已决定与已放弃组按创建日期、创建时间降序。独立待决定页保留此顺序。未指定项目时 MCP 返回全部项目，桌面另行隐藏已归档项目。
 > V7 来源字段 schema：`CreateDecisionParams.source_kind` / `source_ref` 的 description 由 Rust 结构体文档注释生成（枚举值与“只记录不读取”语义随 tools/list schema 下发）；`Decision` 返回含 `source_kind`（`#[serde(default)]` 兼容旧客户端）与 `source_ref`。
+
+### 决定去向与后续核实
+
+写入新参数前先调用 `list_decisions`，即使没有记录也应返回 `followup_supported:true`。缺失时应更新宿主并重连。旧版可能忽略未知参数并默认派生待办。新版 `resolve_decision` 拒绝未声明的字段。桌面插件调用同名方法时还受扩展授权约束。
+
+**落定** 传 `id`、非空 `resolution` 和一个 `followup` 对象。以下四种写法均保持决定本身的状态为 `decided`。
+
+| 去向 | 参数 | 返回和约束 |
+| --- | --- | --- |
+| 仅留结论 | `{"kind":"record"}` | `state:"recorded"`，不生成任务 |
+| 调整已有工作 | `{"kind":"current","todo_id":"…"}` | 使用同项目未完成任务的准确编号。实际暂停、改方向和开工仍需各自的权限与操作 |
+| 独立行动 | `{"kind":"task","todo_id":"…"}` 或 `{"kind":"task"}` | 前者关联同项目已有任务。后者须额外传顶层 `spawn_todo:true` 和 `todo_title`，标题去除首尾空白后须为 1–200 个字符，与原问题及本项目未完成任务的标题不同 |
+| 修订规则 | `{"kind":"rule","rule_ref":"…"}` | 指明待审规则或来源，只保存文字。由本人在工作台主窗口核对并登记已启用版本与依据 |
+
+显式去向默认不派生。新建行动继承原项目与板块，进入未排期。结论、去向、派生开关、标题和目标与原请求一致时，重试返回已有结果。派生操作含 `spawned_todo_id`。禁止按标题猜测已有行动。旧式调用省略 `followup` 时仍默认派生，未给标题时沿用问题。旧式仅记录传 `spawn_todo:false`，落定后重复提交仍拒绝。
+
+**更新** 只传 `id` 和 `update`，其中 `expected_revision` 取最新读取的 `Decision.followup_revision`。没有本机记录时为 0。相同操作的直接重试不会新增记录，版本冲突时需重读。
+
+| 操作 | `update` 示例 | 约束 |
+| --- | --- | --- |
+| 暂留 | `{"op":"defer","expected_revision":0,"reason":"还缺报价","owner":"采购","trigger":"报价到齐"}` | 三项均必填，决定保持 pending，返回 `hold` |
+| 恢复讨论 | `{"op":"resume","expected_revision":1}` | 仅限有暂留信息的 pending |
+| 行动核实 | `{"op":"verify","expected_revision":1,"evidence":"回归用例 A 已通过"}` | 独立任务须已完成，调整已有工作须已开始或完成 |
+| 规则复验 | `{"op":"verify","expected_revision":2,"version":"2.1","evidence":"使用新版流程完成一次独立验收"}` | 版本须与本人登记的版本相同。MCP 无权登记启用或替本人审批 |
+
+`followup.state` 为 `pending`、`applying`、`verified` 或 `recorded`。任务返回本项目当前可见的 `todo_id`、`todo_title` 和 `todo_status`。规则登记后返回 `version` 和 `activation_evidence`。待办完成或规则已登记启用还需要独立的 `evidence` 才算核实。关联失效时应重新核对。未获待办读取权限的插件看不到任务去向明细，创建待办还须有 `create_todo` 权限。
+
+独立任务的 `action_unchanged:true` 表示最后一次本机关联操作仍为落定且目标仍可见。将中断的开工操作接续执行前，须同时核对明确的开工授权、原答复、操作回执和最新任务快照。暂留又恢复后的决定可能经历多版，不能用 `followup_revision===1` 判断是否刚落定。任务已退回、改派、改名或重开时，旧授权不足以自动启动。
+
+新问题可先创建再落定。仅 `source_kind:"session"`、`source_ref:"工作流即时 <run_id>"`、无来源随手记且执行确属本项目时，创建会按原执行、项目、板块、原题和上下文精确复用未删除记录，包括已落定项。插件还须获准读取执行和决定。普通创建不按同名合并。决定的去向、暂留、复验记录只保存在本机，具体失效和历史迁移规则见 [数据模型 §2.26](./data-model.md#226-v16-决定的去向暂留与核实)。
 
 ---
 
@@ -290,10 +328,10 @@
 | 13 | `EventStreamParams` | days?（默认 7，最大 90） | get_event_stream |
 | 14 | `ListDecisionsParams` | status?, project_id?, keyword?（E1 关键词检索） | list_decisions |
 | 15 | `CreateDecisionParams` | title, context?, board_id?, project_id?, source_note_id?（G8）, source_kind?/source_ref?（V7 来源，kind 枚举见 data-model §2.19） | create_decision |
-| 16 | `ResolveDecisionParams` | id, resolution, spawn_todo?（默认 true）, todo_title? | resolve_decision |
+| 16 | `ResolveDecisionParams` | id, resolution, followup?, spawn_todo?, todo_title? 或 id, update | resolve_decision |
 | 17 | `DropDecisionParams` | id, reason | drop_decision |
 | 18 | `SearchNotesParams` | keyword?, board_id?, project_id?, from?, to?, note_id? | search_notes |
-| 19 | `SetTodoStatusParams` | id, status（todo\|doing\|done） | set_todo_status |
+| 19 | `SetTodoStatusParams` | id, status（todo\|doing\|done）, expected? | set_todo_status |
 | 20 | `ListBacklogParams` | board_id?, project_id? | list_backlog |
 | 21 | `ListProjectsParams` | include_archived?（默认 false） | list_projects |
 | 22 | `CreateProjectParams` | name, color, description? | create_project |
@@ -369,7 +407,7 @@
 | create_todo | `todos::create` | create_todo |
 | update_todo | `todos::update_checked` | update_todo（桌面快照必填，MCP 可选） |
 | complete_todo | `todos::transition`，`StatusChange::Completion` | complete_todo（桌面另需快照） |
-| set_todo_status | `todos::transition`，`StatusChange::Column` | set_todo_status（桌面另需快照） |
+| set_todo_status | `todos::transition`，`StatusChange::Column` | set_todo_status（桌面必须提供快照，MCP 可选） |
 | add_quick_note | `quick_notes::create_in_project` | add_quick_note |
 | update_quick_note | `quick_notes::update_content` | update_quick_note |
 | list_report_completions | `report::list_completions` | list_report_completions |
@@ -388,7 +426,7 @@
 | get_upcoming | `todos::list_upcoming` | get_upcoming |
 | list_decisions | `decisions::list`（E1 起含 keyword 过滤，上限 200 + truncated） | list_decisions |
 | create_decision | `decisions::create` | create_decision |
-| resolve_decision | `decisions::resolve_with_todo_title` | resolve_decision |
+| resolve_decision | `decisions::submit` | resolve_decision（仅主窗口可登记已启用规则） |
 | drop_decision | `decisions::drop_decision` | drop_decision |
 | search_notes | `quick_notes::search_with_id` | search_notes |
 | get_setting | `settings::get_mcp`（白名单只读） | get_setting（GUI 全键可读；MCP 仅白名单） |

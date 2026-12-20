@@ -77,6 +77,64 @@ struct Access {
     budget: Rc<Budget>,
 }
 
+// The decision tool can now follow a live task. Authorizing the decision
+// alone must not give a plugin task lookup or task creation privileges.
+fn can_read_todos(permissions: &[String]) -> bool {
+    permissions
+        .iter()
+        .any(|p| matches!(p.as_str(), "get_todo" | "list_todos"))
+}
+
+fn check_decision_access(permissions: &[String], name: &str, args: &Value) -> Result<()> {
+    let allowed = |method: &str| permissions.iter().any(|p| p == method);
+    if name == "create_decision"
+        && args["source_kind"].as_str().map(str::trim) == Some("session")
+        && args["source_ref"]
+            .as_str()
+            .is_some_and(|s| s.trim().starts_with("工作流即时 "))
+    {
+        ensure!(
+            allowed("list_decisions") && allowed("read_run"),
+            "复用即时决定需获准读取决定和执行记录"
+        );
+    }
+    if name == "resolve_decision" {
+        let followup = &args["followup"];
+        let update = &args["update"];
+        if update.is_null() && args["spawn_todo"].as_bool().unwrap_or(followup.is_null()) {
+            ensure!(allowed("create_todo"), "派生行动需获准创建待办");
+        }
+        if !followup["todo_id"].is_null()
+            || (update["op"] == "verify" && update["version"].is_null())
+        {
+            ensure!(can_read_todos(permissions), "关联或核实行动需获准读取待办");
+        }
+    }
+    Ok(())
+}
+
+fn filter_decision_result(permissions: &[String], name: &str, result: &mut Value) {
+    if can_read_todos(permissions) {
+        return;
+    }
+    let redact = |item: &mut Value| {
+        if matches!(item["followup"]["kind"].as_str(), Some("task" | "current")) {
+            if let Some(object) = item.as_object_mut() {
+                object.remove("followup");
+            }
+        }
+    };
+    match name {
+        "list_decisions" => {
+            if let Some(items) = result["items"].as_array_mut() {
+                items.iter_mut().for_each(redact);
+            }
+        }
+        "create_decision" | "resolve_decision" => redact(result),
+        _ => {}
+    }
+}
+
 impl Access {
     fn call(&self, name: &str, raw: &str) -> Result<Value> {
         self.budget.calls.set(self.budget.calls.get() + 1);
@@ -191,9 +249,13 @@ impl Access {
                 self.writing,
             );
         }
-        self.handle
+        check_decision_access(&self.permissions, name, &args)?;
+        let mut result = self
+            .handle
             .block_on(self.business.plugin_call(name, args, self.writing))
-            .map_err(|e| anyhow!("{}", e.message))
+            .map_err(|e| anyhow!("{}", e.message))?;
+        filter_decision_result(&self.permissions, name, &mut result);
+        Ok(result)
     }
 
     fn send(&self, name: String, raw: String) -> String {
@@ -357,4 +419,31 @@ pub(super) fn run(
         "扩展已变化，请重新加载"
     );
     Ok(serde_json::from_str(&text)?)
+}
+
+#[cfg(test)]
+mod decision_permissions {
+    use super::*;
+
+    #[test]
+    fn decision_permission_alone_cannot_create_or_inspect_tasks() {
+        let permissions = vec!["resolve_decision".to_string(), "list_decisions".to_string()];
+        let resolve = |args| check_decision_access(&permissions, "resolve_decision", &args);
+        assert!(resolve(json!({"resolution":"已决定"})).is_err());
+        assert!(resolve(json!({"followup":{"kind":"task"},"spawn_todo":true})).is_err());
+        assert!(resolve(json!({"followup":{"kind":"current","todo_id":"t"}})).is_err());
+        assert!(resolve(json!({"update":{"op":"verify","evidence":"e"}})).is_err());
+        assert!(resolve(json!({"followup":{"kind":"record"}})).is_ok());
+        assert!(resolve(json!({"update":{"op":"verify","version":"v1"}})).is_ok());
+        let immediate = json!({"source_kind":" session ","source_ref":" 工作流即时 r "});
+        assert!(check_decision_access(&permissions, "create_decision", &immediate).is_err());
+        let task = json!({"kind":"task","todo_id":"t","todo_title":"不应披露"});
+        let mut result = json!({"items":[{"id":"d","followup":task},{"followup":{"kind":"rule"}}]});
+        let mut full = result.clone();
+        filter_decision_result(&permissions, "list_decisions", &mut result);
+        assert_eq!(result["items"][0], json!({"id":"d"}));
+        assert_eq!(result["items"][1]["followup"]["kind"], "rule");
+        filter_decision_result(&["get_todo".into()], "list_decisions", &mut full);
+        assert_eq!(full["items"][0]["followup"], task);
+    }
 }

@@ -9,7 +9,7 @@
 > 迁移、共享数据结构和统计口径分别见 `workbench-core/src/db/migrate.rs`、`workbench-core/src/domain/model.rs`、`workbench-core/src/domain/report.rs`。桌面兼容类型在 `src-tauri/src/domain/model.rs`。
 > 口径若变更，需同步更新本文与产品文档 §4.4。
 >
-> **当前版本 V15**。V10–V12 增加同步元数据，V13 起保存本机工作记录。下述 V8 是历史基线。
+> **当前版本 V16**。V10–V12 增加同步元数据，V13 起保存本机工作记录。V16 单独保存本机的决定去向与核实依据。下述 V8 是历史基线。
 >
 > **V8**（2026-10-21，Pi 受管宿主 / 审批 / 授权 / 变更序号）：20 张表、34 个显式索引。V1 8 张表原文不变，V2–V8 只含增量 DDL（V2：3 张新表 + ALTER + 回填 + 6 个索引；V3：2 张新表 + ALTER + 3 个索引；V4：1 个 ALTER + 1 个索引；V5：2 张新表 + 2 个 ALTER + 5 个索引；V6：1 个 ALTER；V7：2 个 ALTER + 两类回填；V8：5 张新表 + 3 个 ALTER + 11 个索引 + 旧通道退出回填 + revision 触发器），见 §2.9 起与 §5。V3 = agent harness MVP（`agent-harness.md`）；V4 = 链接文件夹真嵌套（C6）；V5 = 会话通道（sessions/messages，`session-model.md`）；V6 = 里程碑阶段 / 期次列；V7 = 待决定来源 + `done_at` 规范化；V8 = Pi 受管宿主、审批、授权、工具幂等与 revision（`../design/pi-host-integration-contract.md`）。
 >
@@ -651,7 +651,26 @@ CREATE INDEX idx_tool_recovery_state ON tool_recovery_receipts(state, updated_at
 
 `idx_records_owner` 按插件、集合、更新时间索引。新增记录和回执状态变动都会触发 `change_revision`。插件只能访问自己的记录和调用回执。本人经本机接口可跨提供方查阅和导出。
 
-## 3. 索引清单（V1–V7：23 个；V8 新增 11 个 → 34 个；V9 新增 5 个 → 39 个；V12 新增 1 个 → 40 个；V13 新增 3 个 → 43 个；V14 新增 1 个 → 44 个；V15 新增 1 个 → 45 个）
+### 2.26 V16 决定的去向、暂留与核实
+
+原 `decisions` 三态和同步协议 1 的九类数据投影保持不变。新增本机表 `decision_followups`，每次变更只追加一行，按决定取最大版本。桌面和服务端各自在所在数据库中保存，不会通过个人同步传给另一端。完整备份、恢复和用户全量 JSON 导出保留本表，普通报告不插入暂留信息、规则或复验材料。
+
+| 列 | 类型和约定 |
+| --- | --- |
+| `decision_id`、`revision` | TEXT、INTEGER 联合主键。正整数版本递增，尚未登记时 DTO 返回 0。追加触发 `change_revision` |
+| `operation`、`created_at` | 非空 TEXT。操作为 resolve、defer、resume、activate_rule、verify、legacy、invalidate 或 recheck。记录写入时间 |
+| `kind`、`todo_id`、`rule_ref` | 可空 TEXT。去向为 record（仅留结论）、current（改变已有工作）、task（关联或新建行动）、rule（规则修订）。任务只按 ID 引用同项目待办。规则引用只作资料，不会访问链接、修改文件或授予权限 |
+| `request_json` | 可空 TEXT。显式落定时保存规范化的去向、是否派生和原始行动标题，后续版本沿用。原结论与请求一致才可重试。旧调用和历史关联不据此重试 |
+| `version`、`activation_evidence`、`evidence` | 可空 TEXT。本人在可信桌面窗口登记已核实启用的规则版本与依据，实际复验另记证据。登记不会执行审校或启用。任务复验只写 evidence |
+| `reason`、`owner`、`trigger_condition` | 可空 TEXT。暂留原因、谁能补充、何时再看，三项一起填写。恢复处理仍为 pending，清除当前暂留标记并保留历史 |
+
+- 落定、引用校验、派生未排期待办和来源关系在一个写事务中完成。更新暂留或核实记录须带所见版本。显式派生的行动标题必须区别于原问题及同项目未完成任务的标题。更改已有工作只建立关联，实际操作由具备相应权限的客户端完成。生成新待办时沿用 `sync_derived` 记录本机来源。升级仅接续有该关系、同项目且未删除的已决定项和待办。其余历史保留原文，不根据标题补造关系。 旧式 JSON 恢复遇到同一决定的重复版本会停止导入，避免覆盖已有依据。
+- 决定的归属、内容、结论、状态、来源或删除标记发生改变时，同一事务使旧去向及暂留失效。同步发生冲突、撤下本机派生关系时也停用原关联。任务移出项目或删除后不再提供其标题、状态和旧验证依据。重新打开、改名或移入其他项目时，旧验证不能自动恢复。以上规则也适用于同步回放。待办查询与决定在同一读取快照，按当前项目和有效状态核对。
+- `Decision.followup.state` 依现有事实计算。仅留据为 recorded。规则待本人审校或行动尚未开始为 pending。已登记启用、正在行动、完成后尚未核实为 applying。task 须任务已完成，current 须已开始或完成，rule 须与本人登记的版本一致。满足相应条件且另有复验依据才为 verified。没有本机依据时不猜测其他设备的实施状态。 独立任务另有 `action_unchanged`。只在最近操作为 resolve 且关联任务仍属于本项目并可见时返回 true。此前的暂留记录不影响该值。重新打开、退回待办列、改派、复验或迁入的旧关联均为 false。该字段只帮助核对中断的开工操作，不授予开工权限。
+
+## 3. 索引清单（V1–V7：23 个；V8 新增 11 个 → 34 个；V9 新增 5 个 → 39 个；V12 新增 1 个 → 40 个；V13 新增 3 个 → 43 个；V14 新增 1 个 → 44 个；V15 新增 1 个 → 45 个；V16 新增 1 个 → 46 个）
+
+V16 新增 `idx_decision_followup_todo`，按 `todo_id, decision_id, revision` 索引带待办引用的本机记录。
 
 V1（8 个）：
 
@@ -754,7 +773,7 @@ CREATE UNIQUE INDEX idx_decisions_live_source ON decisions(source_note_id)
 
 ## 5. 迁移机制
 
-- **版本数组**：`MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15]`（V2 于 2026-10-11 S1 落地；V3 于 2026-10-11 H0 落地；V4 于 2026-10-11 C6 落地；V5 于 2026-10-11 会话通道 S0 落地；V6 于 2026-10-15 宏观里程碑视图 S1 落地；V7 于 2026-10-21 决定来源 + done_at 规范化落地；V8 于 2026-10-21 Pi 宿主/审批/授权/变更序号落地），数组下标 + 1 = 版本号，用 `PRAGMA user_version` 记录当前版本。
+- **版本数组**：`MIGRATIONS: &[&str] = &[V1, V2, V3, V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16]`（V2 于 2026-10-11 S1 落地；V3 于 2026-10-11 H0 落地；V4 于 2026-10-11 C6 落地；V5 于 2026-10-11 会话通道 S0 落地；V6 于 2026-10-15 宏观里程碑视图 S1 落地；V7 于 2026-10-21 决定来源 + done_at 规范化落地；V8 于 2026-10-21 Pi 宿主/审批/授权/变更序号落地），数组下标 + 1 = 版本号，用 `PRAGMA user_version` 记录当前版本。
 - **V8 批次内容**（`const V8`）：5 张新表（`pi_turns` / `session_grants` / `approval_requests` / `tool_executions` / `change_revision`）+ 3 个 `ALTER TABLE agent_tasks ADD COLUMN`（`execution_session_id` / `approval_id` / `scopes_json`）+ 11 个显式索引（含同待办活动任务唯一约束）+ 旧通道退出回填（旧 agent 停用、旧未完成任务中断、旧未完成消息失败）+ 全部业务表 revision 触发器。无 V1–V7 原文修改。
 - **执行**（`migrate::run`）：逐版本比较 `user_version`，低于版本号的迁移在事务内 `execute_batch` 并更新 `user_version`；幂等（重复执行不报错，有单测 `migrate_idempotent`）。
 - **V2 批次内容**（`const V2`，只含增量 DDL，V1 原文不改）：3 张新表（§2.9–2.11）+ 3 个 `ALTER TABLE ADD COLUMN` + `status` 回填 + 6 个部分索引（§3）。
@@ -804,7 +823,7 @@ CREATE UNIQUE INDEX idx_decisions_live_source ON decisions(source_note_id)
 | `BoardOpenCount` | 板块未完成计数（GUI 新命令 `list_board_open_counts`） | `board_id: String` + `count: i64`（全部未删除板块含归档；status ∈ todo/doing，排期 + backlog，排除 done/deleted） |
 | `QuickNote` | 随手记 | id, date, board_id, project_id, content, … |
 | `WorkFocus` | 全景及日历只读投影 | `date`、`through` 首尾含当日，`scheduled` 首日开工优先，无开工日时用截止日，`deadlines` 为未完成且窗口内截止的任务，可额外包含逾期。`doing` 按 `updated_at` 降序，`recent_done` 按实际完成时间取最后一项。各组以 `Todo.id` 定位，可交叉，均排除归档项目。详见 `domain/todos/focus.rs`。不改表或 A 层。 |
-| `Decision` | 待决定项 | id, board_id, project_id, title, context, status, resolution, source_note_id, source_kind（V7，`#[serde(default)]`，见 §2.19）, source_ref（V7，可空）, created_date, decided_date, …。落定响应 `decisions::ResolvedDecision` 保留这些顶层字段，并且只在本次生成未排期待办时附带 `spawned_todo_id`，不增加表列、列表字段或备份字段。 |
+| `Decision` | 待决定项 | id, board_id, project_id, title, context, status, resolution, source_note_id, source_kind, source_ref, created_date, decided_date, created_at, updated_at。V16 增加 followup_revision、可选 hold（reason、owner、trigger）和 followup（kind、state 及可选 todo_id、todo_title、todo_status、action_unchanged、rule_ref、version、activation_evidence、evidence），见 §2.26。落定响应 `decisions::ResolvedDecision` 保留这些顶层字段，只在派生未排期待办或精确重试该派生请求时附带 `spawned_todo_id`。 |
 | `Project` | 项目（V2） | id, name, color, description, sort_order, archived, … |
 | `LinkFolder` | 链接文件夹（V2，V4 起真嵌套） | id, project_id, parent_id（V4 可空 = 顶层，`#[serde(default)]`）, name, sort_order, … |
 | `Link` | 链接（V2） | id, folder_id, title, url, note, sort_order, … |
@@ -1000,8 +1019,56 @@ MCP / Pi 工具请求（未明确确认）
 恢复日志与回滚材料位于数据库旁，日志未妥善恢复或清理前普通连接拒绝访问；
 启动先处理日志，旧 schema 迁移前留完整备份，再执行顺序迁移。
 
+## 独立局域网团队服务数据库
+
+团队服务使用管理员单独指定的 SQLite 文件，独立的 `application_id=0x5742544D`、`user_version=3` 和 WAL。初始化只接受空库或服务自身的版本。不接入个人库、个人同步、个人导出、报告或备份。论坛来源和应用编号首次绑定后不能通过切换环境来接管原有账号。每个库对应一个稳定的 `team_id`。操作契约见[团队接口](./team-api.md)及[资料与委托接口](./team-materials.md)。
+
+| 表 | 字段与约定 |
+| --- | --- |
+| `team_meta` | 单行 id=1，team_id、forum_origin、client_id 为 TEXT，组名由环境提供 |
+| `members` | id 为 TEXT 主键，forum_sub 为唯一 TEXT，name、username 为显示资料。同一论坛身份再次登录复用 id |
+| `sessions` | token_hash 为 BLOB 主键，只保存不透明会话令牌的 SHA-256 摘要。member_id、grant_id 记录论坛授权归属。expires_at 为 UTC 秒。索引覆盖到期清理。论坛密钥、授权码、校验串、访问令牌不入库 |
+| `projects` | id、title、goal、stage、exit_criteria、stage_reason、owner_id、updated_at 为 TEXT，version 为 INTEGER。仅负责人可调整，最近阶段或条件变化的理由单独保留 |
+| `tasks` | id、project_id、title、purpose、acceptance、assignment、status、blocked_reason、help_needed、progress、result、updated_at 为 TEXT，assignee_id、due_date 可空。V2 增加可空 TEXT `done_at` 及 `completed_by`（成员外键）。assignment 为 unassigned、assigned 或 claimed，status 为 todo、doing 或 done。version 为 INTEGER。按项目索引 |
+| `dependencies` | task_id、depends_on 为 TEXT 联合主键，同项目、无重复、无自依赖、无环。单独维护前置关系，不自动更改手工阻塞或进度 |
+| `events` | seq 自增，id 唯一。project_id、可空 task_id、actor_id、actor_name、via、kind、summary、at 保存发生时的操作者和变更摘要。V3 的 via 支持 member 或 ai，可空 delegation_id 留在服务端。快照在获准范围内按 seq 倒序取最近 200 条 |
+| `change_receipts` | member_id、request_id 为联合主键，payload_hash 为规范 JSON 的 SHA-256 摘要，response 为原成功回执 JSON。每次重试仍需核对当前身份、有效会话和论坛授权 |
+| `delegations` | V3 新增。id 为 TEXT 主键，member_id、project_id、label、scopes_json、expires_at 记录本人授予的项目和范围，到期秒数不超过父会话。token_hash 为唯一 BLOB，只保存委托令牌摘要。parent_hash 外键指向原 session 摘要，删除会话时置空。revoked 为显式撤销标志，实际失效还包括父会话失效及过期。按成员及父会话索引 |
+| `agent_receipts` | delegation_id、request_id 联合主键，payload_hash、response 与成员回执同义。委托之间及与成员回执均不互通 |
+| `materials` | id 为 TEXT 主键。project_id、可空 task_id、kind、author_id 为固定归属、类型和最初作者，version 为当前版本，按项目索引。kind 为 resource、decision、result、handoff、workflow 或 attachment |
+| `material_versions` | material_id、version 联合主键。title、body、url、scenario、inputs、outputs、flagged、filename、size、sha256、可空 content BLOB、actor_id、actor_name、via、updated_at 保存每版资料与来源。附件最多 4 MiB，摘要为小写十六进制 SHA-256。快照仅含当前版本的文本、元数据和标记。按版本取回时先核查身份及内容摘要 |
+| `task_text_sources` | V3 增补表，task_id、field 联合主键。field 为 progress 或 result，actor_id、actor_name、via 分别为当前文字的作者编号、姓名和来源渠道。仅在文字实际变化时改写，清空时删除对应来源。任务快照按字段返回 progress_by、progress_name、progress_via 及 result_by、result_name、result_via。早期隔离 V3 在打开时补建空表，不推断原文作者 |
+| `decision_actions` | V3 增补表，id 为 TEXT 主键。project_id、project_title、project_version（提交前的项目版本）、material_id、material_version、actor_id、actor_name、at 记录负责人本人将已公开的关键决定落实到哪一个项目。外键指向该资料的确切版本。可空 stage_json 保存阶段名、原条件、原理由、新条件、新理由及前后版本。tasks_json 只保存本次选中任务的编号、原名、当时负责人、原验收要求、新验收要求及前后版本。按项目建索引，关联原版标题回查。旧库打开时补建空表，无来源的旧调整不补造历史 |
+| `workflow_uses` | id 为 TEXT 主键。project_id、task_id、material_id、material_version 和选用时的 actor_id、actor_name、via、at 留存实际选用版本及来源，外键指向该资料的具体版本，按项目索引。快照联查具体版本的标题 material_title，后续改名不追溯替换。outcome 初始为空，仅选用成员可补交一次，同时写入 outcome_via、outcome_actor_name 和 outcome_at，未交回时后三项为空 |
+
+团队库 V1 到 V2 在运行前的同一事务内追加完成字段，旧版已完成条目没有可靠的完成时刻，不用更新时间冒充，保留空值。任务从其他状态转入 done 时由服务端记录 UTC 时间及操作者，后续改派、补成果均不改变完成时间。重新打开清空两项，再完成记录新的事实。客户端不能提交完成时刻和代签身份。个人回顾以本地日期归属，仅按任务稳定编号计当前完成一次，另列本人的团队工作。回退时停服，恢复升级前的完整团队副本再使用老程序。
+
+V3 在同一升级事务内扩充事件来源，保留原事件顺序、编号和所有成员回执。tasks 新增可空 TEXT `completed_via`，有明确完成事实的 V2 记录补 member，V1 未知来源保留空值。新完成由服务记录 member 或 ai，重开同时清空时间、成员和渠道。服务器核对委托人身份后才可授予及撤销。委托只继承指定项目和显式操作，绑定签发时的论坛会话，重新登录不会恢复旧委托。授权密钥不进快照、事件或回执。不同账号及不同委托相同请求编号可独立使用。项目和资料的成员视图不包含服务内部授权标识。
+
+项目、任务的版本从 1 开始，每次成功变更多 1。认领使用写事务核对版本、未完成和未分配条件。写入、事件与回执一同提交或一同回滚。项目、任务、成员及事件对外均使用不透明 UUID。时间为 UTC RFC3339，截止日采用 `YYYY-MM-DD`。成员、项目与待办通过外键在本库关联。数据库保存的资料均属于该团队，成员可见项目和任务，接口不回传论坛 sub、grant_id 或凭据摘要。
+
 ## 12. 权威性声明
 
 - 本文件是**表结构、索引、迁移、DTO、周期 key、聚合口径**的唯一事实源。
 - 产品文档 §6.2「数据模型草案」为**概念视图**，字段级细节以本文为准。
 - 相关：命令 API [`commands-api.md`](./commands-api.md) · MCP 接口 [`mcp-api.md`](./mcp-api.md) · 架构 [`architecture.md`](./architecture.md) · agent harness 设计 `agent-harness.md`
+
+桌面端用操作系统当前用户的凭据库保存团队服务来源、团队和成员编号、到期时间、会话代号及令牌。条目按本机个人工作区路径的摘要区分，服务名为 `WorkBench.Team.Device.v1`。身份不进个人数据库、同步、备份或前端存储。桌面侧操作只返回会话代号和非秘密元数据。
+
+桌面在本机系统凭据库中另设 `WorkBench.Team.Delegation.v1`，按委托编号保存该委托的令牌、原服务、团队、成员、项目、到期时间和签发时的会话代号。会话代号对应的本机许可在 `WorkBench.Team.DelegationGate.v1`，记录成员、是否停用和索引页数，每页最多 20 个非秘密委托编号。本机退出时先停用，再清除本次会话的委托条目及索引。独立 `--team-mcp` 入口按委托编号取本人的 AI 委托，每次调用重查本机许可和远端有效性，不读取成员登录凭据、个人库或私稿。撤销时删除本机对应条目，在其他设备撤销则以服务核对为准。签发到达前连接中断可在本人授权列表查找并撤销，不能从服务补取原令牌。
+
+## 本机团队私人记录
+
+操作系统当前用户的本地数据目录下使用独立根 `WorkBench.Team.Private.v1`。第一级子目录为个人工作区数据库路径的 SHA-256 摘要，文件名为服务来源、团队编号、成员编号三元组的 SHA-256 摘要加 `.sqlite3`。这是本机独立 SQLite 文件，`application_id=0x57425054`、`user_version=1`，不属于团队服务或个人工作台的业务库。存储依赖操作系统用户目录的访问权限。访问令牌仍只在操作系统凭据库中。
+
+目录、数据库和已存在的 SQLite 辅助文件不得经软链接或 Windows 重解析点重定向。常规定时刷新只更新变化的任务、归属和核实时间。桌面将联网快照、交付、重试与放弃请求串行处理，退出可以独立执行。旧账号的迟到响应不能恢复该账号的缓存访问。
+
+| 表 | 字段及约定 |
+| --- | --- |
+| `local_view` | 单行 id=1。epoch 为当前已核实会话代号的摘要，as_of 为最近一次成功取得团队快照的 UTC RFC3339 时间。新会话在重新取得快照前不能读旧数据 |
+| `personal_items` | project_id、task_id 联合主键。project_title、old_title 是本人负责时看到的名称。task_json 为仅本人负责的团队任务，waits_json 只保存尚未完成的前置标题。note、steps_json、可空的 local_date 为私人资料。version 从 0 开始，仅编辑私人资料时递增 |
+| `personal_changes` | request_id 为主键。project_id、task_id、team_version、status、epoch 是原请求的目标、所见版本、目标状态和原会话摘要。state 为 pending、sent、conflict、confirmed 或 discarded。同一项目和任务只允许一个未确认操作，部分唯一索引覆盖前三种状态。最后两种只留在本机防止旧编号复用 |
+
+每次成功联网核实身份及任务快照后，只保留现在归属本人的任务副本。改派后有私人安排或未确认请求的条目保留本人原先看到的名称，清空团队任务正文和前置信息。私人日期与共同截止日分开，私人步骤与团队任务状态分开。团队完成和重开的实际结果只由服务端快照提供。
+
+断网时仅同一未过期的已核实会话可读缓存和编辑私人资料。客户端先持久化需要送达的操作，再按白名单组装公开请求。取回执与实际写入使用相同的请求编号及字段。联网同步只核对回执、版本和归属，不会自行重放。不同会话的待发工作在本人重新登录并核实后标为 `other_session`，不可沿用旧授权发送。私人资料不进入团队请求、个人同步、报告、导出、备份、插件或 AI 查询。

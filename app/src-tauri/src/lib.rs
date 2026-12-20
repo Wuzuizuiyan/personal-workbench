@@ -23,6 +23,8 @@ pub mod reminder;
 pub mod skill_commands;
 mod startup;
 pub mod sync;
+mod team;
+pub use team::run_stdio as team_stdio;
 pub mod tray;
 
 use commands::AppState;
@@ -198,6 +200,7 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
+        .manage(team::Client::system(&db_path))
         .manage(AppState {
             db_path: db_path.clone(),
         })
@@ -365,6 +368,7 @@ pub fn run() {
             commands::set_export_dir,
             commands::backup_now,
             commands::workspace_sync,
+            commands::workspace_team,
             commands::seed_demo,
             commands::list_projects,
             commands::create_project,

@@ -53,6 +53,10 @@ try {
       form: async opts => opts.fields.length ? mock.values : (mock.last = opts.message) };
     mock.operations = [];
     window.api = {
+      listRuns: async filter => {
+        mock.runFilter = filter;
+        return { items: mock.runs || [] };
+      },
       pluginInventory: async () => ({ items: mock.operations.length ? [{ plugin_id:'demo' }] : [] }),
       executePlugin: async (request,write) => {
         mock.operations.push({request,write});
@@ -98,6 +102,18 @@ try {
   await page.evaluate(() => { mock.confirm = true; });
   await toggle();
   assert.deepEqual(await state(), [['demo', 'version1'], [['demo', 'version1', true]]]);
+  const check = page.locator('.plug-review details').filter({hasText:'核对外部客户端'});
+  const status = check.locator('[role=status]');
+  await check.evaluate(el => { el.open = true; });
+  await page.waitForFunction(() => document.querySelector('.plug-review [role=status]')?.textContent.includes('还没有'));
+  assert.deepEqual(await page.evaluate(() => mock.runFilter), {provider:'plugin/demo',limit:1});
+  await page.evaluate(() => { mock.runs = [{title:'<img>已登记',updated_at:'2026-01-01'}]; });
+  await refresh();
+  await check.evaluate(el => { el.open = true; });
+  await page.waitForFunction(() => document.querySelector('.plug-review [role=status]')?.textContent.includes('最近一次'));
+  assert.match(await status.textContent(), /<img>已登记/);
+  assert.equal(await status.locator('img').count(),0);
+  assert.equal(await page.evaluate(() => mock.operations.length),0);
   const content = await frame.getAttribute('srcdoc');
   assert.match(content, /default-src 'none'/);
   assert.match(content, /<details open/);

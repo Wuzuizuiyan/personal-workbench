@@ -21,6 +21,7 @@
 <link rel="stylesheet" href="css/decisions.css">
 <link rel="stylesheet" href="css/context-menu.css">
 <link rel="stylesheet" href="css/sync.css">
+<link rel="stylesheet" href="css/team.css">
 </head>
 <body>
 
@@ -29,6 +30,7 @@
   <button class="nav find-entry" id="find-btn" title="搜索任务、项目、随手记和决定  Ctrl + K" aria-label="查找" aria-keyshortcuts="Control+k"><span data-ico="search"></span><span>查找</span><kbd>Ctrl K</kbd></button>
   <div class="nav-list">
     <button class="nav on" data-view="pano" title="全景"><span data-ico="pano"></span><span>全景</span></button>
+    <button class="nav" data-view="team" title="团队"><span data-ico="team"></span><span>团队</span></button>
     <button class="nav" data-view="decisions" title="待决定"><span data-ico="dec"></span><span>待决定</span><span class="badge" id="dec-badge" style="display:none"></span></button>
     <button class="nav" data-view="calendar" title="日历"><span data-ico="calendar"></span><span>日历</span></button>
     <button class="nav" data-view="project" title="项目"><span data-ico="project"></span><span>项目</span></button>
@@ -415,6 +417,8 @@
       </div>
     </div></div>
 
+    <div class="view" id="view-team"><div class="page team-page" id="team-desk" aria-label="团队项目"></div></div>
+
     <div class="view" id="view-decisions"><div class="page">
       <div class="filter-banner" data-view="decisions" style="display:none"></div>
       <div class="decision-tools">
@@ -424,6 +428,7 @@
           <button data-status="dropped" aria-pressed="false">已放弃 <span></span></button>
           <button data-status="all" aria-pressed="false">全部 <span></span></button>
         </div>
+        <button class="btn ghost" id="decision-history">核对历史</button>
         <button class="btn primary" id="dec-new"><span data-ico="plus"></span>新建待决定</button>
       </div>
       <div class="decision-filter">
@@ -745,6 +750,11 @@
 <script src="js/views/pool.js"></script>
 <script src="js/views/board.js"></script>
 <script src="js/views/project.js"></script>
+<script src="js/team.js"></script>
+<script src="js/team-personal.js"></script>
+<script src="js/team-decisions.js"></script>
+<script src="js/team-materials.js"></script>
+<script src="js/views/team.js"></script>
 <script src="js/views/decisions.js"></script>
 <script src="js/skill-review.js"></script>
 <script src="js/backup-restore.js"></script>
@@ -754,6 +764,7 @@
 <script src="js/views/plugin.js"></script>
 <script src="js/task-panel.js"></script>
 <script src="js/focus.js"></script>
+<script src="js/decision-actions.js"></script>
 <script src="js/capture.js"></script>
 <script src="js/find.js"></script>
 </body>

@@ -22,6 +22,11 @@ window.App.registerView('decisions', (model, App) => {
 
   function init() {
     $('dec-new').onclick = () => Capture.createDecision();
+    $('decision-history').onclick = () => {
+      if (!records || !sameVisit()) return;
+      if (truncated) return U.toast('结果不完整，请缩小关键词范围再核对。');
+      Capture.decisionHistory(records.filter(d => !model.data.board || d.board_id === model.data.board));
+    };
     for (const tab of tabs()) tab.onclick = () => {
       model.filterStatus(tab.dataset.status);
       paint();
@@ -167,6 +172,13 @@ window.App.registerView('decisions', (model, App) => {
       row.innerHTML = `<span class="decision-row-meta"><span>${project(d)}</span><time>${U.esc(when(d))}</time></span>
         <span class="decision-question">${U.esc(d.title)}</span>
         ${status === 'all' ? '<small>'+U.esc(labels[d.status] || '')+'</small>' : ''}`;
+      const action = DecisionActions.label(d);
+      if (action) {
+        const mark = document.createElement('small');
+        mark.className = 'decision-state';
+        mark.textContent = action;
+        row.appendChild(mark);
+      }
       row.onclick = () => current() && select(d, false);
       list.appendChild(row);
     }
@@ -197,6 +209,8 @@ window.App.registerView('decisions', (model, App) => {
     const pending = d.status === 'pending', dropped = d.status === 'dropped';
     const source = d.source_ref && d.source_ref !== d.source_note_id ? d.source_ref : '';
     const index = visible.indexOf(d);
+    const readOnly = App.isProjectHidden(d.project_id);
+    const canHold = !readOnly && pending && Number.isInteger(d.followup_revision);
     detail.innerHTML = `
       <div class="decision-strip">
         <strong class="${pending ? 'is-pending' : ''}">${labels[d.status]}</strong>
@@ -212,17 +226,25 @@ window.App.registerView('decisions', (model, App) => {
         <div class="decision-meta"><span>${project(d)}</span>${d.board_id ? '<span>'+App.boardName(d.board_id)+'</span>' : ''}</div>
         ${d.resolution ? `<section class="decision-verdict"><h3>${dropped ? '放弃理由' : '结论'} · ${U.esc(d.decided_date)}</h3><p>${U.esc(d.resolution)}</p></section>` : ''}
         ${d.context ? `<section><h3>背景</h3><p>${U.esc(d.context)}</p></section>` : ''}
+        ${DecisionActions.detail(d,readOnly)}
         <section class="decision-source"><h3>来源</h3><p>${U.esc(U.decisionSourceLabel(d.source_kind))}${source ? ' · '+U.esc(source) : ''}</p>
           ${d.source_note_id ? '<details><summary>查看原始随手记</summary><div>正在读取…</div></details>' : ''}
         </section>
       </div>
       <div class="decision-actions">
-        ${pending ? '<button class="btn ghost" data-drop>放弃并留痕</button>' : ''}
+        ${pending && !readOnly ? '<button class="btn ghost" data-drop>放弃并留痕</button>' : ''}
+        ${canHold ? d.hold ? '<button class="btn" data-resume>恢复核对</button>' : '<button class="btn" data-hold>暂留</button>' : ''}
         <button class="btn primary" data-open>${pending ? '做出决定' : '查看记录'}${ICO.right}</button>
       </div>`;
     const current = rowsCurrent();
     const selected = () => current() && model.data.id === d.id;
     detail.querySelector('[data-open]').onclick = () => selected() && Capture.decision(d);
+    for (const [key,op] of Object.entries({hold:'defer',resume:'resume',verify:'verify',activate:'activate_rule'})) {
+      const button = detail.querySelector('[data-'+key+']');
+      if (button) button.onclick = () => selected() && Capture.reviseDecision(d,op);
+    }
+    const task = detail.querySelector('[data-task]');
+    if (task) task.onclick = () => selected() && TaskPanel.open(d.followup.todo_id);
     const drop = detail.querySelector('[data-drop]');
     if (drop) drop.onclick = () => selected() && Capture.decision(d,true);
     const original = detail.querySelector('details');

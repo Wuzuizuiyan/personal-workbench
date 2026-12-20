@@ -64,10 +64,21 @@ window.Find = (() => {
     let timer, seq=0, rows=[], active=-1, filter='', groups={}, warning='';
     const close = () => {
       ++seq;
+      if(window.TeamPersonal){
+        document.removeEventListener('team-personal-clear',close);
+        document.removeEventListener('team-personal-change',refreshTeam);
+      }
       clearTimeout(timer);
       dlg.close();
       dlg.remove();
     };
+    function refreshTeam(){
+      if(dlg.open&&query.value.trim())changed();
+    }
+    if(window.TeamPersonal){
+      document.addEventListener('team-personal-clear',close);
+      document.addEventListener('team-personal-change',refreshTeam);
+    }
     dlg.querySelector('.find-h button').onclick = close;
     dlg.oncancel = e => { e.preventDefault(); close(); };
     dlg.addEventListener('click', e => {
@@ -134,7 +145,8 @@ window.Find = (() => {
       groups = {
         project:App.catalog.projects.filter(p=>[p.name,p.description].some(s=>s?.toLowerCase().includes(q)))
           .map(p=>item(p.name,p.archived?'已归档':'项目概览',()=>App.openProject(p.id))),
-        board:result(tasks,t=>item(t.title,context(t)+' · '+states[t.status],()=>TaskPanel.open(t))),
+        board:[...result(tasks,t=>item(t.title,context(t)+' · '+states[t.status],()=>TaskPanel.open(t))),
+          ...(window.TeamPersonal?.search(q)||[])],
         note:result(notes,n=>item(n.content,context(n)+' · '+n.date,()=>Capture.note(n))),
         dec:result(decisions,d=>item(d.title,context(d)+' · '+(states[d.status]||'已处理'),()=>Capture.decision(d))),
         objects:result(objects,v=>v).filter(v=>v.object.source!=='workbench'||!['project','todo','decision','note'].includes(v.object.kind))

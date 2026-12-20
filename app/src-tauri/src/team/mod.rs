@@ -1,0 +1,466 @@
+//! A team session has a separate identity, lifetime and transport. The member
+//! token and OAuth verifier never go through the webview or the personal DB.
+mod agent;
+#[cfg(test)]
+mod bridge;
+mod delegations;
+mod files;
+mod network;
+pub use agent::run as run_stdio;
+mod personal;
+mod portal;
+mod private;
+#[cfg(test)]
+mod private_tests;
+mod vault;
+
+use network::send;
+use portal::Info;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    path::Path,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard,
+    },
+    time::Duration,
+};
+use uuid::Uuid;
+use vault::{Session, Vault};
+
+pub(crate) fn private_root() -> Option<std::path::PathBuf> {
+    dirs::data_local_dir().map(|p| p.join("WorkBench.Team.Private.v1"))
+}
+
+#[derive(Serialize, Debug)]
+pub struct Error {
+    pub code: &'static str,
+    pub message: &'static str,
+}
+type Result<T> = std::result::Result<T, Error>;
+pub fn err(code: &'static str, message: &'static str) -> Error {
+    Error { code, message }
+}
+fn changed() -> Error {
+    err("account", "当前账号已变更，请重新打开团队")
+}
+fn invalid() -> Error {
+    err("response", "团队服务返回的数据不匹配，已停止本次操作")
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Request {
+    Status,
+    Inspect {
+        server: String,
+    },
+    Login {
+        server: String,
+        expected: Info,
+    },
+    Cancel,
+    Logout {
+        epoch: String,
+    },
+    Snapshot {
+        epoch: String,
+    },
+    Change {
+        epoch: String,
+        change: Value,
+    },
+    PickAttachment {
+        epoch: String,
+        #[serde(default)]
+        retain_uploads: Vec<String>,
+    },
+    Material {
+        epoch: String,
+        material_id: String,
+        version: i64,
+    },
+    SaveAttachment {
+        epoch: String,
+        material_id: String,
+        version: i64,
+    },
+    Delegate {
+        epoch: String,
+        project_id: String,
+        label: String,
+        scopes: Vec<String>,
+    },
+    Revoke {
+        epoch: String,
+        delegation_id: String,
+    },
+    DelegationSetup {
+        epoch: String,
+        delegation_id: String,
+    },
+    Personal {
+        epoch: String,
+    },
+    SavePersonal {
+        epoch: String,
+        project_id: String,
+        task_id: String,
+        expected_version: i64,
+        private: Value,
+    },
+    MarkPersonal {
+        epoch: String,
+        project_id: String,
+        task_id: String,
+        expected_version: i64,
+        status: String,
+        request_id: String,
+    },
+    RetryPersonal {
+        epoch: String,
+        project_id: String,
+        task_id: String,
+        request_id: String,
+    },
+    DiscardPersonal {
+        epoch: String,
+        project_id: String,
+        task_id: String,
+        request_id: String,
+    },
+}
+
+pub struct Client {
+    vault: Mutex<Vault>,
+    attempt: AtomicU64,
+    private_dir: Option<std::path::PathBuf>,
+    updates: tokio::sync::Mutex<()>,
+}
+
+impl Client {
+    pub fn system(db_path: &Path) -> Self {
+        Self {
+            vault: Mutex::new(Vault::system(db_path)),
+            attempt: AtomicU64::new(0),
+            private_dir: private::root(db_path),
+            updates: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    fn lock(&self) -> Result<MutexGuard<'_, Vault>> {
+        self.vault
+            .lock()
+            .map_err(|_| err("vault", "请重新启动工作台后再登录"))
+    }
+
+    fn active(vault: &mut Vault, epoch: Option<&str>) -> Result<Option<Session>> {
+        let Some(s) = vault.get()? else {
+            return Ok(None);
+        };
+        if epoch.is_some_and(|e| e != s.epoch) {
+            return Err(changed());
+        }
+        if !chrono::DateTime::parse_from_rfc3339(&s.expires_at)
+            .is_ok_and(|v| v > chrono::Utc::now())
+        {
+            vault.set(None)?;
+            if epoch.is_some() {
+                return Err(err("expired", "登录已过期，请重新登录论坛"));
+            }
+            return Ok(None);
+        }
+        Ok(Some(s))
+    }
+
+    fn session(&self, epoch: &str) -> Result<Session> {
+        Self::active(&mut *self.lock()?, Some(epoch))?.ok_or_else(changed)
+    }
+
+    fn forget(&self, epoch: &str) -> Result<()> {
+        let mut vault = self.lock()?;
+        if !vault.get()?.is_some_and(|s| s.epoch == epoch) {
+            return Err(changed());
+        }
+        vault.set(None)
+    }
+
+    fn describe(session: Option<Session>) -> Value {
+        if let Some(s) = session {
+            json!({"signed_in":true,"epoch":s.epoch,"team_id":s.team_id,"member_id":s.member_id,
+                "server":s.server,"expires_at":s.expires_at})
+        } else {
+            json!({"signed_in":false})
+        }
+    }
+
+    async fn inspect(server: &str) -> Result<Info> {
+        let data = send(server, "forum", None, None).await?;
+        serde_json::from_value::<Info>(data)
+            .map_err(|_| invalid())?
+            .validate()
+    }
+
+    async fn member(&self, epoch: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+        let s = self.session(epoch)?;
+        let response = send(&s.server, path, Some(&s.token), body).await;
+        // A late response to a previous identity must neither populate a
+        // different account's UI nor erase the next account's credential.
+        self.session(epoch)?;
+        match response {
+            Ok(data) => {
+                if path == "snapshot"
+                    && (data["team_id"] != s.team_id
+                        || data["me"]["id"] != s.member_id
+                        || ["members", "projects", "tasks", "events"]
+                            .iter()
+                            .any(|k| !data[*k].is_array()))
+                {
+                    self.forget(epoch)?;
+                    return Err(invalid());
+                }
+                Ok(data)
+            }
+            Err(e) => {
+                if e.code == "expired"
+                    || (matches!(path, "snapshot" | "receipt") && e.code == "forbidden")
+                {
+                    self.forget(epoch)?;
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn login(
+        &self,
+        server: String,
+        expected: Info,
+        open: impl FnOnce(String) -> Result<()>,
+    ) -> Result<Value> {
+        let server = portal::origin(server.trim(), false)?;
+        if Self::active(&mut *self.lock()?, None)?.is_some() {
+            return Err(err("account", "请先退出当前团队账号"));
+        }
+        let id = self.attempt.fetch_add(1, Ordering::SeqCst) + 1;
+        let info = Self::inspect(&server).await?;
+        if info != expected {
+            return Err(err("changed", "论坛或团队信息已变化，请重新核对"));
+        }
+        let state = portal::nonce();
+        let verifier = portal::nonce();
+        let url = portal::authorize(&info, &state, &verifier)?;
+        let listener = portal::listen().await?;
+        let cancelled = || err("cancelled", "登录已取消");
+        if self.attempt.load(Ordering::SeqCst) != id {
+            return Err(cancelled());
+        }
+        open(url)?;
+        let watch = async {
+            while self.attempt.load(Ordering::SeqCst) == id {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+            }
+        };
+        let code = tokio::select! {
+            result=portal::receive(listener,&state)=>result?,
+            _=watch=>return Err(cancelled())
+        };
+        let data = send(
+            &server,
+            "login",
+            None,
+            Some(&json!({"code":code,"verifier":verifier})),
+        )
+        .await?;
+        let field = |v: &Value| {
+            v.as_str()
+                .filter(|s| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control))
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        };
+        let token = field(&data["session_token"])?;
+        let s = Session {
+            server,
+            team_id: field(&data["team_id"])?,
+            member_id: field(&data["member"]["id"])?,
+            epoch: Uuid::new_v4().to_string(),
+            expires_at: field(&data["expires_at"])?,
+            token,
+        };
+        let store = || {
+            let mut vault = self.lock()?;
+            if self.attempt.load(Ordering::SeqCst) != id {
+                return Err(cancelled());
+            }
+            if s.team_id != info.team_id || Self::active(&mut vault, None)?.is_some() {
+                return Err(changed());
+            }
+            if !chrono::DateTime::parse_from_rfc3339(&s.expires_at)
+                .is_ok_and(|v| v > chrono::Utc::now())
+            {
+                return Err(invalid());
+            }
+            vault.set(Some(s.clone()))
+        };
+        if let Err(e) = store() {
+            let _ = send(&s.server, "logout", Some(&s.token), Some(&json!({}))).await;
+            return Err(e);
+        }
+        Ok(Self::describe(Some(s)))
+    }
+
+    pub async fn dispatch(
+        &self,
+        request: Request,
+        open: impl FnOnce(String) -> Result<()>,
+        choose: impl FnOnce(Option<String>) -> Result<std::path::PathBuf>,
+    ) -> Result<Value> {
+        match request {
+            Request::Status => Ok(Self::describe(Self::active(&mut *self.lock()?, None)?)),
+            Request::Inspect { server } => {
+                let base = portal::origin(server.trim(), false)?;
+                Ok(json!(Self::inspect(&base).await?))
+            }
+            Request::Login { server, expected } => self.login(server, expected, open).await,
+            Request::Cancel => {
+                self.attempt.fetch_add(1, Ordering::SeqCst);
+                Ok(json!({"cancelled":true}))
+            }
+            Request::Logout { epoch } => {
+                self.attempt.fetch_add(1, Ordering::SeqCst);
+                let s = self.session(&epoch)?;
+                self.forget(&epoch)?;
+                let revoked = send(&s.server, "logout", Some(&s.token), Some(&json!({})))
+                    .await
+                    .is_ok_and(|v| v["ok"] == true);
+                Ok(json!({"signed_in":false,"remote_revoked":revoked}))
+            }
+            Request::Snapshot { epoch } => {
+                let _guard = self.updates.lock().await;
+                self.refresh_personal(&epoch).await
+            }
+            Request::PickAttachment {
+                epoch,
+                retain_uploads,
+            } => self.pick(&epoch, &retain_uploads, choose),
+            Request::Material {
+                epoch,
+                material_id,
+                version,
+            } => {
+                self.material(&epoch, &material_id, version, false, choose)
+                    .await
+            }
+            Request::SaveAttachment {
+                epoch,
+                material_id,
+                version,
+            } => {
+                self.material(&epoch, &material_id, version, true, choose)
+                    .await
+            }
+            Request::Delegate {
+                epoch,
+                project_id,
+                label,
+                scopes,
+            } => {
+                let _guard = self.updates.lock().await;
+                self.delegate(&epoch, project_id, label, scopes).await
+            }
+            Request::Revoke {
+                epoch,
+                delegation_id,
+            } => self.revoke(&epoch, &delegation_id).await,
+            Request::DelegationSetup {
+                epoch,
+                delegation_id,
+            } => self.setup(&epoch, &delegation_id),
+            Request::Personal { epoch } => self.local(&epoch, private::view),
+            Request::SavePersonal {
+                epoch,
+                project_id,
+                task_id,
+                expected_version,
+                private,
+            } => self.local(&epoch, |tx, s| {
+                private::save(tx, s, &project_id, &task_id, expected_version, private)
+            }),
+            Request::MarkPersonal {
+                epoch,
+                project_id,
+                task_id,
+                expected_version,
+                status,
+                request_id,
+            } => {
+                let _guard = self.updates.lock().await;
+                let s = self.session(&epoch)?;
+                let q = private::Change {
+                    id: request_id,
+                    project: project_id,
+                    task: task_id,
+                    version: expected_version,
+                    status,
+                    epoch: private::epoch(&s),
+                    state: "pending".into(),
+                };
+                if self.local(&epoch, |tx, s| private::enqueue(tx, s, &q))? {
+                    self.deliver(&epoch, &q).await?;
+                }
+                self.local(&epoch, private::view)
+            }
+            Request::RetryPersonal {
+                epoch,
+                project_id,
+                task_id,
+                request_id,
+            } => {
+                let _guard = self.updates.lock().await;
+                self.retry_personal(&epoch, &project_id, &task_id, &request_id)
+                    .await
+            }
+            Request::DiscardPersonal {
+                epoch,
+                project_id,
+                task_id,
+                request_id,
+            } => {
+                let _guard = self.updates.lock().await;
+                self.local(&epoch, |tx, s| {
+                    private::discard(tx, s, &project_id, &task_id, &request_id)
+                })
+            }
+            Request::Change { epoch, mut change } => {
+                let _guard = self.updates.lock().await;
+                personal::public_change(&change)?;
+                self.attach(&epoch, &mut change)?;
+                let result = self.member(&epoch, "change", Some(&change)).await;
+                if result.as_ref().is_err_and(|e| e.code == "forbidden") {
+                    // Project edits and changes to someone else's materials can
+                    // fail while the member still has team read access.
+                    if matches!(
+                        change["op"].as_str(),
+                        Some(
+                            "project_update"
+                                | "material_update"
+                                | "workflow_outcome"
+                                | "decision_apply"
+                        )
+                    ) {
+                        match self.member(&epoch, "snapshot", None).await {
+                            Ok(_) => return result,
+                            Err(e) if e.code == "forbidden" => {}
+                            Err(e) => return Err(e),
+                        }
+                    } else {
+                        self.forget(&epoch)?;
+                    }
+                    return Err(err("expired", "当前账号已不能访问团队，请重新核对身份"));
+                }
+                result
+            }
+        }
+    }
+}

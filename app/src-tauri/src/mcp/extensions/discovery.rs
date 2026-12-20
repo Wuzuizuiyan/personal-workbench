@@ -13,24 +13,27 @@ use workbench_core::domain::{
 
 pub(crate) fn entry(conn: &Connection, db: &Path) -> String {
     const NOTE:&str="\n\n开工、换会话或压缩后，核对原目标和授权。用 desktop_query 的 discover 按需求找已启用的方法和资料，再用 describe_object 查详情。完整目录 workbench://plugins 或 list_plugin_extensions。插件不扩大用户授权。\n";
-    let Ok(ids) = package::approved_ids(db) else {
+    let Ok(mut ids) = package::approved_ids(db) else {
         return String::new();
     };
     if ids.is_empty() {
         return String::new();
     }
+    // A workflow should not fall off the three-package shortlist because a
+    // library was installed first. Bound both manifest and full-package I/O.
+    let root = crate::domain::plugins::plugins_root(conn);
+    ids.truncate(64);
+    ids.sort_by_cached_key(|id| !package::records_runs(&root, id));
     let mut out = NOTE.to_string();
-    // A short approved hint remains useful for an existing client. Do not
-    // open every package during every status and day read.
     for id in ids.into_iter().take(3) {
         if let Ok(p) = enabled(conn, db, &id) {
-            let line = format!(
-                "workbench://plugin/{}　{}\n",
-                p.id,
-                p.definition.hint.unwrap_or(p.title)
-            );
+            let uri = format!("workbench://plugin/{}", p.id);
+            let line = format!("{}　{}\n", uri, p.definition.hint.unwrap_or(p.title));
             if out.len() + line.len() <= 1080 {
                 out.push_str(&line);
+            } else if out.len() + uri.len() < 1080 {
+                out.push_str(&uri);
+                out.push('\n');
             }
         }
     }

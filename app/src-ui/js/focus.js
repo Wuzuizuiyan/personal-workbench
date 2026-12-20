@@ -19,6 +19,12 @@ window.FocusDesk = (() => {
       `${U.daySub(d)}截止`;
   };
   function issue(kind, t, sub, action, allowLater) {
+    if(t.team)return `<div class="focus-issue due" data-team-private>
+      <button type="button" class="focus-open" ${TeamPersonal.attrs(t)}>
+        <span class="focus-sign">${icon('flag')}</span><span class="focus-line"><b>${esc(t.title)}</b>
+        <small>${esc(dueMeta(t)+' · 团队 · '+t.project_title)}</small></span>
+        <span class="focus-action"><span>查看任务</span>${icon('right')}</span></button>
+    </div>`;
     const later = deferred.has(kind + t.id);
     const id = kind + ':' + t.id;
     const text = esc(t.title);
@@ -38,6 +44,9 @@ window.FocusDesk = (() => {
     for (const t of soon) groups.push({
       kind:'due',item:t,subtitle:dueMeta(t)+' · '+App.projectName(t.project_id),action:'查看任务',
       urgent:t.due_date <= focus.date
+    });
+    for (const t of window.TeamPersonal?.dueThrough(U.D(2))||[])groups.push({
+      kind:'due',item:t,urgent:t.due_date<=focus.date
     });
     for (const d of pending) groups.push({
       kind:'decision',item:d,subtitle:'待决定 · '+App.projectName(d.project_id),action:'去决定'
@@ -68,6 +77,17 @@ window.FocusDesk = (() => {
   const stamp = str => str ? U.dayLabel(str.slice(0,10)) + ' ' + U.timeOf(str) : '';
   function continueWork(focus) {
     const {doing,scheduled,recent_done} = focus;
+    const active=window.TeamPersonal?.focus(focus.date).filter(t=>!t.done&&!t.waits.length&&!t.task.blocked_reason&&!t.pending)||[];
+    const next=active.find(t=>t.status==='doing')||active[0];
+    if(next&&!doing.length&&(next.status==='doing'||!scheduled.some(t=>!t.done))) {
+      return `<section class="focus-block focus-resume" data-origin="resume" data-team-private>
+        <div class="focus-label">${icon('clock')}<h2>${next.status==='doing'?'接着上次做':'可以开始'}</h2></div>
+        <div class="focus-copy"><h3>${esc(next.title)}</h3>
+          <div class="resume-context">团队 · ${esc(next.project_title)}</div>
+          <p>${esc(next.task.progress||next.task.acceptance||next.task.purpose)}</p></div>
+        <div class="focus-bottom"><button type="button" class="btn primary" ${TeamPersonal.attrs(next)}>查看团队任务${icon('forward')}</button></div>
+      </section>`;
+    }
     const current = doing[0] || scheduled.find(t => !t.done) || recent_done;
     const last = current?.done;
     const headline = doing.length ? '接着上次做' : current ? (last ? '最近完成' : '可以开始') : '今天从这里开始';
@@ -101,7 +121,9 @@ window.FocusDesk = (() => {
     return act('task:' + t.id, text, 'ft-row ' + t.status);
   }
   function tasks(focus) {
-    const items = focus.scheduled;
+    const shared=window.TeamPersonal?.focus(focus.date)||[];
+    // Keep team commitments visible even when they have no private date.
+    const items = [...shared.filter(t=>!t.done),...focus.scheduled,...shared.filter(t=>t.done)];
     const filtered = items.filter(t => filter==='all' || t.status===filter);
     const filters = ['all','doing','todo','done'].map(k => {
       const n = items.filter(t => t.status === k).length;
@@ -109,15 +131,15 @@ window.FocusDesk = (() => {
     }).join('');
     const shown = showAll ? filtered : filtered.slice(0,10);
     const done = items.filter(t => t.done).length;
-    const meter = items.length ? `<span class="ft-meter" role="img" aria-label="今天安排的 ${items.length} 项中已完成 ${done} 项" title="已完成 ${done} / ${items.length}" style="--portion:${100*done/items.length}%"></span>` : '';
+    const meter = items.length ? `<span class="ft-meter" role="img" aria-label="${shared.length?'当前待办的':'今天安排的'} ${items.length} 项中已完成 ${done} 项" title="已完成 ${done} / ${items.length}" style="--portion:${100*done/items.length}%"></span>` : '';
     const empty = !items.length ? '今天还没有安排任务' : '当前筛选下没有任务';
     return `<section class="focus-tasks" data-origin="today">
-      <div class="ft-header"><h2>今日任务 <small>${items.length}</small></h2>
+      <div class="ft-header"><h2>${shared.length?'我的待办':'今日任务'} <small>${items.length}</small></h2>
         ${meter}<div class="ft-filters" role="group" aria-label="按任务状态筛选">${filters}</div>
         ${act('new',icon('plus')+'新任务','btn ft-new','新建任务')}
       </div>
       ${shown.length ? `<div class="ft-labels" aria-hidden="true"><span>任务</span><span>所属项目</span><span>状态</span><span>截止日</span></div>
-        <div class="ft-list">${shown.map(row).join('')}</div>` : `<div class="ft-empty">${empty} ${filter!=='all'?act('filter:all','显示全部','focus-more'):act('board','查看看板','focus-more')}</div>`}
+        <div class="ft-list">${shown.map(t=>t.team?TeamPersonal.focusRow(t):row(t)).join('')}</div>` : `<div class="ft-empty">${empty} ${filter!=='all'?act('filter:all','显示全部','focus-more'):act('board','查看看板','focus-more')}</div>`}
       ${filtered.length>10 ? act('showall',(showAll?'收起':'查看全部 '+filtered.length+' 项任务')+icon('down'),'focus-expand') : ''}
     </section>`;
   }
@@ -155,8 +177,10 @@ window.FocusDesk = (() => {
       $('view-title').innerHTML = `<span>${today.getMonth()+1}</span><em>月</em><span>${today.getDate()}</span><em>日</em>`;
       $('view-sub').textContent = '周' + U.WEEK_CN[today.getDay()] + ' · 今天';
     }
-    root.innerHTML = snapshot.quiet ? startHere() :
-      `<div class="focus-pair">${needsAttention(focus,decisions)}${continueWork(focus)}</div>${tasks(focus)}`;
+    const notice=window.TeamPersonal?.notice()||'';
+    const empty=snapshot.quiet&&!window.TeamPersonal?.count;
+    root.innerHTML = notice+(empty ? startHere() :
+      `<div class="focus-pair">${needsAttention(focus,decisions)}${continueWork(focus)}</div>${tasks(focus)}`);
     const list = root.querySelector('.focus-issues');
     if (expanded && list) list.scrollTop = scroll;
     if (active) [...root.querySelectorAll('[data-fn]')].find(b=>b.dataset.fn===active &&

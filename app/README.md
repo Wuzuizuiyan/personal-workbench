@@ -3,13 +3,15 @@
 > status: active
 > updated: 2026-12-20
 
-0.6.0 是 Windows 桌面应用，采用 Tauri 2、Rust、原生 HTML / CSS / JS 与 SQLite。主窗口默认进入「全景」，可继续正在做的任务、处理截止提醒，或从侧栏进入「待决定」查看问题、记录结论。需要执行时可将结论转成未排期任务。
+0.7.0 是 Windows 桌面应用，采用 Tauri 2、Rust、原生 HTML / CSS / JS 与 SQLite。主窗口默认进入「全景」，可继续正在做的任务、处理截止提醒，或从侧栏进入「待决定」查看问题、记录结论。可将结论关联到已有工作、另建行动、仅留档或提交规则审校。
 
 [项目总览](../README.md) · [项目状态](../STATUS.md) · [开发与排错](./docs/reference/dev-guide.md)
 
 桌面默认使用本机个人空间。如需在多台设备间同步，可按[单人自托管说明](./docs/reference/self-hosting.md)部署服务，并在设置中手动配对。构建桌面端时请保留同级 `workbench-core`、`workbench-mcp` 两个 Rust 包。
 
 0.5.0 起，桌面插件可申请接入外部 AI，并在主窗口提供本机设置。用户在插件目录放入完整文件夹、重新加载、核对权限后即可启用。外部客户端需要连接桌面程序的 MCP，是否采用工作流由客户端控制。
+
+如需在团队中协作，请先按[局域网服务说明](./docs/reference/team-service.md)单独构建并配置团队服务。使用团队接入的论坛账号登录，个人数据和成员权限分别管理。本人可按项目和操作范围设置[团队 AI 委托](./docs/reference/team-materials.md)。
 
 ## 在本地启动
 

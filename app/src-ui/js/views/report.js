@@ -227,6 +227,7 @@ window.App.registerView('report', (model, App) => {
     // A 层指标卡（稿面 .metrics）：数值文案沿用原口径（含分母 / 单位）
     U.$('rp-done').textContent = `${a.todos_done} / ${a.todos_total}`;
     U.$('report-done-source').hidden = !a.todos_done;
+    window.TeamPersonal?.report('rp-done',a.range_from,a.range_to);
     U.$('rp-rate').textContent = a.completion_rate === null ? '—' : a.completion_rate + '%';
     U.$('rp-notes').textContent = a.notes_count + ' 条';
     U.$('rp-miles').textContent = a.milestones_done + ' 个';

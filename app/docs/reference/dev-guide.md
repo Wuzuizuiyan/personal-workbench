@@ -3,7 +3,7 @@
 > status: active
 > updated: 2026-12-20
 
-> 0.6.0 只有一个主窗口，外部 AI 通过同一程序的 `--mcp` 模式访问工作台。侧栏「待决定」是独立视图。桌面已停用内置模型、会话和执行审批。
+> 0.7.0 只有一个主窗口，外部 AI 通过同一程序的 `--mcp` 模式访问工作台。[团队协作](team-service.md)使用单独的服务和账号，团队 AI 仅能通过本人授权的 `--team-mcp` 入口操作。桌面已停用内置模型、会话和执行审批。
 > 正式程序和安装包无需 Pi SDK、模型凭据或随包 Node。免安装验收包的独立启动器使用 Node，见 §5。
 > 产品说明见[根 README](../../../README.md)，应用速查见 [app README](../../README.md)。
 
@@ -82,7 +82,7 @@ node scripts/mcp-edge.mjs
 | MCP 冒烟 | `node scripts/mcp-smoke.mjs [exe]` | 49 个工具和 9 个资源、常用工作流、历史兼容和已撤下的指派及派发入口 | 仅用隔离空间 |
 | MCP 边界 | `node scripts/mcp-edge.mjs [exe]` | 接口与错误返回、并发、隔离和导出 | 复核独立的临时路径 |
 | 服务端隔离验证 | 在 Linux 的 app/server 下执行 python3 tests/independent.py target/release/workbench-server | 本机 HTTPS、MCP、重启、备份与恢复 | [自托管说明](./self-hosting.md) |
-| 前端静态检查 | `node scripts/static-check.mjs` | 桌面命令、DOM、页面注册、状态写入边界、样式和 MCP 接口一致性 | 109 个 Tauri 命令、109 个 API 封装、49 个 MCP 工具和 9 个资源 |
+| 前端静态检查 | `node scripts/static-check.mjs` | 桌面命令、DOM、页面注册、状态写入边界、样式和 MCP 接口一致性 | 110 个 Tauri 命令、110 个 API 封装、49 个 MCP 工具和 9 个资源 |
 | 桌面交互 | `node scripts/desktop-ui-test.mjs src-tauri/target/release/workbench.exe` | 原生窗口、登录和重复打开等交互 | 在隔离空间验证，先核对构建类型 |
 | 图标生成 | `python scripts/gen_icons.py` | 生成 `src-tauri/icons/` | 工具脚本 |
 

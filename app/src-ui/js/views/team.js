@@ -1,0 +1,499 @@
+/* A project should tell its members what is useful now. */
+window.App.registerView('team',(model,App)=>{
+  const T=window.TeamDesk, root=()=>U.$('team-desk');
+  const esc=v=>U.esc(String(v??''));
+  const statuses={todo:'待开始',doing:'进行中',done:'已完成'};
+  const labels={claimed:'主动认领',assigned:'已指派',unassigned:'待认领'};
+  let projectId=null,tab='next',ctx=null,epoch=null,dialog=null,timer=0,signin=0,busy=false;
+  const pending=new Map();
+  let notice='', loginServer='',attempting=false;
+  const button=(name,label,style='',id='')=>`<button type="button" data-team="${name}" data-id="${esc(id)}" class="btn ${style}">${esc(label)}</button>`;
+  const selectOption=(id,label,selected)=>`<option value="${esc(id)}" ${selected?'selected':''}>${esc(label)}</option>`;
+  const warning=msg=>`<p class="team-warning" role="alert">${esc(msg)}</p>`;
+  const area=(name,label,value='',options={})=>`<label>${label}<textarea data-no-draft name="${name}" maxlength="${options.max||2000}" rows="${options.rows||2}" ${options.required?'required':''} placeholder="${esc(options.placeholder)}">${esc(value)}</textarea></label>`;
+  const field=(name,label,value='',max=128)=>`<label>${label}<input data-no-draft name="${name}" autocomplete="off" required maxlength="${max}" value="${esc(value)}"></label>`;
+  const sharing=window.TeamMaterials({
+    T,esc,button,selectOption,area,field,showDialog,commit,time,
+    get current(){return ctx;},get dialog(){return dialog;},
+    async request(action,fields,refresh=false){
+      if(busy||!ctx||!T.isCurrent(epoch))throw Error('请先核对当前登录身份。');
+      const saved=epoch,view=dialog;
+      busy=true;
+      root().setAttribute('aria-busy','true');
+      try {
+        if(action==='pick_attachment'){
+          const keep=Array.from(pending.values()).filter(p=>p.epoch===saved).map(p=>p.data.upload_id).filter(Boolean);
+          fields={...fields,retain_uploads:keep};
+        }
+        const out=await T.request(saved,action,fields);
+        if(refresh){
+          const result=await T.refresh();
+          if(result&&T.isCurrent(saved))ctx=T.context(result,projectId);
+        }
+        if(!model.active()||!T.isCurrent(saved)||view!==dialog)throw Error('页面已变化，请重新核对团队。');
+        return out;
+      }finally{busy=false;root()?.removeAttribute('aria-busy');}
+    },
+    report(msg){notice=msg;paint();}
+  });
+  function close() {
+    if(!dialog)return;
+    dialog.close();
+    dialog.remove();
+    dialog=null;
+    if(ctx&&T.data&&ctx.data!==T.data&&model.active())paint();
+  }
+  function clear() {
+    close();
+    ctx=projectId=epoch=null;
+    pending.clear();
+    notice='';
+    tab='next';
+    root()?.replaceChildren();
+  }
+  const replace=html=>{root().innerHTML=html;};
+  function entrance(msg='',inspect=null) {
+    const card=inspect?
+      `<h2>核对团队和论坛</h2><p>${esc(inspect.team_name)}</p>
+       <div class="team-address"><small>团队服务</small>${esc(loginServer)}</div>
+       <div class="team-address"><small>登录论坛</small>${esc(inspect.origin)}</div>
+       <p>请确认上方地址属于你的团队。授权仅用于读取论坛身份，登录后可访问同队项目。</p>
+       <div class="team-line">${button('signin','前往论坛登录','primary')}${button('back','返回','ghost')}</div>` :
+      `<h2>加入团队</h2>
+       <p>用团队服务接入的论坛账号登录，加入同一个团队。在这里看项目进展、认领工作、交接成果。</p>
+       <form id="team-connect"><label>局域网团队服务地址
+       <input name="server" data-no-draft autocomplete="off" type="url" required placeholder="https://team.example:9466" value="${esc(loginServer)}"></label>
+       <button class="btn primary" type="submit">核对团队</button></form>
+       <small>向团队管理员获取地址。个人工作可独立使用，无需登录，笔记和私人安排留在个人侧。</small>`;
+    replace(`<section class="team-intro"><div class="team-emblem">${ICO.team}</div>${card}
+      ${msg?warning(msg):''}</section>`);
+    const form=U.$('team-connect');
+    if(form)form.onsubmit=async e=>{
+      e.preventDefault();
+      if(busy)return;
+      const seq=++signin;
+      loginServer=form.elements.server.value.trim();
+      form.querySelector('button').disabled=true;
+      try{
+        const info=await T.inspect(loginServer);
+        if(seq===signin&&model.active())entrance('',info);
+      }catch(error){if(seq===signin&&model.active())entrance(T.message(error));}
+    };
+    if(inspect)root().querySelector('[data-team="signin"]').onclick=()=>signIn(inspect);
+  }
+  async function signIn(info) {
+    const seq=++signin;
+    attempting=true;
+    replace(`<section class="team-intro" role="status"><div class="team-emblem">${ICO.team}</div>
+      <h2>在浏览器完成授权</h2><p>正在等待 ${esc(info.team_name)} 的论坛返回结果。你可以取消，然后继续个人工作。</p>
+      ${button('cancel','取消登录')}</section>`);
+    try {
+      await T.login(loginServer,info);
+      if(seq!==signin||!model.active())return;
+      attempting=false;
+      loginServer='';
+      await App.renderView('team');
+    }catch(error){
+      if(seq===signin&&model.active())entrance(T.message(error));
+    }finally{if(seq===signin)attempting=false;}
+  }
+
+  function taskRow(c,t) {
+    const waiting=c.waits(t),finished=t.status==='done';
+    const owner=t.assignee_id ? c.name(t.assignee_id) : '待认领';
+    const info=[];
+    if(!finished&&waiting.length)info.push('等 '+waiting.map(id=>c.byId.get(id)?.title||'缺失的前置工作').join('、'));
+    if(!finished&&t.blocked_reason)info.push('受阻 · '+t.blocked_reason);
+    const action=c.canClaim(t)?button('claim',c.blocked(t)?'预先认领':'认领','sm',t.id):
+      c.mine(t)&&!finished&&!c.blocked(t)?button(t.status==='doing'?'complete':'start',t.status==='doing'?'完成':'开始','sm',t.id):'';
+    return `<article class="team-row" data-team-task="${esc(t.id)}">
+      <button class="team-row-main" type="button" data-team="task" data-id="${esc(t.id)}">
+        <span class="team-row-heading"><span class="team-mark ${finished?'done':c.blocked(t)?'blocked':esc(t.status)}"></span>
+          <strong>${esc(t.title)}</strong><span class="team-status">${statuses[t.status]}</span></span>
+        <span class="team-row-purpose">${esc((finished?t.result:t.progress)||t.purpose||t.acceptance||'查看工作详情')}</span>
+        ${info.length?' <span class="team-alert">'+esc(info.join(' · '))+'</span>':''}
+        <span class="team-row-meta">${esc(owner)}${t.assignee_id?' · '+esc(labels[t.assignment]):''}${t.due_date?' · '+esc(t.due_date)+' 截止':''}</span>
+      </button>
+      <div class="team-row-actions">${action}${button('task','详情','sm ghost',t.id)}</div></article>`;
+  }
+
+  function projectSummary(c) {
+    const p=c.project;
+    const complete=c.tasks.filter(t=>t.status==='done').length;
+    return `<section class="team-objective">
+      <div class="team-objective-main">
+        <div class="team-line"><span class="team-stage">${esc(p.stage)}</span><span>负责人　${esc(c.name(p.owner_id))}</span>
+        ${p.owner_id===c.data.me.id?button('edit-project','更新目标与阶段','sm ghost'):''}</div>
+        <h2>${esc(p.title)}</h2><p class="team-goal">${esc(p.goal)}</p>
+      </div>
+      <div class="team-criteria"><div class="team-line"><strong>进入下一阶段的条件</strong>
+        <span>已完成 ${complete} / ${c.tasks.length}</span></div>
+        <p>${esc(p.exit_criteria)}</p>
+        ${p.stage_reason?' <small>阶段依据　'+esc(p.stage_reason)+'</small>':''}
+      </div>
+    </section>`;
+  }
+
+  function rail(c) {
+    const p=c.project, stuck=c.tasks.filter(t=>t.status!=='done'&&t.blocked_reason);
+    const events=c.data.events.filter(e=>e.project_id===p.id).slice(0,8);
+    const people=Array.from(c.people.values());
+    return `<aside class="team-side">
+      ${stuck.length?`<section><h3>需要协助 <small>${stuck.length}</small></h3>${stuck.map(t=>
+        `<button class="team-shortcut" data-team="task" data-id="${esc(t.id)}"><b>${esc(t.title)}</b><span>${esc(c.name(t.assignee_id))} · ${esc(t.blocked_reason)}</span>${t.help_needed?'<span>需要 '+esc(t.help_needed)+'</span>':''}</button>`).join('')}</section>`:''}
+      <section><h3>成员分工 <small>${people.length}</small></h3>
+        ${people.map(m=>{const tasks=c.tasks.filter(t=>t.assignee_id===m.id&&t.status!=='done');return `<div class="team-person"><b>${esc(c.name(m.id))}${m.id===c.data.me.id?' · 我':''}</b><span>${tasks.length?'负责 '+tasks.length+' 项':'暂无在办'}</span></div>`;}).join('')}
+      </section>
+      <section><h3>最近动态</h3>
+        ${events.map(e=>`<div class="team-event"><b>${esc(e.actor_name)}${e.via==='ai'?' 的 AI':''}</b><time>${esc(time(e.at))}</time>
+          <p>${esc(e.summary)}</p></div>`).join('')||'<p>项目进展会出现在这里。</p>'}
+      </section>
+    </aside>`;
+  }
+  function time(at) {
+    const value=new Date(at);
+    return Number.isNaN(value.getTime())?'':value.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  }
+
+  function paint() {
+    if(!model.active()||!T.data||!T.session)return;
+    const c=ctx=T.context(T.data,projectId);
+    const {data,project:p}=c;
+    projectId=p?.id||null;
+    epoch=T.session.epoch;
+    const select=p?`<select class="select" aria-label="切换团队项目" id="team-project" data-no-draft>
+      ${data.projects.map(row=>selectOption(row.id,row.title,row.id===p.id)).join('')}</select>`:'';
+    const header=`<div class="team-header">
+      <div class="team-line"><b>${esc(data.team_name)}</b><span>${esc(c.name(data.me.id))}</span>${select}</div>
+      <div class="team-line">${button('reload','刷新','sm ghost')}${p?button('new-project','新建项目','sm'):''}${button('logout','退出团队账号','sm ghost')}</div>
+    </div>`;
+    const retryRows=Array.from(pending.values(),item=>{
+      const {request_id:id}=item.data;
+      return `<div class="team-banner" role="status"><span>尚未确认送达 · ${esc(item.label)}。重试会沿用原请求编号。${item.data.upload_id?'文件选择后仅暂存 30 分钟，超时请先核对该项目是否已有相同附件。':''}</span>
+        ${button('retry','核对并重试','sm',id)}${button('dismiss','放弃本机重试','sm ghost',id)}</div>`;
+    }).join('');
+    const message=retryRows+(pending.size?'<p>只在当前登录和程序内保留重试信息。放弃重试不会撤回已送达的修改。</p>':'')+(notice?`<div class="team-banner" role="status">${esc(notice)}${button('dismiss','收起','sm ghost')}</div>`:'');
+    if(!p){
+      replace(header+message+`<section class="team-intro"><div class="team-emblem">${ICO.team}</div>
+        <h2>从团队目标开始</h2><p>团队还没有项目。写下要达成的目标、现在的阶段和进入下一阶段的条件，成员就能补充分工、主动认领。</p>
+        ${button('new-project','建立第一个项目','primary')}</section>`);
+      return;
+    }
+    const filters=[
+      ['next','我的下一步',['doing','mine','waiting','ready','later']],
+      ['available','可认领',['ready','later']],
+      ['all','全部工作',c.groups.map(g=>g.key)],
+      ['done','已交付',['done']]
+    ];
+    const groups=c.groups.filter(g=>filters.find(([id])=>id===tab)[2].includes(g.key)&&g.rows.length);
+    const list=groups.map(g=>`<section class="team-group" data-group="${g.key}"><h3>${g.label} <small>${g.rows.length}</small></h3>
+      ${g.rows.map(t=>taskRow(c,t)).join('')}</section>`).join('');
+    const empty=tab==='done'?'尚无已完成的成果。':c.tasks.length?'这栏暂时没有工作。查看全部分工，或把刚发现的缺口开成新工作。':'写明需要交付的内容和用途，指派给成员或留给大家认领。';
+    replace(header+message+projectSummary(c)+sharing.toolbar(c)+`<div class="team-grid">
+      <div class="team-center">
+        <div class="team-tools"><div class="team-tabs" role="group" aria-label="团队任务筛选">
+          ${filters.map(([id,label,keys])=>{
+            const count=c.groups.filter(g=>keys.includes(g.key)).reduce((n,g)=>n+g.rows.length,0);
+            return `<button type="button" data-team="tab" data-id="${id}" aria-pressed="${tab===id}">${label} <span>${count}</span></button>`;
+          }).join('')}
+        </div>${button('new-task','新增工作','primary sm')}</div>
+        ${list||`<div class="team-empty"><p>${empty}</p>${tab!=='all'&&c.tasks.length?button('tab','查看全部工作','','all'):''}</div>`}
+      </div>
+      ${rail(c)}
+    </div>`);
+    U.$('team-project').onchange=e=>{
+      projectId=e.target.value;
+      tab='next';notice='';
+      paint();
+    };
+  }
+
+  function showDialog(title,body,submit,handle,after='') {
+    close();
+    const view=dialog=document.createElement('dialog');
+    view.className='team-dialog';
+    view.setAttribute('aria-labelledby','team-dialog-title');
+    view.innerHTML=`<form>
+      <header><h2 id="team-dialog-title">${esc(title)}</h2><button type="button" class="btn ghost" data-team="close" aria-label="关闭">×</button></header>
+      <div class="team-fields">${body}</div>
+      <p class="team-warning" role="alert" hidden></p>
+      <footer>${after}${button('close',submit?'取消':'关闭','ghost')}${submit?' <button type="submit" class="btn primary">'+esc(submit)+'</button>':''}</footer>
+    </form>`;
+    document.body.appendChild(view);
+    view.showModal();
+    view.oncancel=e=>{e.preventDefault();if(!busy)close();};
+    view.addEventListener('keydown',e=>e.stopPropagation());
+    view.onclick=onClick;
+    const form=view.querySelector('form');
+    if(handle)view.dataset.editing='true';
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      if(busy||!handle||view!==dialog)return;
+      const values=new FormData(form);
+      const fields=Object.fromEntries(Array.from(values,([k,v])=>[k,v.trim()]));
+      const warning=view.querySelector('[role="alert"]');
+      warning.hidden=true;
+      try {await handle(fields,values);}
+      catch(err){
+        if(dialog===view){
+          warning.textContent=T.message(err);
+          warning.hidden=false;
+        }else if(model.active())U.toast(T.message(err));
+      }
+    };
+    return view;
+  }
+
+  function projectForm(edit) {
+    const p=edit?ctx.project:{};
+    showDialog(edit?'更新目标与阶段':'新建团队项目',
+      field('title','项目名称',p.title,160)+area('goal','共同目标',p.goal,{required:true,placeholder:'这次希望为谁解决什么问题？'})+
+      field('stage','当前阶段',p.stage,80)+area('exit_criteria','进入下一阶段的条件',p.exit_criteria,{required:true,placeholder:'看到什么结果，才能继续推进？'})+
+      (edit?area('reason','调整依据',null,{required:true,placeholder:'说明已取得的结果或调整原因。'}):
+        '<p>创建后你是项目负责人。团队成员能看到项目并参与分工。</p>'),
+      edit?'保存调整':'创建项目',f=>commit(edit?
+        {op:'project_update',project_id:p.id,expected_version:p.version,...f}:{op:'project_create',...f}));
+  }
+  function members(id) {
+    return `<label>交给谁<select name="assignee_id" data-no-draft>${selectOption('','留给团队认领',!id)}
+      ${Array.from(ctx.people.values(),m=>selectOption(m.id,ctx.name(m.id),m.id===id)).join('')}</select></label>`;
+  }
+  function taskForm(t) {
+    const p=ctx.project;
+    const options=ctx.tasks.filter(o=>o.id!==t?.id);
+    const dependencies=options.length?`<fieldset><legend>前置工作</legend>
+      ${options.map(o=>`<label class="team-check"><input data-no-draft type="checkbox" name="depends_on" value="${esc(o.id)}" ${t?.depends_on.includes(o.id)?'checked':''}>${esc(o.title)} · ${statuses[o.status]}</label>`).join('')}
+      </fieldset>`:'';
+    showDialog(t?'编辑工作':'新增团队工作',
+      field('title','要做什么',t?.title,200)+area('purpose','这件事的用途',t?.purpose,{required:true})+
+      area('acceptance','要交回的结果',t?.acceptance,{required:true})+(t?'':members())+
+      `<label>团队约定日期（选填）<input type="date" data-no-draft name="due_date" value="${esc(t?.due_date)}"></label>`+
+      dependencies,'保存工作',(f,values)=>{
+        f.depends_on=values.getAll('depends_on');
+        f.due_date=f.due_date||null;
+        if(!t)f.assignee_id=f.assignee_id||null;
+        return commit(t?{op:'task_update',task_id:t.id,expected_version:t.version,...f}:
+          {op:'task_create',project_id:p.id,...f});
+      });
+  }
+  function progressForm(t,complete) {
+    const status=complete?'done':t.status;
+    const form=showDialog(complete?'交付工作':'更新公开进展',
+      `<p>${esc(t.title)} · 这里的内容团队可见</p>
+        <label>状态<select name="status" data-no-draft>${Object.entries(statuses).map(([k,v])=>selectOption(k,v,k===status)).join('')}</select></label>`+
+      area('progress','当前进展',t.progress)+area('result','实际成果或链接',t.result,{placeholder:'接手人可以根据什么继续？'})+
+      area('blocked_reason','实际卡点',t.blocked_reason,{placeholder:'已经解决时清空。前置依赖单独显示。'})+
+      area('help_needed','需要什么协助',t.help_needed),complete?'提交并完成':'保存进展',
+      f=>{
+        // A textarea normalizes CRLF. Preserve the original author when a
+        // member only confirms delivery of text supplied by someone else.
+        for(const key of ['progress','result','blocked_reason','help_needed']){
+          if(f[key]===(t[key]||'').replace(/\r\n?/g,'\n').trim())delete f[key];
+        }
+        return commit({op:'task_update',task_id:t.id,expected_version:t.version,...f});
+      });
+    if(complete)form.querySelector('[name="result"]').focus();
+  }
+  function taskDetail(t) {
+    const c=ctx;
+    const deps=t.depends_on.map(id=>{
+      const prev=c.byId.get(id);
+      return prev?button('task',prev.title+' · '+statuses[prev.status],'sm',id):'前置工作暂不可见';
+    }).join(' ');
+    const source=(label,key)=>{
+      const name=t[key+'_name'],via=t[key+'_via'];
+      return label+(name&&via?' · '+esc(name)+(via==='ai'?' 委托的 AI':' 本人'):'');
+    };
+    const lines=[['用途',t.purpose],['交付要求',t.acceptance],[source('公开进展','progress'),t.progress],
+      ['实际卡点',t.blocked_reason],['需要协助',t.help_needed],[source('成果','result'),t.result]];
+    const taskView=showDialog(t.title,`<div class="team-line"><span class="team-stage">${statuses[t.status]}</span>
+      <b>${esc(c.name(t.assignee_id))}</b><span>${esc(labels[t.assignment])} · ${t.due_date?esc(t.due_date)+' 截止':'未约定日期'}</span></div>
+      ${lines.filter(([,v])=>v).map(([k,v])=>`<section><h3>${k}</h3><p>${esc(v)}</p></section>`).join('')}
+      ${deps?'<section><h3>前置工作</h3>'+deps+'</section>':''}
+      ${sharing.task(c,t)}
+      <div class="team-line">${button('edit-task','编辑工作','sm',t.id)}${button('assign','调整分配','sm',t.id)}</div>`,
+      null,null,(c.canClaim(t)?button('claim','认领','',t.id):'')+button('progress','更新进展','primary',t.id));
+    taskView.dataset.task=t.id;
+  }
+
+  async function commit(data) {
+    if(busy)return;
+    const savedEpoch=epoch;
+    const valid=model.guard();
+    const change={request_id:T.uuid(),...data};
+    const original=pending.get(change.request_id);
+    const labels={project_create:'新建项目',project_update:'项目调整',task_create:'新增工作',task_update:'更新工作',claim:'认领',assign:'分配',
+      decision_apply:'落实关键决定',material_create:'发布资料',material_update:'更新资料',workflow_use:'选用流程',workflow_outcome:'交回结果'};
+    const title=change.title||ctx?.byId.get(change.task_id)?.title||ctx?.data.materials?.find(m=>m.id===change.material_id)?.title;
+    const operation=original||{epoch:savedEpoch,data:change,projectId,
+      label:[change.op==='project_create'?'':ctx?.project?.title,labels[change.op],title].filter(Boolean).join(' · ')};
+    busy=true;
+    root().setAttribute('aria-busy','true');
+    try {
+      let result,failure;
+      try{result=await T.change(savedEpoch,change);}
+      catch(error){failure=error;}
+      if(!T.isCurrent(savedEpoch)){
+        if(valid()&&!T.session){close();entrance(T.message(failure));}
+        return;
+      }
+      // Only the desktop login owns delivery tracking. Changing the active
+      // page must not hide a failed write or resurrect a confirmed one.
+      const uncertain=['offline','unavailable'].includes(failure?.code);
+      if(uncertain)pending.set(change.request_id,operation);
+      else if(!failure||failure.code==='conflict')pending.delete(change.request_id);
+      if(!valid()){
+        if(model.active()&&!dialog)await App.renderView('team');
+        return;
+      }
+      if(failure){
+        const msg=T.message(failure);
+        if(failure.code==='conflict'){
+          close();
+          await T.refresh();
+          if(!valid()||!T.isCurrent(savedEpoch))return;
+          const latest=T.data?.tasks.find(row=>row.id===data.task_id);
+          notice=msg+(latest?'。当前归属　'+T.context(T.data,projectId).name(latest.assignee_id):'');
+          paint();
+          return;
+        }
+        if(uncertain){
+          close();
+          notice=msg;
+          await App.renderView('team');
+          return;
+        }
+        throw failure;
+      }
+      close();
+      if(original)projectId=original.projectId;
+      if(data.op==='project_create'){ projectId=result.project_id; tab='next'; }
+      if(data.op==='task_create'||data.op==='assign')tab='all';
+      if(data.op==='claim')tab='next';
+      notice=data.kind==='decision'?'已发布关键决定。发布本身不会调整任务或阶段。'+
+        (Array.isArray(ctx?.data.decision_actions)?'项目负责人可打开这版资料，预览并落实到选中的工作。':'当前服务仅保存决定资料，请核对后续工作。'):
+        ({decision_apply:'已落实关键决定，所选要求已一并更新。可在最近落实的决定中核对前后差异。',project_create:'已创建团队项目',claim:'已认领，已列入我负责的工作',assign:'已更新分配',task_create:'已新增工作',material_create:'已发布资料，团队成员可以查看。',material_update:'已保留旧版本并发布新版。',workflow_use:'已登记所选流程版本。实际执行后，请在资料与交接里交回使用结果。',workflow_outcome:'使用结果已记录，可按当时的版本核对。'})[data.op]||'已保存团队更新';
+      await App.renderView('team');
+    } finally {busy=false;root().removeAttribute('aria-busy');}
+  }
+  async function onClick(e) {
+    const b=e.target.closest('button[data-team]');
+    if(!b||!model.active()||busy)return;
+    const {team:op,id}=b.dataset;
+    const t=ctx?.byId.get(id);
+    try {
+      switch(op){
+        case 'close':close();break;
+        case 'back':++signin;entrance();break;
+        case 'cancel':
+          ++signin;attempting=false;await T.cancel();if(model.active())entrance();break;
+        case 'reload':await App.renderView('team');break;
+        case 'logout':{
+          const valid=model.guard();
+          loginServer='';
+          ++signin;attempting=false;
+          const request=T.logout();
+          replace('<div role="status" class="team-empty">正在退出团队…</div>');
+          try{
+            const out=await request;
+            if(valid())entrance(out&&!out.remote_revoked?'已从本机退出。服务端注销未确认，请在论坛核对该设备的授权。':'');
+          }catch(err){if(valid())entrance(T.message(err));}
+          break;
+        }
+        case 'dismiss':
+          if(id){pending.delete(id);notice='已放弃这次本机重试。已送达的修改不会撤回。';}
+          else notice='';
+          paint();break;
+        case 'retry':{
+          const item=pending.get(id);
+          if(item&&T.isCurrent(item.epoch))await commit(item.data);
+          break;
+        }
+        case 'tab':tab=id;paint();break;
+        case 'new-project':projectForm(false);break;
+        case 'edit-project':if(ctx?.project.owner_id===ctx.data.me.id)projectForm(true);break;
+        case 'new-task':taskForm();break;
+        case 'task':if(t)taskDetail(t);break;
+        case 'edit-task':if(t)taskForm(t);break;
+        case 'assign':
+          if(t)showDialog('调整分配',`<p>${esc(t.title)}</p>`+members(t.assignee_id),'确认分配',
+            f=>commit({op:'assign',task_id:id,expected_version:t.version,assignee_id:f.assignee_id||null}));
+          break;
+        case 'progress':if(t)progressForm(t,false);break;
+        case 'complete':if(t)progressForm(t,true);break;
+        case 'claim':if(t&&ctx.canClaim(t))await commit({op:'claim',task_id:id,expected_version:t.version});break;
+        case 'start':if(t&&!ctx.blocked(t))await commit({op:'task_update',task_id:id,expected_version:t.version,status:'doing'});break;
+        default:if(ctx)await sharing.action(op,id,b);
+      }
+    } catch(err) {
+      if(model.active())U.toast(T.message(err));
+    }
+  }
+
+  function offline(err) {
+    close();
+    ctx=null;
+    if(!T.session){entrance(T.message(err));return;}
+    replace(`<section class="team-intro"><h2>暂时无法读取团队</h2>
+      ${warning(notice||T.message(err))}<p>个人待办、项目和笔记仍可使用。</p>
+      ${pending.size?'<p>有 '+pending.size+' 次团队更新尚未确认。重连后请核对，退出账号或关闭程序会清除本机暂存。</p>':''}
+      <div class="team-line">${button('reload','重新连接','primary')}${button('logout','退出团队账号')}</div></section>`);
+  }
+  function poll() {
+    clearTimeout(timer);
+    if(!model.active()||!T.session)return;
+    timer=setTimeout(async()=>{
+      if(!model.active())return;
+      if(!busy&&!document.hidden){
+        const valid=model.guard();
+        try {
+          const before=T.data;
+          const next=await T.refresh();
+          if(valid()&&next&&!dialog&&JSON.stringify(next)!==JSON.stringify(before))paint();
+          if(valid()&&!T.session)entrance();
+        }catch(error){
+          if(valid()&&dialog?.dataset.editing&&T.isCurrent(epoch)){
+            const warning=dialog.querySelector('[role=alert]');
+            warning.textContent=T.message(error)+'。输入仍在本窗口中，重连后请核对再提交。';
+            warning.hidden=false;
+          }else if(valid())offline(error);
+        }
+      }
+      poll();
+    },15000);
+  }
+  function init() {
+    root().onclick=onClick;
+    window.TeamPersonal?.init();
+    T.subscribe(({session})=>{
+      if(epoch&&session?.epoch!==epoch)clear();
+    });
+  }
+  function leave() {
+    clearTimeout(timer);
+    close();
+    if(attempting){++signin;attempting=false;T.cancel().catch(()=>{});}
+    root().replaceChildren();
+  }
+  async function render(current=model.begin()) {
+    if(attempting)return true;
+    if(!root().childElementCount)replace('<div class="team-empty" role="status">正在核对团队…</div>');
+    try {
+      const data=await T.refresh();
+      if(!current())return false;
+      if(!data)entrance();
+      else if(!dialog)paint();
+    }catch(err){if(current())offline(err);}
+    if(current())poll();
+    return current();
+  }
+  async function locate(pid,id=null) {
+    const wanted=T.session?.epoch;
+    if(!wanted)return;
+    projectId=pid;
+    tab='all';
+    if(!await App.switchView('team')||!T.isCurrent(wanted)||ctx?.project?.id!==pid)return;
+    if(id&&ctx.byId.has(id))taskDetail(ctx.byId.get(id));
+  }
+  return {init,render,leave,locate};
+});

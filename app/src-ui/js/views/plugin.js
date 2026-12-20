@@ -226,6 +226,29 @@ window.App.registerView('plugin', (model, App) => {
       add(body, 'p', '扩展未运行。请先检查插件目录和文件，再重新加载。');
     } else {
       add(body, 'p', '只有信任来源时才启用。已连接这台工作台的外部客户端将能读取下方说明并调用插件。权限适用于本机工作台的所有项目。');
+      if (preview.enabled) {
+        const status = add(body, 'details', '');
+        add(status, 'summary', '核对外部客户端与执行记录');
+        add(status, 'p', '本机已授权此版本。请在使用中的客户端核对 list_plugin_extensions、plugin_query 和 plugin_action。缺少入口时先刷新工具或重新连接。');
+        const result = add(status, 'p', '');
+        result.setAttribute('role', 'status');
+        let sequence = 0;
+        status.ontoggle = async () => {
+          const request = ++sequence;
+          if (!status.open || consentPane !== panel) return;
+          result.textContent = '正在查找此插件登记的执行…';
+          try {
+            const {items} = await api.listRuns({provider:'plugin/'+plugin.id, limit:1});
+            if (!current() || sequence !== request) return;
+            const r = items[0];
+            result.textContent = r
+              ? '最近一次登记于 ' + r.updated_at + ' · ' + (r.title || r.goal) + '。可在对应任务查看执行详情。其他会话是否调用仍需分别核对。'
+              : '还没有此插件登记的执行。仅查询或未登记的操作无法从这里核实。';
+          } catch {
+            if (current() && sequence === request) result.textContent = '暂时无法核实。重新展开可重试。';
+          }
+        };
+      }
       add(body, 'p', '本机目录　' + plugin.dir);
       if (preview.settings) add(body, 'p', '插件能读取本机保存的设置。仅在这里提交表单时保存，设置不会随工作台同步。');
       if (preview.hint) {
@@ -278,8 +301,7 @@ window.App.registerView('plugin', (model, App) => {
         if (!ok || !current()) return;
         await api.setPluginExtension(plugin.id, preview?.fingerprint || '', enable);
         if (!current()) return;
-        s.frame.removeAttribute('srcdoc');
-        s.frame.style.display = 'none';
+        clearFrame(s);
         await App.refreshCurrentView();
       } catch { /* api provides feedback, an outdated preview must be reloaded */ }
       finally { toggle.disabled = false; }
@@ -428,6 +450,20 @@ window.App.registerView('plugin', (model, App) => {
     return html.replace('</head>', () => '<style>:root{'+vars+'}</style></head>');
   }
 
+  function clearFrame(s) {
+    const old = s.frame;
+    old.style.display = 'none';
+    // Discard the previous browsing context on revocation or refresh. Reusing
+    // it can race about:blank against the next sandboxed srcdoc navigation.
+    if (old.cloneNode && old.hasAttribute('srcdoc')) {
+      const fresh = old.cloneNode(false);
+      fresh.removeAttribute('srcdoc');
+      old.replaceWith(fresh);
+      s.frame = fresh;
+    } else if (old.removeAttribute) old.removeAttribute('srcdoc');
+    else old.srcdoc = '';
+  }
+
   async function render(isCurrent = model.begin()) {
     const s = ensureShell();
     if (!s) return false;
@@ -439,9 +475,7 @@ window.App.registerView('plugin', (model, App) => {
     clearConsent();
     if (!p || p !== displayedPlugin || p.has_extension) {
       displayedPlugin = null;
-      s.frame.style.display = 'none';
-      if (s.frame.removeAttribute) s.frame.removeAttribute('srcdoc');
-      else s.frame.srcdoc = '';
+      clearFrame(s);
       s.empty.style.display = 'none';
     }
     if (s.title) s.title.textContent = p ? p.title : '插件';

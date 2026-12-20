@@ -5,7 +5,7 @@
 
 ## 第 2 版公开契约
 
-配套桌面版为 `0.6.0`。已发布的 0.5.0 仍使用第 1 版。以实际连接的 `list_desktop_operations` 中能否查到 `plugin_inventory`、`execute_plugin` 和 `read_run` 为准。
+桌面 `0.7.0` 和 `0.6.0` 均支持第 2 版。工作流 2.2.1 的决定去向与后续核实需要桌面 0.7.0，调用前核对 `list_decisions` 的 `followup_supported`。已发布的 0.5.0 仍使用第 1 版。以实际连接的 `list_desktop_operations` 中能否查到 `plugin_inventory`、`execute_plugin` 和 `read_run` 为准。
 
 `extension.api=2` 沿用第 1 版的独立目录、受限 JS 模块、静态视图、配置表单和明确声明的读写操作。静态页仍可单独使用。新增能力按需声明。宿主只负责身份、范围、版本、回执和输入边界。工作方法由作者定义。所有执行内容以获准指纹为准，更换版本或文件后重新核对。不将密钥、个人配置或业务数据放入分发目录。
 

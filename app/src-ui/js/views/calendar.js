@@ -50,7 +50,7 @@ window.App.registerView('calendar', (model, App) => {
     try {
       const n = await api.getBacklogCount(null);
       if (!current()) return; // 抽屉已给出更新数字 / 已有更新计数
-      setBacklogPill(n);
+      setBacklogPill(n+(window.TeamPersonal?.backlog().length||0));
     } catch (err) {
       if (!current()) return;
       const msg = typeof err === 'string' ? err : (err && err.message) || String(err ?? '');
@@ -111,7 +111,8 @@ window.App.registerView('calendar', (model, App) => {
     const hadItems = !!el.querySelector('.bl-row');
     if (!opts.preserve || !hadItems) el.innerHTML = '<div class="empty">加载中…</div>';
     try {
-      const items = await api.listBacklog(null);
+      const personal = await api.listBacklog(null);
+      const items = [...(window.TeamPersonal?.backlog()||[]),...personal];
       if (!current()) return; // 已有更新的打开/关闭动作
       if (U.$('backlog-drawer').style.display === 'none') return; // 已关闭
       if (draggedTask) { pendingDrawerRefresh = true; return; } // 拖拽中不替换正在拖的行
@@ -120,6 +121,7 @@ window.App.registerView('calendar', (model, App) => {
       setBacklogPill(items.length);
       el.innerHTML = items.length ? '' : '<div class="empty">暂无未排期任务</div>';
       items.forEach((t) => {
+        if(t.team){el.appendChild(TeamPersonal.drawer(t));return;}
         const item = document.createElement('div');
         item.className = 'bl-row';
         item.dataset.todoId = t.id;
@@ -253,7 +255,9 @@ window.App.registerView('calendar', (model, App) => {
         + (d.getMonth() !== m ? ' other' : '')
         + (isWeekend ? ' weekend' : '')
         + (isToday ? ' today' : '');
-      const dayTodos = todosByDate[dateStr] || [];
+      const dayTodos = [...(todosByDate[dateStr]||[]),...(window.TeamPersonal?.byDate(dateStr)||[])];
+      const teamDue=window.TeamPersonal?.dueOn(dateStr).filter(t=>t.start_date&&t.start_date!==dateStr)||[];
+      dayTodos.push(...teamDue);
       // 三段式：日期行（今天的数字包 <b> 走稿面反白样式）/ 待办 chip / 溢出按钮
       const due = deadlines.get(dateStr) || [];
       const hasNote = noteDates.has(dateStr);
@@ -264,12 +268,14 @@ window.App.registerView('calendar', (model, App) => {
         ${due.length?`<button class="cal-due" title="${U.esc(due.map(t=>t.title).join('、'))}" aria-label="查看 ${dateStr} 截止的 ${due.length} 项任务">${due.length} 截止</button>`:''}
       </div><div class="day-todos">`;
       dayTodos.slice(0, 3).forEach((t,idx) => {
+        if(t.team){html+=TeamPersonal.calendar(t,t.start_date&&t.start_date!==dateStr);return;}
         html += `<button class="todo-chip ${t.done ? 'done' : ''}" data-todo-id="${U.esc(t.id)}" data-position="${idx}" title="${U.esc(t.title)}" style="--bc:${U.esc(App.boardColor(t.board_id))}">${U.esc(t.title)}</button>`;
       });
       if (dayTodos.length > 3) html += `<button type="button" class="chip-more" title="查看当日全部 ${dayTodos.length} 项">+${dayTodos.length - 3} 更多</button>`;
       cell.innerHTML = html + '</div>';
       cell.onclick = e => {
         const btn=e.target.closest('button');
+        if (btn?.hasAttribute?.('data-pt')) return;
         if (btn?.classList.contains('cal-due')) {
           if (due.length === 1) return TaskPanel.open(due[0]);
           return TaskPanel.list(dateStr+' 截止',due,t=>!t.done && t.due_date===dateStr && !App.isProjectHidden(t.project_id),

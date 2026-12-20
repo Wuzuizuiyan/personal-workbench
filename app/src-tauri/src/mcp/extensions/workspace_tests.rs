@@ -320,6 +320,72 @@ async fn discovery_budget() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires distribution files"]
+async fn workflow_reconnect_preserves_confirmed_scope() -> Result<()> {
+    use crate::mcp::{tests::{rpc, start, stop}, WorkbenchMcp};
+    let f = Fixture::new();
+    let task = f.task()?;
+    let db = &f.host.db_path;
+    // One connection predates installation, the other is new. Both must see
+    // the live grant, the same original execution and the same approved scope.
+    let (mut old, old_handle) = start(WorkbenchMcp::new(db.clone(), None)).await;
+    let empty = rpc(&mut old, 2, "tools/call", json!({"name":"list_plugin_extensions","arguments":{}})).await;
+    assert_eq!(empty["structuredContent"]["result"]["items"],json!([]));
+    for id in ["alpha","bravo","charlie"] {
+        install_peer(&f,id,json!({"read":["list_projects"],"write":[],
+            "hint":"additional entry ".repeat(23).trim(),
+            "actions":[{"name":"info","description":"只读","write":false}]}),
+            "export function invoke(){return 0}")?;
+    }
+    f.install("workflow")?;
+    let start_record = f.workflow("begin",&task,json!({
+        "goal":"让接手人看清任务","why":"减少重复说明","acceptance":"接手人能找到下一步",
+        "next":"仅复述","stage":"align","plan_required":true
+    }),true).await?;
+    let deny = f.workflow("check",&task,json!({
+        "head":start_record["head"],"intent":"dispatch","action":"派发实施","deliverable":1
+    }),false).await?;
+    assert_eq!(deny["allowed"],false);
+    let stated = f.workflow("progress",&task,json!({
+        "head":start_record["head"],"summary":"已复述","alignment":"等待用户确认",
+        "deliverable":1,"next":"等待确认","gate":{"type":"restate","why":"少解释","users":"接手人",
+            "outcome":"能接着做","scope":"只制定计划"}
+    }),true).await?;
+    let plan = f.workflow("progress",&task,json!({
+        "head":stated["head"],"summary":"仅制定计划","alignment":"已确认复述",
+        "deliverable":1,"next":"提交计划","gate":{"type":"confirm","source":"理解正确，先给计划","allow":"plan"}
+    }),true).await?;
+    let (mut fresh, new_handle) = start(WorkbenchMcp::new(db.clone(), None)).await;
+    for io in [&mut old, &mut fresh] {
+        let resource = rpc(io, 3, "resources/read", json!({"uri":"workbench://status"})).await;
+        assert!(resource["contents"][0]["text"].as_str().unwrap().contains("workbench://plugin/workflow"));
+        let resume = rpc(io, 4, "tools/call", json!({"name":"plugin_query","arguments":{
+            "plugin_id":"workflow","action":"resume","params":task
+        }})).await;
+        let value = &resume["structuredContent"]["result"];
+        assert_eq!(value["run_id"],start_record["run_id"]);
+        assert_eq!(value["agreement"]["stage"],"plan");
+        assert_eq!(value["head"],plan["head"]);
+    }
+    let forbidden = f.workflow("check",&task,json!({
+        "head":plan["head"],"intent":"implement","action":"开始实施","deliverable":1
+    }),false).await?;
+    assert_eq!(forbidden["allowed"],false);
+    let blocked = f.workflow("finish",&task,json!({"head":plan["head"],"result":"不能直接完成"}),true).await;
+    assert!(blocked.is_err());
+    let c = f.host.access()?;
+    let rows = runs::list(&c, &runs::Filter {
+        todo_id:Some(task["work_id"].as_str().unwrap().into()),..Default::default()
+    })?;
+    assert_eq!(rows.items.len(),1);
+    assert_eq!(rows.items[0].task_status.as_deref(),Some("doing"));
+    drop(c);
+    stop(old,old_handle).await;
+    stop(fresh,new_handle).await;
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires distribution files"]
 async fn workflow_handoff() -> Result<()> {
     let f = Fixture::new();
     let version = f.install("workflow")?;
@@ -388,5 +454,52 @@ async fn workflow_handoff() -> Result<()> {
         .unwrap()
         .iter()
         .any(|r| r.event.kind == "ruling"));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires distribution files"]
+async fn workflow_decision_receipts_and_closeout() -> Result<()> {
+    let f = Fixture::new();
+    f.install("workflow")?;
+    let task = f.task()?;
+    let at = f.workflow("begin", &task, json!({
+        "goal":"完成小版本试用","why":"明确谁来补测","acceptance":"能找回行动","next":"核对影响"
+    }), true).await?;
+    let mut reply = json!({"head":at["head"], "question":"谁验证同时认领？",
+        "reply":"我来验证，现在开始", "rationale":"原任务未覆盖此路径",
+        "followup":{"kind":"task"}, "todo_title":"验证同一时刻两人认领", "start_now":true});
+    let answered = f.workflow("conclude", &task, reply.clone(), true).await?;
+    assert_eq!(answered["followup"]["todo_status"], "doing");
+    let action = &answered["followup"]["todo_id"];
+    assert!(action.is_string());
+    reply["head"] = answered["head"].clone();
+    let again = f.workflow("conclude", &task, reply, true).await?;
+    assert_eq!(&again["followup"]["todo_id"], action);
+
+    let q = f.workflow("ask", &task, json!({
+        "head":again["head"], "question":"提示放在何处？", "timing":"wrapup",
+        "deliverable":1, "temporary":"暂置于任务旁", "background":"已有文字说明",
+        "options":[{"choice":"行内","effect":"方便核对"},{"choice":"详情","effect":"节省空间"}],
+        "recommend":"行内","because":"首次试用更直观"
+    }), true).await?;
+    let review = f.workflow("wrapup", &task, json!({}), false).await?;
+    assert_eq!(review["next"]["id"], q["decision_id"]);
+    let decided = f.workflow("answer", &task, json!({
+        "head":review["head"], "decision_id":q["decision_id"],
+        "reply":"保持行内","rationale":"不需要改版","followup":{"kind":"record"}
+    }), true).await?;
+    let pause = f.workflow("conclude", &task, json!({
+        "head":decided["head"], "question":"继续开发吗？", "reply":"暂停，先讨论",
+        "rationale":"要重新确认方向","followup":{"kind":"current"}, "pause":true
+    }), true).await?;
+    assert!(pause["closing"]["items"].as_array().unwrap().is_empty());
+    let resumed = f.workflow("resume", &task, json!({}), false).await?;
+    assert_eq!(resumed["discussion_only"], true);
+    assert_eq!(resumed["current"]["state"], "已暂停");
+    let check = f.workflow("check", &task, json!({
+        "head":resumed["head"],"intent":"implement","action":"执行制作","deliverable":1
+    }), false).await?;
+    assert_eq!(check["allowed"], false);
     Ok(())
 }

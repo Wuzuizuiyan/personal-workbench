@@ -28,6 +28,7 @@ window.RunList = (() => {
     const tag=node('span','run-state',states[item.state]||item.state);
     tag.dataset.status=item.state;
     meta.append(tag,node('span','',item.actor),node('time','','登记于 '+item.updated_at));
+    if(item.provider?.startsWith('plugin/'))meta.append(node('span','run-source','插件 · '+item.provider.slice(7)));
     head.append(meta,node('strong','',project&&item.title?item.title:item.goal));
     if(project&&item.title!==item.goal)field(head,'目标',item.goal);
     field(head,'最近',item.summary);
@@ -60,6 +61,8 @@ window.RunList = (() => {
         field(body,'对应交付',current.deliverable);
         field(body,'待处理',current.blockers);
         field(body,'最新依据',latest.details.evidence);
+        const method=origin.method;
+        if(method?.object)field(body,'采用方法',[method.object.id,method.version].filter(Boolean).join(' · '));
         field(body,'提供方',current.provider);
         field(body,'执行编号',current.run_id);
         if(project&&current.task_status)body.append(button('打开任务',()=>window.TaskPanel.open(current.todo_id)));

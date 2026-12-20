@@ -145,17 +145,31 @@ pub(super) fn method_write(name: &str) -> Option<bool> {
     }
 }
 
+fn manifest(root: &Path, id: &str) -> Result<(PathBuf, String, Manifest)> {
+    ensure!(identifier(id) && !is_link(root), "扩展目录不符合要求");
+    let root = root.canonicalize()?;
+    let dir = root.join(id);
+    ensure!(
+        dir.is_dir() && !is_link(&dir) && dir.canonicalize()? == dir,
+        "扩展目录不可用或不在插件根内"
+    );
+    let raw = read_text(&dir, "manifest.json", MANIFEST_MAX)?;
+    let manifest: Manifest = serde_json::from_str(&raw).context("无法解析扩展声明")?;
+    Ok((dir, raw, manifest))
+}
+
+// Ordering only. A manifest is never evidence of an active grant. Discovery
+// must re-open and verify all contents before showing even an entry hint.
+pub(super) fn records_runs(root: &Path, id: &str) -> bool {
+    manifest(root, id).is_ok_and(|(_, _, m)| {
+        m.extension.write.iter().any(|name| name == "start_run")
+            && m.extension.write.iter().any(|name| name == "append_run")
+    })
+}
+
 impl Package {
     pub fn load(root: &Path, id: &str) -> Result<Self> {
-        ensure!(identifier(id) && !is_link(root), "扩展目录不符合要求");
-        let root = root.canonicalize()?;
-        let dir = root.join(id);
-        ensure!(
-            dir.is_dir() && !is_link(&dir) && dir.canonicalize()? == dir,
-            "扩展目录不可用或不在插件根内"
-        );
-        let raw = read_text(&dir, "manifest.json", MANIFEST_MAX)?;
-        let manifest: Manifest = serde_json::from_str(&raw).context("无法解析扩展声明")?;
+        let (dir, raw, manifest) = manifest(root, id)?;
         let def = manifest.extension;
         ensure!(
             def.hint.as_deref().is_none_or(|s| valid_text(s, 720)),

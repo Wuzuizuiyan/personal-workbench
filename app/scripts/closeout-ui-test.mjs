@@ -273,7 +273,7 @@ const textOf = (el) => collect(el).map((e) => e.textContent || '').join(' ');
 function makeEnv(AppState = {}, options = {}) {
   const doc = makeDoc();
   const localStorage = makeStorage();
-  const win = { document: doc, localStorage };
+  const win = { document: doc, localStorage, addEventListener() {} };
   const ctx = vm.createContext({
     window: win,
     document: doc,
@@ -657,6 +657,8 @@ await test('待决定开始搜索就撤下旧记录，旧详情按钮和键盘�
   ctx.Option = class extends El {};
   let opened = 0;
   ctx.Capture = {bindOriginal() {}, decision() { ++opened; }};
+  run('js/decision-actions.js');
+  ctx.DecisionActions = ctx.window.DecisionActions;
   run('js/views/decisions.js');
   Views.decisions.init();
   api.listDecisions = async () => [{id:'a',title:'旧记录',status:'pending',created_date:'2026-12-20'}];
@@ -966,6 +968,8 @@ await test('待决定在 A → B → A 后只采用最新记录，早先成功�
     constructor(label, value) { super('option'); this.value = value; this.textContent = label; }
   };
   ctx.Capture = { bindOriginal() {} };
+  run('js/decision-actions.js');
+  ctx.DecisionActions = ctx.window.DecisionActions;
   run('js/views/decisions.js');
   Views.decisions.init();
   api.listProjects = async () => [{id:'A'}, {id:'B'}];

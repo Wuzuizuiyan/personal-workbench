@@ -1,6 +1,9 @@
+import {acceptanceBasis} from './assessment.mjs';
 // Project-bound views are rebuilt from the workbench on every read.
+import {closing,decisionLimits} from './decision-followup.mjs';
 import {direction} from './direction.mjs';
 import {collaboration,collaborationNotices} from './collaboration.mjs';
+import {agreementOf,awaitsUser,deliveryIssues} from './agreement.mjs';
 import {outside,digest, requireThat, strings, text, unique, keys} from './record.mjs';
 
 export const groups=['todo_ids','decision_ids','link_ids'];
@@ -16,7 +19,7 @@ export function references(record) {
     for(const k of groups) for(const id of ids(e[k])) sets[k].add(id);
     for(const pair of e.detached||[]) {
       const [key,id]=pair.split('/');
-      requireThat(key!=='decision_ids'||!record.events.some(item=>item.change?.decision_id===id),
+      requireThat(key!=='decision_ids'||!record.events.some(item=>item.change?.decision_id===id||item.timing==='blocking'&&item.decision_ids.includes(id)),
         '方向调整必须保留决定和依据。要修订请另提变更');
       requireThat(groups.includes(key) && sets[key].delete(id),'解除的关联不存在，请先重新读取');
     }
@@ -56,7 +59,8 @@ export async function related(port,record) {
       const row=rows.get(id);
       if(!row) return {kind,id,status:'missing',title:'原关联已失效或移出项目'};
       const result={kind,id,title:row.title,status:row.status||'linked',updated_at:row.updated_at};
-      if(kind==='decision')return {...result,context:row.context,resolution:row.resolution,source_ref:row.source_ref};
+      if(kind==='decision')return {...result,context:row.context,resolution:row.resolution,source_ref:row.source_ref,
+        followup_revision:row.followup_revision,hold:row.hold,followup:row.followup};
       if(kind==='link')return {...result,url:row.url,note:row.note};
       return {...result,note:row.note};
     });
@@ -66,9 +70,18 @@ export async function related(port,record) {
     const rows=await items(port,'list_todos',{project_id,include_backlog:true});
     out.push(...byId(rows,ids.todo_ids,'todo',t=>t.project_id===project_id));
   }
-  if(ids.decision_ids.length) {
+  const watchCurrent=record.run&&!['finish','stop'].includes(record.events.at(-1).kind);
+  if(ids.decision_ids.length||watchCurrent) {
     const rows=await items(port,'list_decisions',{project_id});
-    out.push(...byId(rows,ids.decision_ids,'decision',d=>d.project_id===project_id));
+    // The desktop can make a ruling directly against the work. Only take
+    // exact, live, same-project bindings. Do not import the entire backlog.
+    if(watchCurrent)for(const row of rows){
+      if(row.project_id===project_id&&row.status==='decided'&&row.followup?.kind==='current'&&
+         row.followup.todo_id===record.plan.work_id&&!ids.decision_ids.includes(row.id))ids.decision_ids.push(row.id);
+    }
+    const decisions=byId(rows,ids.decision_ids,'decision',d=>d.project_id===project_id);
+    for(const d of decisions)if(d.followup?.kind==='current')d.resolution_digest=await digest(d.resolution);
+    out.push(...decisions);
   }
   if(ids.link_ids.length) {
     const folders=await items(port,'list_link_folders',{project_id});
@@ -108,17 +121,54 @@ export async function packet(todo,record,refs,history=false) {
   const {plan,events}=record, last=events.at(-1);
   const current=stateOf(record);
   const team=collaboration(record);
+  let agreement=agreementOf(record);
+  const last_operation={kind:last.kind,actor:last.actor,at:last.at,
+    summary:last.summary||last.findings||last.question||last.result||current.latest};
+  const decided=refs.filter(r=>r.kind==='decision' && ['decided','dropped'].includes(r.status));
+  const pending=refs.filter(r=>r.kind==='decision' && r.status==='pending');
+  const decision_limits=decisionLimits(events,pending,decided,todo.id);
+  const discussion_only=events.findLast(e=>e.discussion_only||e.resume_authorization)?.discussion_only===true;
+  if(discussion_only){
+    if(agreement)agreement={...agreement,prior_stage:agreement.stage,stage:'discussion',label:'只继续讨论'};
+    current.state='已暂停';
+    current.next='只继续讨论。重新获准实施后，单独登记恢复依据';
+  }
   const request=events.findLast(e=>e.kind==='request');
   const review=events.findLast(e=>e.kind==='return'||e.kind==='pass');
   const basis=await digest(refs);
   const stale=['pass','request'].includes(last.kind) && basis!==last.basis;
+  const delivery_issues=deliveryIssues(agreement,team,current,request&&!['finish','stop'].includes(last.kind)&&
+    (stale||last.kind!=='pass'));
+  for(const limit of decision_limits)delivery_issues.push((limit.unconfirmed?'待核对已决定的行动 · ':'交付依赖未决定 · ')+limit.title);
+  if(discussion_only)delivery_issues.push('按用户决定只继续讨论');
   const blockers=[];
-  const change=record.run?direction(record,refs):null;
+  const change=record.run||agreement?direction(record,refs):null;
+  if(agreement){
+    change.effective.agreement=agreement;
+    change.effective.authorization=agreement.label;
+    if(awaitsUser(agreement)&&current.state!=='已暂停'&&!['finish','stop'].includes(last.kind)){
+      current.state=agreement.label;
+      current.next=({confirm:'等待用户确认复述，收到纠正只修订受影响部分',confirmed:'等待用户明确下一步授权',
+        review:'等待用户审阅计划和明确实施授权',approved:'等待用户明确允许实施'})[agreement.stage];
+    }
+  }
+  const unread=decision_limits.find(d=>d.unconfirmed);
+  if(unread&&change&&!discussion_only&&!['stop','finish'].includes(last.kind)){
+    change.effective.authorization='有已决定的调整，核对后再行动';
+    current.state='待核对决定';
+    if(agreement){
+      agreement={...agreement,prior_stage:agreement.stage,stage:'reconcile',label:change.effective.authorization};
+      change.effective.agreement=agreement;
+    }
+    current.next='先核对已决定的行动 · '+unread.title;
+  }
+  if(discussion_only&&change)change.effective.authorization='只继续讨论，用户重新授权前暂停实施';
   if(last.kind!=='finish') {
+    blockers.push(...delivery_issues);
     blockers.push(...collaborationNotices(team));
     if(current.warning)blockers.push(current.warning);
     if(current.blockers)blockers.push(...current.blockers);
-    if(change?.changes.some(c=>c.status==='verify'))blockers.push('改向结论与原决定尚未核实，继续沿用原约定');
+    if(change?.changes.some(c=>c.status==='verify'))blockers.push('改向结论与原决定尚未核实，请先核对回执');
     if(todo.status!=='doing') blockers.push('工作台待办状态为 '+todo.status+'，请人工核对实际进度');
     if(current.state==='已暂停')blockers.push('这项工作已暂停，请先重新核对目标');
     if(current.assumptions.length)blockers.push('还有未验证的假设');
@@ -128,7 +178,7 @@ export async function packet(todo,record,refs,history=false) {
     if(plan.allowed_paths?.length&&!current.changes.length)blockers.push('请列明本次实际改动路径');
     for(const r of refs) {
       if(r.status==='missing') blockers.push('请核对失效的关联 '+r.id);
-      else if(r.kind==='decision'&&r.status==='pending') blockers.push('待决定 · '+r.title);
+      else if(r.kind==='decision'&&r.status==='pending'&&!r.hold&&!decision_limits.some(d=>d.id===r.id))blockers.push('待决定 · '+r.title);
       else if(r.kind==='todo'&&r.status!=='done') blockers.push('待办尚未完成 · '+r.title);
     }
     if(stale) {
@@ -146,17 +196,17 @@ export async function packet(todo,record,refs,history=false) {
   if(last.kind==='finish'&&todo.done&&record.run?.state==='waiting'){
     current.state='待收口';current.next='请核对当日报告并按相同参数重试交付';
   }
-  const decided=refs.filter(r=>r.kind==='decision' && ['decided','dropped'].includes(r.status));
-  const pending=refs.filter(r=>r.kind==='decision' && r.status==='pending');
+  const reviewInfo=request?{request,response:review&&events.lastIndexOf(review)>events.lastIndexOf(request)?review:null,
+    stale:stale || !['pass','request','return','finish'].includes(last.kind)}:null;
   return {
+    closing:closing(events,pending),discussion_only,decision_limits,
     project_id:todo.project_id,work_id:todo.id,title:todo.title,head:await digest(record.run?[todo,refs,record.run.run_id,record.run.revision]:[todo,refs]),
     ...(record.run?{run_id:record.run.run_id,revision:record.run.revision,...change}:{}),
-    plan,decided,pending,current,related:refs,blockers,
+    plan,decided,pending,current,related:refs,blockers,agreement,last_operation,delivery_issues,
     ...(team?{collaboration:team}:{}),
     notices:last.kind==='finish'?(last.notices||[]):blockers,
-    ready:!blockers.length,can_finish:!['finish','stop'].includes(last.kind)&&todo.status==='doing',
-    review:request?{request,response:review&&events.lastIndexOf(review)>events.lastIndexOf(request)?review:null,
-      stale:stale || !['pass','request','return','finish'].includes(last.kind)}:null,
+    ready:!blockers.length,can_finish:!delivery_issues.length&&!['finish','stop'].includes(last.kind)&&todo.status==='doing',
+    review:reviewInfo,acceptance_basis:acceptanceBasis(record,team,reviewInfo,current),
     task_status:todo.status,original_note:record.original,
     ...(history?{history:events}:{}),
   };

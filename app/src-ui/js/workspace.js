@@ -76,6 +76,7 @@ window.createWorkspace = function createWorkspace({ today, parseDate }) {
       },
     }),
     plugin: page('plugin'),
+    team: page('team'),
     settings: page('settings'),
     pool: page('pool', {
       setMode(mode) { update('pool', { mode }); },

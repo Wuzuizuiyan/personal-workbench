@@ -342,7 +342,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(version, migrate::LATEST_VERSION);
-        assert_eq!(version, 15, "当前迁移应为 V15");
+        assert_eq!(version, 16, "当前迁移应为 V16");
 
         let backups = preupgrade_files(&db_path);
         assert_eq!(backups.len(), 1, "旧 schema 升级前应生成一个完整包");

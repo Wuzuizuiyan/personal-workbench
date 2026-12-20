@@ -387,8 +387,11 @@ window.Capture = (() => {
     };
   }
 
+  function reviseDecision(d, op) { DecisionActions.update(d, op, editor); }
+  function decisionHistory(rows) { DecisionActions.preview(rows, editor); }
+
   function decision(d, drop = false) {
-    const taskId = d.spawned_todo_id || createdTasks.get(d.id);
+    const taskId = d.followup?.todo_id || d.spawned_todo_id || createdTasks.get(d.id);
     const archived = App.isProjectHidden(d.project_id);
     if (archived || d.status !== 'pending') {
       const title = d.status === 'pending' ? '待决定' : d.status === 'decided' ? '已决定' : '已放弃';
@@ -397,7 +400,7 @@ window.Capture = (() => {
         <div>${U.esc(d.resolution)}</div></div>`;
       editor({
         heading: title, icon: 'dec',
-        content: `${archived ? archiveHint : ''}${decisionSummary(d)}${result}`,
+        content: `${archived ? archiveHint : ''}${decisionSummary(d)}${result}${DecisionActions.detail(d,true)}`,
         secondary: taskId ? '<button class="btn" data-key="task">查看后续任务</button>' : '',
         setup({ get, close }) {
           bindOriginal(get, d);
@@ -407,6 +410,10 @@ window.Capture = (() => {
       return;
     }
 
+    if (!drop && Number.isInteger(d.followup_revision)) {
+      DecisionActions.resolve(d, editor, decisionSummary, bindOriginal, () => decision(d,true));
+      return;
+    }
     const key = `${d.id}:${drop}`;
     const remembered = resolutions.get(key);
     // 保留生成待办的原有默认值。任务标题若未改，交给领域层沿用完整原题。
@@ -450,7 +457,7 @@ window.Capture = (() => {
         });
       },
       async save(get, error) {
-        if (App.isProjectHidden(d.project_id)) return error(archiveNotice);
+        await DecisionActions.writable(d);
         const answer = get('answer').value.trim();
         if (!answer) return error(drop ? '请填写放弃理由。' : '请先填写结论。', get('answer'));
         const spawn = !drop && get('spawn').checked;
@@ -474,5 +481,5 @@ window.Capture = (() => {
     });
   }
 
-  return { open, note, converted, decision, createDecision, notes, pending, bindOriginal };
+  return { open, note, converted, decision, createDecision, notes, pending, bindOriginal, reviseDecision, decisionHistory };
 })();

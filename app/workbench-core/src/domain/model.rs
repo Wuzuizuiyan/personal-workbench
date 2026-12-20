@@ -99,6 +99,37 @@ fn default_source_kind() -> String {
     "unknown".into()
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DecisionHold {
+    pub reason: String,
+    pub owner: String,
+    pub trigger: String,
+}
+
+/// Read projection only. The linked task remains the authority for its status.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DecisionFollowup {
+    pub kind: String,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub todo_status: Option<String>,
+    /// 独立任务上一次记录仍为原落定，且关联仍有效。该标记本身不授予开工权限。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_unchanged: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activation_evidence: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Decision {
     pub id: String,
@@ -120,6 +151,12 @@ pub struct Decision {
     pub source_ref: Option<String>,
     pub created_date: String,
     pub decided_date: Option<String>,
+    #[serde(default)]
+    pub followup_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub followup: Option<DecisionFollowup>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<DecisionHold>,
     pub created_at: String,
     pub updated_at: String,
 }

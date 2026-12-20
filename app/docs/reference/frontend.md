@@ -4,11 +4,15 @@
 > updated: 2026-12-20
 
 > `src-ui/` 是 Tauri 的 `frontendDist`。原生 HTML、CSS 和 JS 由一个主窗口 `index.html` 加载。
-> 0.6.0 沿用待处理优先的布局。主导航为「待决定」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
-> `api.js` 提供 109 个封装，对应 [109 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [49 个 MCP 工具和 9 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
+> 0.7.0 沿用待处理优先的布局。主导航为「待决定」和「团队」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
+> `api.js` 提供 110 个封装，对应 [110 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [49 个 MCP 工具和 9 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
 > 启动和跨进程数据流见[架构](./architecture.md)。
 
 ---
+
+### 插件与执行记录
+
+插件页在本机授权说明内按需查询该提供方最近一次登记的执行。任务和项目的执行记录展示提供者、方法版本、授权和最近依据。界面无法观察外部客户端尚未上报的调用。刷新插件或撤销授权时丢弃旧的内嵌页面，避免旧内容或迟到响应复用新页面的上下文。
 
 ### 数据与同步
 
@@ -52,7 +56,7 @@ src-ui/
 └─ js/
    ├─ util.js          window.U：日期/ISO 周/周期键/转义/toast/DOM 查询 + collapsible/clamp
    ├─ icons.js         window.ICO 公共 SVG 图标字典
-   ├─ api.js           window.api 统一封装 109 个 Tauri 命令
+   ├─ api.js           window.api 统一封装 110 个 Tauri 命令
    ├─ dialog.js        window.Dialog：应用内对话框（form/confirm/prompt；支持 textarea / hint / onReady）
    ├─ revision.js      版本跟踪，独立于 DOM 和 Tauri
    ├─ workspace.js     路由快照、页面模型、请求有效性
@@ -60,7 +64,7 @@ src-ui/
    ├─ app.js           window.App 管理启动、导航、主题和刷新
    ├─ task-panel.js / focus.js / capture.js / find.js   共享交互入口
    ├─ skill-review.js / backup-restore.js        设置页的两个独立流程
-   └─ views/           各视图经 App.registerView 注册（9 内置 + 1 插件宿主）
+   └─ views/           各视图经 App.registerView 注册（10 内置 + 1 插件宿主）
       ├─ pano.js  calendar.js  day.js  report.js
       └─ pool.js  board.js  project.js  decisions.js  settings.js  plugin.js
 ```
@@ -74,9 +78,10 @@ src-ui/
 ```
 util.js → icons.js → api.js → dialog.js → revision.js
 → workspace.js → catalog.js → app.js → context-menu.js
-→ views/pano, calendar, day, report, pool, board, project, decisions
-→ skill-review.js → backup-restore.js → sync.js → views/settings, plugin
-→ task-panel.js → focus.js → capture.js → find.js
+→ views/pano, calendar, day, report, pool, board, project
+→ team.js → team-personal.js → team-decisions.js → team-materials.js → views/team, decisions
+→ skill-review.js → backup-restore.js → sync.js → views/settings → plugin-actions.js → views/plugin
+→ task-panel.js → focus.js → decision-actions.js → capture.js → find.js
 ```
 
 `window` 上的主要接口如下。
@@ -125,6 +130,7 @@ util.js → icons.js → api.js → dialog.js → revision.js
 | 视图 | 文件 | 职责 | 主要调用命令 |
 |---|---|---|---|
 | **全景** | `views/pano.js` | 先处理逾期和今天截止的任务，再显示待决定与近期截止。接续区按最近更新的进行中任务展示进展。今日任务按开工日归属，无开工日时才取截止日。下方可在近期安排、工作历程间切换 | `get_work_focus`、`get_pano_summary`、`get_upcoming`、`get_event_stream`、`get_pano_gantt`、`get_pano_macro` |
+| **团队** | `team.js`、`team-decisions.js`、`team-materials.js`、`views/team.js` | 负责人从关键决定预览并落实具体调整，各成员可查每版依据。以团队项目查看阶段与条件、协助需求、可提前认领和当前可做的事。`TeamDesk` 管理桌面会话快照。切换成员关闭旧对话框，撤权清除视图。入口与个人同步独立，参见[接口](team-api.md) | `workspace_team` |
 | **日历** | `views/calendar.js` | 按可见 42 格取数，区分开工和跨日截止。支持拖拽排期、未排期列表、从日期和周序号进入日视图或报告 | `list_calendar_todos`、`list_calendar_note_dates`、`get_backlog_count`、`schedule_todo` |
 | **日视图** | `views/day.js` | 日程、跨日提醒、随手记、日报和导出。重名任务显示项目或短编号。完成时间独立于开工日 | `get_day_bundle`、`get_work_focus`、`complete_todo`、`list_report_completions` |
 | **报告** | `views/report.js` | 周、月、季、年切换。导出与追加绑定当前已显示的周期。按实际完成时间列明任务，保留原任务的入口 | `get_report`、`list_report_completions`、`append_report_section`、`export_report` |
@@ -135,7 +141,7 @@ util.js → icons.js → api.js → dialog.js → revision.js
 | **设置** | `views/settings.js` | 分组导航管理偏好、板块、技能、备份恢复和迁移记录。保留技能审阅和恢复预览两个独立确认流程 | `get_setting`、`set_setting`、`list_board_open_counts`、`reorder_boards` |
 | **插件** | `views/plugin.js` | 从「插件」进入列表，主动选择后加载对应页面。本地静态页保留受限 iframe，扩展另需核对说明并批准。只读页面保留被动标签，禁止网络资源和脚本 | `list_plugins`、`read_plugin_entry`、`inspect_plugin_extension`、`set_plugin_extension`、`plugin_settings` |
 
-**待决定与来源**　从项目、看板、灵感池进入待决定时沿用项目筛选，从全景等跨项目视图进入时查看全部项目。侧栏角标显示对应范围内可见的待决定数量。搜索时切到全部状态。详情通过 `Capture` 按编号回查来源，结论可单独保存，也可勾选生成未排期任务。放弃时保留理由。外部 AI 调用 `resolve_decision` 时应显式指定 `spawn_todo`，省略时 MCP 默认生成任务。
+**待决定与来源**　从项目、看板、灵感池进入待决定时沿用项目筛选，从全景等跨项目视图进入时查看全部项目。侧栏角标显示对应范围内可见的待决定数量。搜索时切到全部状态。详情通过 `Capture` 按编号回查来源，新版 `DecisionActions` 允许只留依据、关联正在做的工作、关联或发起独立行动，以及登记规则修订。生成未排期任务需填写动作标题。详情可暂留、恢复、本人登记规则已启用版本或记录复验依据。任务详情按精确编号回查决定，项目内近似题目仅在“核对历史”中提示。客户端应显式给 `resolve_decision` 提供 `followup` 和 `spawn_todo`。旧契约保持兼容。
 
 **导航和返回**　切换视图默认从顶部开始。返回箭头或 `Alt + ←` 恢复前一页的日期、项目、筛选、滚动和可用焦点，路径只在本窗口内保留最近 24 步。任务面板优先返回来源列表，编辑未保存时先提示。`Ctrl + K` 打开全局查找，`Ctrl + Shift + N` 打开随手记。输入法组字和已打开的弹层优先处理按键。
 **外部写入刷新**　`revision.js` 只负责查询版本、合并轮询和确认成功。宿主注入读取、刷新、可见性和错误提示。每 2 秒、收到 `workbench:changed` 和窗口重新可见时检查变更。读取版本失败后可点击重试。
@@ -154,6 +160,22 @@ util.js → icons.js → api.js → dialog.js → revision.js
 
 ---
 
+### 团队资料和委托
+
+`TeamMaterials` 复用主窗口团队对话框，按本任务、前置工作和项目归属组织材料。展示内容经过转义。链接和附件按资料呈现，不自动访问或打开。用户自行选择要采用的共享流程版本，后续可核对两版字段及当时实际提交的结果。旧服务无 materials、uses 或 delegations 时，会提示更新团队服务，已有团队工作可继续操作。
+
+项目中可为自己的 AI 按操作授权。网页只拿本机接入命令和非秘密编号。原生端负责文件选择、附件校验和凭据保管。接入参数、权限、重试和撤销见[资料与委托接口](team-materials.md)。
+
+### 团队任务在个人视图中的呈现
+
+`TeamPersonal` 通过主窗口 `workspace_team` 接收本人任务。`views/team.js` 负责项目，`team-personal.js` 负责个人视图。个人 API 和工作区目录里均不创建同名项目或任务。组件使用 `data-pt`、`data-team-id` 和会话代号，普通任务的菜单、拖动、修改完成时间及快捷键不会对团队编号调用个人 API。
+
+- 全景「我的待办」含今天的个人安排、本人负责且未安排私人日期的团队工作、进行中及需要补做或核对的团队工作。团队来源和对应项目同列显示。今日截止、逾期和最近截止也进入提醒。
+- 点击团队行可以核对项目目标和交付要求、返回项目、填写本机私人安排。日历和日视图优先按私人日期安排，空时认团队截止日。跨日时另外显示截止提醒。两者都没有日期仍可从未排期列表打开。修改团队日期走团队详情。
+- 团队任务勾选统一提交到服务端，以服务核对结果为准。断线、原会话待发和版本冲突分别提示。改派后保留本人的私人记录，可从全景的历史记录查看。
+- 当前账号在主窗口查找中可匹配本人任务、私记和步骤。日及周期报告另列当前负责且实际在该周期完成的团队交付，每件工作一次。个人统计与导出不含团队内容。退出和撤权会清理旧身份的结果、弹窗及后台视图。
+- 团队及个人页在前台约每 15 秒核对一次。私稿和个人工作不依赖团队网络。离线时只显示同一有效会话的缓存和最近核对时间，离线期间不能即时获知远端撤权。
+
 ## 5. API 封装层（`api.js`）
 
 ```js
@@ -162,12 +184,12 @@ window.api = (() => {
     try { return await window.__TAURI__.core.invoke(cmd, args); }
     catch (e) { U.toast('操作失败：' + msg); throw e; }
   };
-  return { /* 109 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
+  return { /* 110 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
 })();
 ```
 
 - 参数名必须与 Rust 形参一致（Tauri 按名注入）。`null` 参数照传（Rust 侧 `Option`）。
-- 109 个方法对应 109 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
+- 110 个方法对应 110 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
 - `list_todos_range` 与 `list_decisions` 继续返回数组，分页查询使用对应的 `*_page` 命令。
 - 主窗不再调用 `pi_*` 方法。MCP 与主窗各有独立接口，工具数和命令数分别统计。
 

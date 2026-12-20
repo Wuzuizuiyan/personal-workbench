@@ -7,20 +7,26 @@
 
 ![铅印风格的全景页，展示截止提醒、上次的工作和今天的任务](./app/docs/design/decisions-20261218/press.png)
 
-## 0.6.0 桌面版
+## 0.7.0 桌面版
 
-[下载 Windows x64 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.6.0) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
+[下载 Windows x64 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.7.0) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
 
-在项目或任务中查看各次执行、目标、最近结果和下一步。用全局查找定位资料、关联工作与已授权的工具。换会话时，外部 AI 可通过本机 MCP 按需接续。
+个人工作可直接使用。把决定关联到正在做的任务，或给它一个明确的下一步。加入团队后，可以从项目里认领工作，回到全景和个人待办一起处理。
 
 | 可选下载 | 用途 |
 | --- | --- |
-| [工作流 2.1.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v2.1.0) | 采用个人方法，组合稳定的流程。复杂工作可由主会话统筹，分别交给独立参与者实现、测试和验收 |
+| [工作流 2.2.1](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v2.2.1) | 先复述需求，区分确认和实施授权。工作中记录分工和纠正，收尾时逐项处理未决问题，回查验收来源 |
 | [资料索引 1.0.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/library-v1.0.0) | 按原始位置、用途和适用范围找回资料 |
 | [工作复盘 1.0.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/retrospective-v1.0.0) | 从原始依据定位重复问题，跟进改进建议和使用效果 |
 | [插件开发包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/plugin-author-kit-v0.6.0) | 根据公开接口制作带数据、表单和操作的独立插件，无需编译桌面程序 |
 
 在「插件」中打开目录，解压需要的插件，重新加载并核对权限后启用。更换版本需要本人再次确认。客户端决定是否以及怎样调用外部 Agent。工作台不会启动模型，也不会改动客户端配置。
+
+## 团队项目
+
+在侧栏打开「团队」，输入[团队服务](./app/docs/reference/team-service.md)地址，核对论坛并登录。在项目内查看阶段、分工和前置工作，从「可以认领」中接下一项。团队任务会带来源出现在「全景 → 我的待办」。勾选完成会更新团队进度，私人日期、拆解和笔记留在本人设备上。
+
+在任务的「资料与交接」中查看前置成果、附件、关键决定和工作流。成员可以亲自做，或者单独授权自己的 AI。团队服务提供[独立源码](./app/team-server/)，需要管理员部署并配置论坛登录。安装桌面版不会自动创建团队或上传个人资料。
 
 ## 项目和多设备
 
@@ -30,7 +36,7 @@
 
 ## 从待决定接续工作
 
-在「待决定」留下需要判断的问题、背景和依据。决定后写下结论及理由，可同时创建一条待办。仅需留档时取消创建待办，已放弃的选项仍可保留依据。后续工作按项目或原始问题查找。
+在「待决定 → 做出决定」里写下结论，再选「接下来做什么」。可以改变当前工作、关联已有行动、生成未排期任务、修订规则或只保留依据。关联后能从任务查回原因。缺材料的问题可以暂留，写下再次核对的条件。「核对历史」提供只读清单。
 
 ![待决定页，左侧列出问题，右侧展示选中的问题和来源](./app/docs/design/decisions-20261218/decisions.png)
 
@@ -39,7 +45,7 @@
 ## 安装与升级
 
 - Windows x64 用户可以从 [Releases](https://github.com/Wuzuizuiyan/personal-workbench/releases) 下载安装包。首次安装无需配置模型或密钥。桌面程序使用 WebView2，系统缺少该组件时安装引导程序可能需要联网。
-- 从旧版升级前，在设置中创建完整备份并保存未提交的编辑，再从托盘选择「退出」。先断开正在使用旧程序的 MCP 客户端，安装后重新连接。
+- 从旧版升级前，在设置中创建完整备份并保存未提交的编辑，再从托盘选择「退出」。先断开正在使用旧程序的 MCP 客户端，安装后重新连接。首次打开会升级本机数据结构，回退需要升级前的备份。
 - 程序使用本机个人空间。旧版助理入口和派发功能已移除，历史数据保留在原空间及完整备份中。备份包含工作内容，请妥善保管。
 - 关闭窗口后程序会驻留托盘。登录启动与最小化方式可以在「设置 → 常用 → 偏好」中分别设定。
 

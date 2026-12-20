@@ -1,11 +1,11 @@
 import {readFile} from 'node:fs/promises';
 import {stdin} from 'node:process';
-import {withWorkbench} from './stdio.mjs';
+import {withWorkbench,diagnoseWorkflow} from './stdio.mjs';
 import {today} from './rules.mjs';
 import {makeProposal} from './proposal.mjs';
 
 const source=async name=>readFile(new URL(name,import.meta.url),'utf8');
-const commands=[...JSON.parse(await source('manifest.json')).extension.actions.map(v=>v.name),'propose'];
+const commands=[...JSON.parse(await source('manifest.json')).extension.actions.map(v=>v.name),'propose','doctor'];
 const [cmd,flag,exe,...rest]=process.argv.slice(2);
 try {
   if(!cmd||cmd==='--help'){
@@ -20,6 +20,7 @@ try {
     }
     const params=JSON.parse(raw.trim()||'{}');
     const value=await withWorkbench(exe,async port=>{
+      if(cmd==='doctor')return diagnoseWorkflow(port,params);
       if(cmd==='propose')return makeProposal(port,JSON.parse(await source('flows.json')),await source('工作台协作.md'),params);
       if(cmd==='begin') {
         await port.read('workbench://status');

@@ -96,6 +96,12 @@ function installMock({mode, today, twinTitle}) {
       case 'get_setting': return settings[a.key] ?? null;
       case 'set_setting': settings[a.key]=a.value; return true;
       case 'get_change_revision': return model.revision;
+      case 'workspace_team':
+        if(a.request?.action==='status')return {signed_in:false};
+        throw Error('个人独用不应请求团队资料');
+      case 'list_runs': return {items:[],next_offset:null,total:0};
+      case 'review_mcp_action': return null;
+      case 'search_workspace': return {items:[],truncated:false};
       case 'workspace_sync': {
         const m=window.model,req=a.request;
         const s=m.sync ||= {phase:'local',conflicts:0};

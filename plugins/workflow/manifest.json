@@ -1,14 +1,14 @@
 {
   "name": "workflow",
   "title": "工作流",
-  "version": "2.1.0",
+  "version": "2.2.1",
   "entry": "index.html",
   "description": "供外部 Agent 核对目标、分工协作、接续阶段进展，按依据复核和交付。",
   "extension": {
     "api": 2,
     "settings": true,
     "guide": "工作台协作.md",
-    "hint": "有交付的工作先读插件说明，用 list 找同目标任务。已有任务用 resume，新任务先查 catalog 再 begin。按协作设置与授权，可拆的实质工作优先交给不同子 Agent 实现、测试和验收。协调者把握总目标，只按依据处理影响交付的问题，用 progress 登记分工与回传。阶段变化、用户纠正或压缩后重读目标、边界、决定与未结分工。关键取舍先解释再请用户选择。",
+    "hint": "先读插件说明，用 list 找同目标任务。已有工作用 resume，新工作先查 catalog 再 begin。较大或要求先对齐的需求用 stage=align，要求先看计划时传 plan_required=true。先复述再停下，用 progress.gate 记录用户确认，未明确授权不得实施。提问、改动、分派与交付前用 check 核对目标、授权和必要性。获准时优先分派不同子 Agent 设计实现、测试、验收。主会话用 progress 整合真实回传，不重复已充分的检查。验收者按确认的完整目标逐项核对实物、证据和缺口，自查或单一情景不能代表整体验收。",
     "module": "entry.mjs",
     "modules": [
       "entry.mjs",
@@ -19,9 +19,11 @@
       "workflow.mjs",
       "view.mjs",
       "decisions.mjs",
+      "decision-followup.mjs",
       "proposal.mjs",
       "runs.mjs",
       "direction.mjs",
+      "agreement.mjs",
       "collaboration.mjs",
       "methods.mjs",
       "method-panel.mjs",
@@ -74,7 +76,7 @@
       {
         "name": "catalog",
         "write": false,
-        "description": "查看项目的默认流程、分工方式和验收问题。传 project_id。"
+        "description": "查看项目的默认流程、阶段确认、分工方式和验收问题。传 project_id。"
       },
       {
         "name": "list",
@@ -101,6 +103,8 @@
           "outputs": [
             "plan",
             "effective",
+            "agreement",
+            "last_operation",
             "current",
             "collaboration?",
             "head"
@@ -108,12 +112,17 @@
           "scope": "本机可读的既有任务"
         },
         "write": false,
-        "description": "取回原始目标、动机、决定、纠正、分工回传、证据和下一步。传 project_id、work_id，可选 include_history。"
+        "description": "取回完整目标、复述与授权、决定、纠正、分工回传、验收依据来源和下一步。传 project_id、work_id，可选 include_history。"
       },
       {
         "name": "check",
         "write": false,
-        "description": "核对授权边界。传 project_id、work_id、changes（相对路径列表）。"
+        "keywords": ["授权", "阶段", "越界", "提问", "偏题"],
+        "capability": {
+          "inputs": ["project_id", "work_id", "run_id?", "head?", "intent?", "action?", "deliverable?", "changes?", "can_continue?", "requested?", "on_topic?"],
+          "outputs": ["allowed", "reasons", "stage_checked", "agreement", "head", "violations"]
+        },
+        "description": "行动前核对阶段、方向和相对路径。传 intent、action、deliverable 和最新 head。提问附 can_continue，探索附 requested。查看 allowed 和 reasons。"
       },
       {
         "name": "view",
@@ -136,7 +145,14 @@
             "why",
             "acceptance",
             "authorization",
+            "stage?",
+            "plan_required?",
+            "restatement?",
+            "confirmation?",
+            "plan?",
+            "plan_approval?",
             "collaboration?",
+            "require_collaboration?",
             "next"
           ],
           "outputs": [
@@ -146,23 +162,52 @@
           "scope": "本机项目的未完成任务"
         },
         "write": true,
-        "description": "在已有待办登记目标，保留原备注并开工。协作设置 collaboration 可按本次约定选择 auto 或 solo。"
+        "description": "在已有待办登记目标。大需求或先对齐传 stage=align，先审计划传 plan_required=true。collaboration 可选 auto 或 solo。明确要求多人协作时用 auto 和 require_collaboration=true 或所需角色列表。"
       },
       {
         "name": "progress",
         "keywords": ["分工", "子任务", "子 Agent", "交接", "回传", "测试", "验收"],
+        "capability": {
+          "inputs": ["project_id", "work_id", "run_id?", "actor", "head", "summary", "alignment", "next", "gate?", "correction?", "correction_scope?", "deliverable?", "handoffs?", "paused?", "changes?", "evidence?"],
+          "outputs": ["head", "agreement", "current", "collaboration?", "can_finish", "delivery_issues"]
+        },
         "write": true,
-        "description": "登记进展、纠正、资料和阻塞。可用 handoffs 汇总独立实现、测试和验收的分工或回传依据。需要最新 head。"
+        "description": "登记进展、纠正或阻塞。用 gate 单独记录复述、确认、计划及授权。获准后用 handoffs 汇总分工、派发与回传。需要最新 head。"
       },
       {
         "name": "ask",
         "write": true,
-        "description": "先登记待决定，再向用户说明原背景、选项后果和建议。改向时附 change。"
+        "description": "登记必要的待决定，说明背景、选项后果和建议。关键选择用 timing=blocking、deliverable 和 can_continue=false。收尾细节用 timing=wrapup、deliverable 和 temporary。改向时附 change。"
       },
       {
         "name": "answer",
         "write": true,
-        "description": "用户实际知情答复后才可记录结论和依据。只处理本次已登记的问题，不另建待办。"
+        "description": "用户实际答复后，按本次已登记问题的编号写入结论、依据和可选 followup。改向附 choice。"
+      },
+      {
+        "name": "conclude",
+        "write": true,
+        "description": "用户已经说清楚时，当场登记 question、reply、rationale 和 followup。record 仅留据，task 复用或建单，current 附 pause=true 停在讨论，rule 关联修订。"
+      },
+      {
+        "name": "reconcile",
+        "write": true,
+        "description": "桌面直接改变当前工作时，按 decision_id 核对结论原文 reply。停在讨论传 pause=true，需重新对齐传 correction。"
+      },
+      {
+        "name": "wrapup",
+        "write": false,
+        "description": "本次收尾的第一项 next、剩余 items、暂留 held 及未解除的交付依赖。"
+      },
+      {
+        "name": "hold",
+        "write": true,
+        "description": "确实缺条件时按 decision_id 暂留。给出缺什么 reason、谁补 owner、何时再看 trigger。恢复时传 resume=true。"
+      },
+      {
+        "name": "decision_history",
+        "write": false,
+        "description": "按 project_id 只读核对历史。疑似重复只提示，不自动合并或关闭。"
       },
       {
         "name": "request_review",
@@ -172,12 +217,12 @@
       {
         "name": "submit_review",
         "write": true,
-        "description": "由独立参与者登记复核结论。需要最新 head、passed 和 findings。"
+        "description": "由独立参与者按用户确认的完整目标登记结论。需要最新 head、passed 和 findings，说明各项证据与缺口。"
       },
       {
         "name": "finish",
         "write": true,
-        "description": "返回交付提醒，完成原待办并追加日报。需要最新 head 和 result，可补充 documents。"
+        "description": "先核对 can_finish 和 delivery_issues。用最新 head 和 result 完成原待办并追加日报，可补充 documents。"
       },
       {
         "name": "propose_preferences",

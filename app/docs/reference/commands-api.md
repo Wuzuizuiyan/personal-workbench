@@ -14,7 +14,7 @@
 `commands/workspace.rs` 以 `list_runs(filter)` 显示项目和任务摘要，`read_run(query)` 显示原始承诺与执行历史，字段见[执行接口](./plugin-extensions.md#执行接口)。界面只读此投影，编辑任务不改写执行。
 
 
-> **当前源码 · 主窗口 109 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
+> **当前源码 · 主窗口 110 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
 > 业务命令在 `commands.rs` 和 `commands/materials.rs`，跨进程修订号在 `desktop.rs`，Skill 审校在 `skill_commands.rs`，备份恢复在 `backup_commands.rs`。仅创建 `main` 窗口。
 > 0.3.0 已移除助理、会话窗、模型配置、授权和派发命令。外部 AI 的 49 个工具与 9 个资源见 [MCP 接口](./mcp-api.md)。
 > 前端封装：`src-ui/js/api.js`（所有 `invoke` 都经此层，统一错误提示）。
@@ -34,7 +34,7 @@
 
 ---
 
-## 2. 分组索引（14 组 / 109 个）
+## 2. 分组索引（14 组 / 110 个）
 
 | 组 | 数量 | 命令 |
 |---|---|---|
@@ -46,14 +46,14 @@
 | 里程碑 | 6 | list_milestones, create_milestone, update_milestone, complete_milestone, delete_milestone, restore_milestone |
 | 报告 | 4 | get_report, list_report_completions, append_report_section, get_day_bundle |
 | 全景 | 6 | get_work_focus, get_event_stream, get_pano_summary, get_pano_gantt, get_pano_macro, get_upcoming |
-| 导出 / 设置 / 同步 / 完整备份 | 16 | workspace_sync, export_report, export_today, export_all_json, get_setting, get_migration_report, set_setting, get_export_dir, set_export_dir, backup_now, seed_demo, create_full_backup, preview_backup_file, restore_full_backup, backup_progress, cancel_backup_wait |
+| 导出 / 设置 / 团队 / 同步 / 完整备份 | 17 | workspace_team, workspace_sync, export_report, export_today, export_all_json, get_setting, get_migration_report, set_setting, get_export_dir, set_export_dir, backup_now, seed_demo, create_full_backup, preview_backup_file, restore_full_backup, backup_progress, cancel_backup_wait |
 | 项目（V2） | 6 | list_projects, create_project, update_project, archive_project, delete_project, reorder_projects |
 | 链接文件夹 / 链接（V2） | 11 | get_project_materials, list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link |
 | 本机插件和授权 | 9 | plugin_inventory, export_plugin_data, execute_plugin, plugin_settings, list_plugins, read_plugin_entry, inspect_plugin_extension, set_plugin_extension, open_plugins_dir |
 | 跨进程同步及本人确认 | 2 | get_change_revision, review_mcp_action |
 | Skill 修订闸门（V8，仅 GUI） | 8 | skill_catalog, propose_skill_template, open_skills_dir, list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
 
-> 表内 109 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
+> 表内 110 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
 > 全景双模式新增 1 个：`get_pano_gantt`（时间条：42 天窗口待办跨度 + 里程碑按板块分组，见 §3.7）。
 > D2 S1 宏观里程碑视图（2026-10-15）新增 1 个：`get_pano_macro`（全景第三模式 `macro`：方向（板块）泳道 × 里程碑节点；无参、窗口策略内置（默认 12 月档）；**不消费项目过滤**，见 §3.7 尾注）。同批 `update_milestone` 扩可选 `phase` 入参（阶段 / 期次，V6 列，见 §3.6）。
 > 全景首屏重构（2026-10-14）新增 1 个：`list_todos_for_day`（日视图口径对外读口，全景「最近几天」未做/要做(今天) 区块消费，见 §3.2）。
@@ -139,15 +139,19 @@
 | `list_decisions` | `status: Option<String>, project_id: Option<String>, keyword: Option<String>` | `Vec<Decision>` | — | `api.listDecisions` |
 | `create_decision` | `input: NewDecision` | `Decision` | — | `api.createDecision` |
 | `note_to_decision` | `note_id: String` | `Decision` | — | `api.noteToDecision` |
-| `resolve_decision` | `id, resolution: String, spawn_todo: Option<bool>, todo_title: Option<String>` | `ResolvedDecision` | ✅ `[decided_date]` | `api.resolveDecision(id, resolution, spawnTodo = false, todoTitle = null)` |
+| `resolve_decision` | `id: String, resolution?: String, spawn_todo?: bool, todo_title?: String, followup?: FollowupInput, update?: FollowupUpdate` | `ResolvedDecision` | 仅落定时刷新 `[decided_date]` | `api.resolveDecision(id, resolution, spawnTodo = false, todoTitle = null, followup = null)` 和 `api.updateDecision(id, update)` |
 | `drop_decision` | `id, reason: String` | `Decision` | ✅ `[decided_date]` | `api.dropDecision` |
 
 > `NewDecision` = `{ title, context?, board_id?, project_id?, source_note_id?, source_kind?, source_ref? }`；新建即 `pending`。`project_id` 校验存在性；`note_to_decision` 继承随手记的板块与项目上下文。
 > **V7 来源**：GUI `create_decision` 缺省 `source_kind='manual'`（MCP 省略 = `unknown`；带 `source_note_id` 的 domain 调用默认 `note`）；`source_kind` 只收 `manual|note|review|gui|session|other|unknown`，非法值校验拒绝；`source_ref` 为自由文本说明/指针，**只记录、不读取所指内容**。
-> GUI 默认只记录结论。`spawn_todo=true` 时在同一事务生成未排期待办并继承项目和板块。省略 `todo_title` 沿用原问题标题，指定新标题时备注同时保留原问题和结论。显式标题去除首尾空白后为 1–200 个 Unicode 字符，仅记录结论时需省略或传 null。返回值保留 `Decision` 顶层字段，仅在生成待办时增加 `spawned_todo_id`，供界面精确打开新待办。
-> 状态机保护：非 `pending` 项再操作报错；`drop` 需非空理由（留痕）。
-> 「待决定」现为一级视图。关键词与状态、项目同时过滤，按 `title / context / resolution` 做字面子串搜索。关键词检索上限 200 条。数组接口 `list_decisions` 继续可用，需要精确截断提示时用 §3.15 的 `list_decisions_page`。外部 MCP 的 `list_decisions` 返回 `{ items, truncated }`。
-> GUI 默认只记录结论。MCP 中 `resolve_decision` 若省略 `spawn_todo` 仍按兼容约定生成待办。仅记录结论时，外部客户端应显式传入 `false`。
+> `resolve_decision` 只接受可信主窗口调用。落定时提供 `id`、`resolution` 和可选 `followup`。`record` 仅留结论，`current` 按 `todo_id` 关联本项目未完成工作，`task` 关联已有同项目行动或生成未排期任务，`rule` 记录 `rule_ref` 并待本人审校。仅做关联时不修改任务。
+> 明确派生 `task` 须提供 `spawn_todo=true` 和新的 `todo_title`，去除首尾空白后限 1–200 字，须与原问题及同项目未完成任务标题不同。派生任务继承项目及板块，返回原决定及 `spawned_todo_id`。显式去向和原结论一致的精确重试可回读原结果。不同结论或请求不能覆盖已落定的记录。放弃只允许 pending，需非空理由。
+> 「待决定」现为一级视图。关键词与状态、项目同时过滤，按 `title / context / resolution` 做字面子串搜索。关键词检索上限 200 条。数组接口 `list_decisions` 继续可用，需要精确截断提示时用 §3.15 的 `list_decisions_page`。外部 MCP 的 `list_decisions` 返回 `{ items, truncated, followup_supported: true }`。
+> 旧调用省略 `followup` 时 GUI 默认只记录结论，MCP 默认生成待办，旧式派生未提供标题时沿用问题。新接口的 `followup` 参数和 `defer`、`resume`、`verify` 示例与 [MCP 决定去向](./mcp-api.md#决定去向与后续核实) 一致。
+
+**登记已启用的规则** 仅主窗口可以传 `id` 与 `update: { op:"activate_rule", expected_revision, version, evidence }`。版本号、本人核对的启用来源和实际复验分别保存。登记后返回 `followup.version`、`activation_evidence` 与 `state:"applying"`。该操作不会批准、安装或更改规则文件。复验再传同一版本和实际结果，核对通过后返回 `evidence` 与 `state:"verified"`。如规则再次修订，另立新记录以保留原版本依据。
+
+所有 `update` 均独立提交，`expected_revision` 使用刚读取的 `followup_revision`，不得同时传入落定或派生参数。更新本机核实信息不重新生成报告。V16 的本机保存、历史兼容与跨端变更失效规则见[数据模型 §2.26](./data-model.md#226-v16-决定的去向暂留与核实)。
 
 ### 3.5 里程碑（6）
 
@@ -206,6 +210,7 @@
 | `set_setting` | `key, value: String` | `()` | — | `api.setSetting` |
 | `get_export_dir` | — | `String` | — | `api.getExportDir` |
 | `set_export_dir` | `dir: String` | `()` | — | `api.setExportDir` |
+| `workspace_team` | `request: object` | `object` | — | `api.workspaceTeam` |
 | `workspace_sync` | `request: object` | `object` | — | `api.workspaceSync` |
 | `backup_now` | — | `String`（备份文件完整路径） | — | `api.backupNow` |
 | `create_full_backup` | `destination, kind?, operationId` | `BackupCreated` | — | `api.createFullBackup` |
@@ -219,6 +224,8 @@
 > `get_migration_report`（2026-10-21）：GUI 只读 V7 迁移报告，普通用户可查看规范化明细与不可解析原值；不存在返回 `{}`；**不**借此开放 MCP settings 全读面。
 > `set_setting` 将持久化偏好交给 `domain/settings.rs` 的 REGISTRY 校验。`ui.launch` 仅接受 `off`、`window`、`tray`，由 `startup.rs` 操作当前用户的工作台登录项。`get_setting` 对该项另可返回 `unavailable` 或 `conflict`。MCP 更改此项需本人在本机确认。
 > `export_all_json`（兼容旧 GUI 返回 `String`）：可信 main 窗口校验后 `spawn_blocking` 调 `export_all_snapshot`，与完整备份共用一致快照/维护门，导出全部业务表（含软删除行）到 `{export_dir}/json/`；旧 `export_all(conn)` 只留测试/兼容，不再生产接线。
+> `workspace_team` 只接受可信主窗口。通过 action 选择账号、团队快照、项目与工作变更、本机私人安排、资料交接或本人授权管理。登录前需核对 inspect 读取的 expected，身份凭据留在系统凭据库。登录后调用需带本次 epoch，操作与返回值见[团队接口](team-api.md)及[资料与委托](team-materials.md)。不经个人同步、插件或通用桌面代理转发。
+
 > `workspace_sync` 限可信主窗口，阻塞操作在后台线程执行。request.action 可取 status、pair、preview、confirm、run、verify、pause、resume、conflicts、resolve、detach。基本参数见[自托管说明](./self-hosting.md)。配对信息只在提交时传入，不记录到设置。预览的 details 请求只对主窗口返回具体差异及文件路径。conflicts 返回修改前、本机、远端和派生草稿。resolve 必须带最新核对 token，choice 可为 remote、local 或 merge，合并时 patch 仅接受指定文字字段。绑定状态下先检查服务器最新进度，草稿已变则拒绝。
 >
 > `backup_now`（兼容旧 GUI 返回 `String`，已改 async）：可信 main 窗口校验后 `spawn_blocking` 调 `backup::create_backup(..., "full")`；默认输出 db 同级 `backups/<uuid>.json` 独立完整包，不覆盖 DB，不再走仅 SQLite 的 C7 滚动备份，也不在调用线程持维护 guard。

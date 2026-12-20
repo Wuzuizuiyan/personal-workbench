@@ -5,7 +5,7 @@ window.App = (() => {
   const directory = window.createCatalog(api);
   const catalog = directory.data;
 
-  const TITLES = { pano: '全景', calendar: '日历', day: '日视图', pool: '灵感池', report: '报告', board: '看板', project: '项目', decisions: '待决定', settings: '设置' };
+  const TITLES = { pano: '全景', team: '团队', calendar: '日历', day: '日视图', pool: '灵感池', report: '报告', board: '看板', project: '项目', decisions: '待决定', settings: '设置' };
   // 这些页面使用顶栏项目筛选。全景、日历、日视图和报告独立于当前筛选。
   const PROJECT_VIEWS = ['pool', 'board', 'project', 'decisions'];
 
@@ -247,6 +247,7 @@ window.App = (() => {
     if (!Views[v] || !Object.hasOwn(pages, v)) return false;
     if (window.TaskPanel?.isOpen() && !window.TaskPanel.close()) return false;
     const from = workspace.route;
+    if (from.view === 'team' && v !== 'team') Views.team?.leave?.();
     if (restore) {
       trail.pop();
       workspace.restore(restore.route, catalog);
@@ -277,6 +278,7 @@ window.App = (() => {
     syncPluginNav();
     document.querySelectorAll('.view').forEach((el) => el.classList.remove('active'));
     U.$('view-' + v).classList.add('active');
+    window.TeamPersonal?.enter(v);
     U.$('view-title').textContent =
       v === 'plugin'
         ? ((catalog.plugins.find((p) => p.id === workspace.route.plugin.id) || {}).title || '插件')

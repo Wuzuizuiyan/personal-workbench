@@ -217,6 +217,7 @@ window.App.registerView('day', (model, App) => {
   }
 
   function todoRow(t, dateStr) {
+    if(t.team)return TeamPersonal.dayRow(t);
     const row = document.createElement('div');
     row.className = 'row' + (t.done ? ' done' : '');
     row.style.setProperty('--bc', App.boardColor(t.board_id));
@@ -304,9 +305,16 @@ window.App.registerView('day', (model, App) => {
     // 切日显示时恢复该日草稿；首次绑定保留加载期间已输入文本
     syncDrafts(dateStr);
     const d = U.parseDate(dateStr);
-    const todos = bundle.todos;
+    const shared=window.TeamPersonal?.byDate(dateStr)||[];
+    const todos=[...bundle.todos,...shared];
     const doneTodos = todos.filter((t) => t.done);
-    renderCrossDay(dateStr,todos,focus.deadlines);
+    renderCrossDay(dateStr,bundle.todos,focus.deadlines);
+    const teamDue=window.TeamPersonal?.dueOn(dateStr).filter(t=>t.start_date&&t.start_date!==dateStr)||[];
+    if(teamDue.length) {
+      const box=U.$('day-due');
+      box.hidden=false;
+      for(const t of teamDue)box.insertAdjacentHTML('beforeend',TeamPersonal.calendar(t,true));
+    }
     // 页头照稿：日期为主，副题带「排期 n 条 · 已完成 m 条」
     U.$('day-title').textContent = `${d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+' 年 ':''}${d.getMonth() + 1} 月 ${d.getDate()} 日`;
     U.$('day-sub').textContent =
@@ -417,6 +425,7 @@ window.App.registerView('day', (model, App) => {
     const a = bundle.report.layer_a;
     U.$('stat-done').textContent = `${a.todos_done} / ${a.todos_total}`;
     U.$('day-done-source').hidden = !a.todos_done;
+    window.TeamPersonal?.report('stat-done',dateStr,dateStr);
     U.$('stat-rate').textContent = a.completion_rate === null ? '—' : a.completion_rate + '%';
     U.$('stat-notes').textContent = String(a.notes_count);
     U.$('stat-milestones').textContent = String(a.milestones_done);

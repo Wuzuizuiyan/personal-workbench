@@ -76,8 +76,9 @@ window.api = (() => {
     // source_kind/source_ref）；Tauri 原样序列化 input 对象，Rust serde 按 snake_case 读取。
     createDecision: (input) => call('create_decision', { input }),
     noteToDecision: (noteId) => call('note_to_decision', { noteId }),
-    resolveDecision: (id, resolution, spawnTodo = false, todoTitle = null) =>
-      call('resolve_decision', { id, resolution, spawnTodo, todoTitle }),
+    resolveDecision: (id, resolution, spawnTodo = false, todoTitle = null, followup = null) =>
+      call('resolve_decision', { id, resolution, spawnTodo, todoTitle, ...(followup ? {followup} : {}) }),
+    updateDecision: (id, update) => call('resolve_decision', { id, update }),
     dropDecision: (id, reason) => call('drop_decision', { id, reason }),
     // 里程碑
     listMilestones: (boardId = null) => call('list_milestones', { boardId }),
@@ -107,6 +108,7 @@ window.api = (() => {
     setExportDir: (dir) => call('set_export_dir', { dir }),
     backupNow: () => call('backup_now'),
     // The settings page renders its own inline errors. Background checks stay quiet.
+    workspaceTeam: (request) => call('workspace_team', { request }, true),
     workspaceSync: (request) => call('workspace_sync', { request }, true),
     createFullBackup: (destination, kind = null, operationId) =>
       call('create_full_backup', { destination, kind, operationId }),

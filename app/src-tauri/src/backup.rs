@@ -500,8 +500,21 @@ fn normalized_root(p: &Path) -> anyhow::Result<PathBuf> {
     Ok(folded)
 }
 
+// Team drafts belong to the current local identity. A user-selected parent
+// directory must never let backup or restore traverse this separate tree.
+fn separate_from_team_private(paths: &[PathBuf], private: &Path) -> anyhow::Result<()> {
+    let root = normalized_root(private)?;
+    if paths.iter().any(|p| p.starts_with(&root) || root.starts_with(p)) {
+        return Err(anyhow::anyhow!("所选目录与本机团队私人记录重叠，请选择独立目录"));
+    }
+    Ok(())
+}
+
 fn validate_output_destination(db_path: &Path, dest: &Path, rs: &RootSet) -> anyhow::Result<()> {
     let d = normalized_root(dest)?;
+    if let Some(root) = crate::team::private_root() {
+        separate_from_team_private(std::slice::from_ref(&d), &root)?;
+    }
     let db = normalized_root(db_path)?;
     if d == db
         || dest.file_name() == db_path.file_name()
@@ -529,6 +542,9 @@ fn validate_root_overlap(rs: &RootSet) -> anyhow::Result<()> {
         .iter()
         .map(|p| normalized_root(p))
         .collect::<Result<_, _>>()?;
+    if let Some(private) = crate::team::private_root() {
+        separate_from_team_private(&normalized, &private)?;
+    }
     for i in 0..normalized.len() {
         for j in i + 1..normalized.len() {
             let a = &normalized[i];
@@ -1638,7 +1654,12 @@ fn restore_legacy_json(db_path: &Path, v: &Value) -> anyhow::Result<PathBuf> {
                     .iter()
                     .map(|c| json_to_sql(&obj[*c]))
                     .collect();
-                let insert = if table == "decisions" { "INSERT" } else { "INSERT OR REPLACE" };
+                // Never silently replace a decision or a revision of its local evidence.
+                let insert = if matches!(table.as_str(), "decisions" | "decision_followups") {
+                    "INSERT"
+                } else {
+                    "INSERT OR REPLACE"
+                };
                 import.execute(
                     &format!("{insert} INTO \"{table}\" ({names}) VALUES ({marks})"),
                     rusqlite::params_from_iter(vals),
@@ -2474,6 +2495,21 @@ mod tests {
     }
 
     #[test]
+    fn team_private_tree_cannot_become_a_managed_root_or_restore_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("local").join("WorkBench.Team.Private.v1");
+        let leaf = root.join("workspace");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(leaf.join("sample.sqlite3"), b"synthetic-only").unwrap();
+        for path in [&dir.path().join("local"), &root, &leaf, &leaf.join("new-child")] {
+            let normalized = normalized_root(path).unwrap();
+            assert!(separate_from_team_private(&[normalized], &root).is_err());
+        }
+        let separate = normalized_root(&dir.path().join("local/WorkBench.Team.Private.v1-test")).unwrap();
+        separate_from_team_private(&[separate], &root).unwrap();
+    }
+
+    #[test]
     fn full_package_roundtrip_tables_and_managed_files() {
         let _serial = crate::pi::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (tmp, path, conn) = temp_db();
@@ -2597,6 +2633,32 @@ mod tests {
         assert_eq!(fs::read(plugins.join("bin.dat")).unwrap(), [9u8, 8, 7, 0, 255]);
         assert_eq!(fs::read(archive_dir.join("讨论.md")).unwrap(), b"archive-body");
         assert!(r.change_revision >= 1);
+    }
+
+    #[test]
+    fn followup_restore_keeps_exact_action_and_rejects_repeated_revisions() {
+        use crate::domain::decisions;
+        let (_tmp, path, conn) = temp_db();
+        let ctx = crate::db::context(&conn);
+        let d = decisions::create(&ctx, &decisions::NewDecision {
+            title: "方案如何落实".into(), ..Default::default()
+        }).unwrap();
+        let resolve = |c: &Connection| decisions::submit(&crate::db::context(c), &d.id, decisions::DecisionAction {
+            resolution: Some("采用方案一".into()),
+            followup: Some(decisions::FollowupInput::Task { todo_id: None }),
+            spawn_todo: Some(true), todo_title: Some("测试方案一".into()), ..Default::default()
+        }, decisions::EntryPoint::Mcp).unwrap();
+        let original = resolve(&conn).spawned_todo_id.unwrap();
+        let mut backup = json!({"schema_version":db::migrate::LATEST_VERSION,"tables":{}});
+        for table in ["decisions", "decision_followups", "todos", "sync_derived"] {
+            backup["tables"][table] = json!(dump_table(&conn, table).unwrap());
+        }
+        let restored = db::raw_connect(&restore_legacy_json(&path, &backup).unwrap()).unwrap();
+        assert_eq!(resolve(&restored).spawned_todo_id, Some(original));
+        assert_eq!(todos::list_backlog(&restored, None, None).unwrap().len(), 1);
+        let revisions = backup["tables"]["decision_followups"].as_array_mut().unwrap();
+        revisions.push(revisions[0].clone());
+        assert!(restore_legacy_json(&path, &backup).is_err());
     }
 
     #[test]

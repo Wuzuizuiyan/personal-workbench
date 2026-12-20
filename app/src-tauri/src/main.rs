@@ -17,6 +17,7 @@ fn review_entry_valid() -> bool {
 
 // 单二进制多模式入口：
 //   默认                 → Tauri GUI（托盘常驻）
+//   --team-mcp <UUID>    → 本机本人授予的独立团队 MCP，启动不接入个人空间
 //   --mcp                → stdio MCP Server（独立进程，共享 SQLite）
 //   --sync-admin         → 本机同步管理，一次操作仅走 stdin / stdout
 //   --seed-demo          → 注入《星屑旅人》演示数据后退出
@@ -25,6 +26,18 @@ fn review_entry_valid() -> bool {
 // debug 构建同时打印到 stderr 便于开发。
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    // A mixed team/personal command must never fall through to a personal
+    // workspace. This path opens no GUI, database, plugin, log or settings.
+    if args.iter().skip(1).any(|a| {
+        let flag=a.trim().trim_start_matches(['-', '/']).to_ascii_lowercase().replace('_',"-");
+        flag.starts_with("team") || flag.starts_with("mcp-team")
+    }) {
+        if args.len() != 3 || args[1] != "--team-mcp" || uuid::Uuid::parse_str(&args[2]).is_err() {
+            std::process::exit(64);
+        }
+        std::process::exit(workbench_lib::team_stdio(&args[2]));
+    }
 
     // 隔离能力探针（测试脚本第一步调用）：只做**路径解析并打印**，不打开数据库、
     // 不建目录、不写任何文件。旧二进制没有本分支/标识时，脚本静态查标记即拒绝执行。
