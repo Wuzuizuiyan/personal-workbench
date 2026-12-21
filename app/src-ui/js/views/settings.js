@@ -292,14 +292,22 @@ window.App.registerView('settings', (model, App) => {
   function init() {
     initGroups();
     WorkbenchSync.init();
-    refreshLaunch = desktopPreference('launch-seg', 'ui.launch', v => v, {
+    const linux = /^Linux/i.test(globalThis.navigator?.platform || '');
+    if (linux) {
+      const launch = U.$('launch-seg').closest('.set-row');
+      launch.querySelector('.lb').textContent = '窗口与同步';
+      launch.querySelector('.ct').hidden = true;
+      U.$('launch-note').textContent = '最小化后继续运行，关闭窗口会退出工作台并暂停同步。如需登录时启动，请在桌面环境中设置。';
+      U.$('minimize-seg').closest('.set-row').hidden = true;
+    }
+    refreshLaunch = linux ? () => {} : desktopPreference('launch-seg', 'ui.launch', v => v, {
       off: '登录 Windows 后不自动启动，手动打开时显示主窗口。',
       window: '当前用户登录 Windows 后自动显示主窗口。',
       tray: '登录 Windows 后在后台运行，点托盘图标即可打开。',
       unavailable: '隔离体验和开发环境不会修改 Windows 启动项。',
       conflict: '同名启动项属于其他安装，请先核对 Windows 启动应用。'
     });
-    refreshMinimize = desktopPreference('minimize-seg', 'ui.minimize_to_tray',
+    refreshMinimize = linux ? () => {} : desktopPreference('minimize-seg', 'ui.minimize_to_tray',
       v => ['0','false'].includes(String(v).trim().toLowerCase()) ? '0' : '1');
     // 新板块颜色预设
     const dots = U.$('board-new-colors');

@@ -1,5 +1,6 @@
 // 日用、隔离验收和 NSIS 共用路径映射。Rust 会把诊断位置编入 EXE，即使开启 strip。
 import { verifyInputs, verifyExe, verifyInstaller } from './release-guard.mjs';
+import { buildDeb } from './linux-deb.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
@@ -59,7 +60,9 @@ if (args.length > 1 || (args.length && !['--daily', '--installer'].includes(args
 const installer = args[0] === '--installer';
 const review = !args.length;
 const features = review ? ['--features', 'desktop-review'] : [];
-const bundle = installer ? ['--bundles', 'nsis'] : ['--no-bundle'];
+const linux = process.platform === 'linux';
+if (linux && (review || process.arch !== 'x64')) throw Error('Linux 仅支持 x86_64 正式构建');
+const bundle = !linux && installer ? ['--bundles', 'nsis'] : ['--no-bundle'];
 const config = JSON.parse(readFileSync(join(app, 'src-tauri', 'tauri.conf.json'), 'utf8'));
 verifyInputs();
 verifyFrontend(resolve(app, 'src-tauri', config.build.frontendDist));
@@ -74,6 +77,12 @@ if (process.platform === 'win32' && archName) {
   env[key] = [env[key], '/experimental:deterministic'].filter(Boolean).join(' ');
   env._CL_ = [env._CL_, '"/pathmap:' + target + '=/target"'].filter(Boolean).join(' ');
 }
+if (linux) {
+  // SQLite 和 QuickJS 的 C 源文件路径也需要映射。
+  const mappings = [[target, '/target'], [resolve(app, '..'), '/workbench'], [homedir(), '/home/build']];
+  env.CFLAGS = [env.CFLAGS, ...mappings.map(([from,to]) => '-ffile-prefix-map=' + from + '=' + to)]
+    .filter(Boolean).join(' ');
+}
 const result = spawnSync(process.execPath, [cli, 'build', ...bundle, ...features, '--', '--locked'], {
   cwd: app, stdio: 'inherit', windowsHide: true, env,
 });
@@ -82,12 +91,14 @@ if (result.status !== 0) {
   process.exitCode = result.status ?? 1;
 } else {
   const release = join(target, 'release');
-  const bytes = verifyFile(join(release, 'workbench.exe'));
+  const bytes = linux ? verifyFile(join(release, 'workbench')) : verifyFile(join(release, 'workbench.exe'));
   verifyInputs();
   verifyExe(bytes, review);
   assert.ok(bytes.includes('WORKBENCH_ISOLATION_V1'), '缺少工作台隔离能力标记');
   assert.equal(bytes.includes('WORKBENCH_REVIEW_V1'), review, '验收构建与正式构建不符');
-  if (installer) {
+  if (linux && installer) {
+    console.log('Debian 安装包已解包核验，SHA-256', buildDeb(release, config.version));
+  } else if (installer) {
     const arch = process.arch === 'ia32' ? 'x86' : process.arch;
     const setup = join(release, 'bundle', 'nsis', config.productName + '_' + config.version + '_' + arch + '-setup.exe');
     verifyFile(setup);

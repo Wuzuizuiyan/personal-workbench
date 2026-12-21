@@ -1,9 +1,7 @@
 //! workbench_lib：Tauri GUI 模式入口 + 全库模块树。
 
-// 仅支持 Windows（评审 中#5，沉默的空实现改编译期硬约束）：进程树管理依赖
-// taskkill（agents/cli.rs::kill_pid_tree），非 Windows 平台直接拒绝编译而非静默失效。
-#[cfg(not(windows))]
-compile_error!("个人工作台仅支持 Windows：kill_pid_tree 等进程树管理依赖 taskkill");
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("桌面端支持 Windows 和 Linux");
 
 pub mod agents;
 pub mod backup;
@@ -21,6 +19,7 @@ pub mod mcp;
 pub mod pi;
 pub mod reminder;
 pub mod skill_commands;
+#[cfg_attr(target_os = "linux", path = "startup_linux.rs")]
 mod startup;
 pub mod sync;
 mod team;
@@ -257,6 +256,7 @@ pub fn run() {
                     }
                 });
             }
+            #[cfg(windows)]
             tray::setup(app.handle())?;
             if let Some(instance) = instance {
                 startup::listen(instance, app.handle().clone())?;
@@ -264,7 +264,7 @@ pub fn run() {
             if launch != startup::Launch::Tray {
                 tray::show_main_window(app.handle());
             }
-            // 主窗口关闭 → 隐藏（托盘常驻）；真退出只走托盘「退出」。
+            // Linux 桌面不一定有托盘。关闭即退出，最小化交给窗口管理器。
             // 关闭/隐藏前落盘窗口状态（仅 main）；Moved/Resized 只更新内存缓存，避免拖拽洪泛 DB。
             if let Some(w) = app.get_webview_window("main") {
                 let w2 = w.clone();
@@ -273,12 +273,14 @@ pub fn run() {
                     tauri::WindowEvent::CloseRequested { api, .. } => {
                         remember_main_rect(&w2);
                         persist_main_rect(&win_db_path);
-                        api.prevent_close();
-                        let _ = w2.hide();
+                        if cfg!(windows) {
+                            api.prevent_close();
+                            let _ = w2.hide();
+                        }
                     }
                     tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
                         if w2.is_minimized().unwrap_or(false) {
-                            if w2.is_visible().unwrap_or(false)
+                            if cfg!(windows) && w2.is_visible().unwrap_or(false)
                                 && domain::settings::minimize_to_tray(&win_db_path)
                             {
                                 let _ = w2.hide();

@@ -16,14 +16,11 @@
 use crate::db;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-
-#[cfg(windows)]
-use std::os::windows::fs::OpenOptionsExt;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LatchInfo {
@@ -41,14 +38,7 @@ pub struct KernelLock {
 impl KernelLock {
     /// 无共享打开文件：第二个进程会得到 sharing violation；进程退出句柄自动关闭。
     fn acquire(path: &Path) -> anyhow::Result<Option<Self>> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let mut opts = OpenOptions::new();
-        opts.create(true).read(true).write(true);
-        #[cfg(windows)]
-        opts.share_mode(0);
-        match opts.open(path) {
+        match db::access::open_exclusive(path) {
             Ok(file) => Ok(Some(Self {
                 path: path.to_path_buf(),
                 file,
@@ -76,7 +66,7 @@ impl KernelLock {
 
 fn is_sharing_violation(e: &std::io::Error) -> bool {
     // ERROR_SHARING_VIOLATION = 32；部分环境以 permission denied(5) 呈现
-    matches!(e.raw_os_error(), Some(32) | Some(5))
+    db::access::is_sharing_violation(e) || (cfg!(windows) && e.raw_os_error() == Some(5))
 }
 
 /// 维护锁文件与数据库同目录，确保同一 DB/数据根的两个进程竞争同一内核对象。
@@ -487,12 +477,11 @@ mod tests {
     }
 
     fn child_test(name: &str) -> std::process::Command {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let (_, module) = module_path!().split_once("::").unwrap();
         let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-        cmd.creation_flags(CREATE_NO_WINDOW)
-            .arg(format!("{module}::{name}"))
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+        cmd.arg(format!("{module}::{name}"))
             .args(["--exact", "--nocapture"]);
         cmd
     }

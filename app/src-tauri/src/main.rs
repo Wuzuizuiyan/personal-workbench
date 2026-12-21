@@ -25,6 +25,14 @@ fn review_entry_valid() -> bool {
 // release 下无控制台，CLI 模式的成功/失败信息落 workbench.log（与数据库同目录）；
 // debug 构建同时打印到 stderr 便于开发。
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn umask(mask: u32) -> u32;
+        }
+        // 在启动其他线程前限制本进程新建的个人库、备份和日志权限。
+        unsafe { umask(0o077) };
+    }
     let args: Vec<String> = std::env::args().collect();
 
     // A mixed team/personal command must never fall through to a personal

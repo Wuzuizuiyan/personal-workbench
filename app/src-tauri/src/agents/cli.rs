@@ -352,6 +352,8 @@ async fn spawn_with_fallback(
 ) -> Result<(Child, bool), String> {
     let attempt = |program: &str, argv: &[String]| -> std::io::Result<Child> {
         let mut cmd = tokio::process::Command::new(program);
+        #[cfg(unix)]
+        cmd.process_group(0);
         cmd.args(argv)
             .current_dir(work_dir)
             .stdout(std::process::Stdio::from(stdout_f.try_clone()?))
@@ -368,7 +370,7 @@ async fn spawn_with_fallback(
     };
     match attempt(command, args) {
         Ok(child) => Ok((child, false)),
-        Err(e) if !(bare_name && e.kind() == std::io::ErrorKind::NotFound) => Err(e.to_string()),
+        Err(e) if !(cfg!(windows) && bare_name && e.kind() == std::io::ErrorKind::NotFound) => Err(e.to_string()),
         Err(first_err) => {
             let mut cmd_args = Vec::with_capacity(args.len() + 2);
             cmd_args.push("/c".to_string());
@@ -403,8 +405,19 @@ fn kill_pid_tree(pid: u32) -> Result<(), HarnessError> {
 }
 
 #[cfg(not(windows))]
-fn kill_pid_tree(_pid: u32) -> Result<(), HarnessError> {
-    Ok(())
+fn kill_pid_tree(pid: u32) -> Result<(), HarnessError> {
+    // 仅终止启动时创建的独立进程组，不能向调用进程所在的组发信号。
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    let group = i32::try_from(pid).ok().filter(|&n| n > 1)
+        .ok_or_else(|| HarnessError::config("进程组编号无效"))?;
+    // SAFETY: Linux kill 接受负进程组编号，9 为 SIGKILL，ESRCH 表示已经退出。
+    if unsafe { kill(-group, 9) } == 0 {
+        return Ok(());
+    }
+    let err = std::io::Error::last_os_error();
+    if err.raw_os_error() == Some(3) { Ok(()) } else { Err(HarnessError::retryable(err.to_string())) }
 }
 
 /// 进程表：procs = 派发后未收割的子进程句柄（TaskHandle 的内存侧镜像）；
@@ -638,10 +651,15 @@ impl AgentAdapter for CliAdapter {
 
     async fn kill(&self, handle: &TaskHandle) -> Result<(), HarnessError> {
         let h = CliHandle::parse(handle)?;
+        #[cfg(windows)]
         kill_pid_tree(h.pid)?;
         // 句柄先出表再收割：MutexGuard 不得跨 await 持有
         let mut child = {
             let mut st = self.lock();
+            #[cfg(unix)]
+            if st.procs.contains_key(&h.pid) {
+                kill_pid_tree(h.pid)?;
+            }
             let child = st.procs.remove(&h.pid);
             st.killed.insert(h.pid);
             child
@@ -786,7 +804,8 @@ mod tests {
         assert!(validate_command("kimi").is_ok());
         assert!(validate_command("node").is_ok());
         assert!(validate_command("fakecli").is_ok()); // 测试钩子白名单（仅单测可见）
-        assert!(validate_command(r"C:\Tools\kimi.exe").is_ok()); // 绝对路径放行
+        assert_eq!(validate_command(r"C:\Tools\kimi.exe").is_ok(), cfg!(windows));
+        assert!(validate_command("/usr/bin/node").is_ok());
         assert!(validate_command("/usr/local/bin/kimi").is_ok());
         assert!(validate_command("").is_err());
         assert!(validate_command("cmd").is_err()); // §9 明示的防任意执行面
@@ -936,7 +955,7 @@ mod tests {
         let handle = adapter.dispatch(&cfg, &envelope(task_id, "在 worktree 里干活")).await.unwrap();
         let h = CliHandle::parse(&handle).unwrap();
         // worktree 落在 repo 外：{repo}-runs\{task_id}\wt，分支 agent/abcdef12
-        assert!(h.work_dir.ends_with(r"\wt"), "work_dir: {}", h.work_dir);
+        assert!(Path::new(&h.work_dir).ends_with("wt"), "work_dir: {}", h.work_dir);
         assert!(h.work_dir.contains("-runs"), "work_dir: {}", h.work_dir);
         assert_eq!(h.branch.as_deref(), Some("agent/abcdef12"));
         assert!(Path::new(&h.work_dir).join("task.md").exists());
@@ -1422,7 +1441,7 @@ mod tests {
         let plan = plan_session_worktree(&cfg, session_id).unwrap();
         ensure_worktree(&plan.repo, &plan.dir, &plan.branch).unwrap();
         assert_eq!(plan.branch, "agent/abcdef12");
-        assert!(plan.dir.ends_with(r"session-abcdef12\wt"), "dir: {:?}", plan.dir);
+        assert!(plan.dir.ends_with(Path::new("session-abcdef12").join("wt")), "dir: {:?}", plan.dir);
 
         // 两轮 chat：子进程在 cwd 追加文件 → 两次改动落同一 worktree
         let env = || ChatEnvelope { session_id: session_id.into(), messages: vec![chat_msg("user", "x")], timeout_secs: 60 };

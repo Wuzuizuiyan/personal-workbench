@@ -15,8 +15,16 @@
 
 1. 在发布用的完整克隆中执行 `npm ci` 及 `npm run privacy:install`。它仅安装当前仓库的 Git pre-push 钩子，已有自定义钩子时停止。新克隆需单独安装。
 2. `npm run privacy:check` 检查程序嵌入的文件、前端、模板、接口参考、示例插件、图标、权限和打包配置。`npm run test:privacy` 在隔离副本中验证污染样本会被拒绝。
-3. `npm run build`、`build:daily`、`build:review` 自动检查输入和实际 EXE。`build` 还要解开 NSIS，核对文件清单，并逐字节比对包内程序，只允许 Tauri 在唯一的包类型标记里把 UNK 改为 NSS。`pack:review` 另有独立的验收包清单和解压校验。校验失败时即使目标目录留下文件，也不得交付。
+3. Windows 下 `npm run build`、`build:daily`、`build:review` 自动检查输入和实际 EXE。`build` 还要解开 NSIS，核对文件清单，并逐字节比对包内程序，只允许 Tauri 在唯一的包类型标记里把 UNK 改为 NSS。`pack:review` 另有独立的验收包清单和解压校验。校验失败时即使目标目录留下文件，也不得交付。
 4. 前端或内置资源变动后先看差异和实际内容。对确认可公开的文件运行 `npm run privacy:hash -- app/src-ui/index.html`（示例，路径相对仓库根），将输出的单项校验值写入 `app/scripts/release-assets.json`。文本统一 LF，生成的接口参考只忽略其来源摘要值，另有生成器一致性检查。不得批量采信工作目录内容来消除报错。
+
+## Linux x86_64 桌面发行
+
+在 Debian 12 amd64 上安装 `build-essential git file pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev libssl-dev libdbus-1-dev librsvg2-dev libxdo-dev desktop-file-utils dpkg tar`，另备 Rust、Node.js 和 npm。Windows 免安装验收包不适用于 Linux。使用完整克隆和标准文件权限掩码 022。
+
+- `npm run build` 编译正式程序并生成 `src-tauri/target/release/workbench-<版本>-amd64.deb`。安装包只允许有标准控制文件、程序、菜单入口和图标。校验程序架构、权限、清单、内置资源及程序原件，拒绝额外内容和安装脚本。
+- 发布前在干净公开提交上执行 `npm run release:prepare`，检查独立目录内的安装包及校验值。在隔离的 Debian 桌面环境用 apt 安装，检验窗口、重开、退出和工作台 MCP。构建环境可直接执行 `npm run release:upload`。
+- 若发布账号在另一台机器上，保留构建机独立复核的 SHA-256。只把这次生成的两个文件传到同一公开提交下的 `app/src-tauri/target/release/linux-<完整提交号>/`。在发布机上从 `app` 运行 `npm run release:upload -- --linux <原始SHA-256>`。此模式重查历史、远端标签、校验值、包内提交号及逐项内容，不复制登录凭据。安装包内容变化须回到构建机重新检查。
 
 ## 公开推送与上传
 

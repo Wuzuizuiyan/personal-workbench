@@ -101,7 +101,10 @@ fn validate(m: &Manifest) -> Result<(), String> {
         return Err("manifest.entry 为空".into());
     }
     let p = Path::new(m.entry.trim());
-    if !p.components().all(|c| matches!(c, Component::Normal(_))) || p.components().count() == 0 {
+    // 同一清单可跨系统复制。Linux 也拒绝盘符和 Windows 风格的越界路径。
+    if m.entry.contains(':') || m.entry.trim().starts_with('\\')
+        || m.entry.split(['/', '\\']).any(|part| part == "..")
+        || !p.components().all(|c| matches!(c, Component::Normal(_))) || p.components().count() == 0 {
         return Err(format!("manifest.entry 非法（须为插件目录内的相对路径）: {}", m.entry));
     }
     Ok(())
@@ -322,7 +325,9 @@ mod tests {
         write_plugin(root, "no-title", r#"{"name":"x","entry":"index.html"}"#, None);
         write_plugin(root, "dotdot", r#"{"name":"x","title":"X","entry":"../evil.html"}"#, None);
         write_plugin(root, "abs", r#"{"name":"x","title":"X","entry":"C:/evil.html"}"#, None);
+        write_plugin(root, "mixed", r#"{"name":"x","title":"X","entry":"sub/..\\\\evil.html"}"#, None);
         let list = list(&conn).unwrap();
+        assert!(list.iter().find(|p| p.id == "mixed").unwrap().error.as_deref().unwrap().contains("相对路径"));
         for id in ["no-title", "dotdot", "abs"] {
             let p = list.iter().find(|p| p.id == id).unwrap();
             assert!(p.error.is_some(), "{id} 应校验失败");

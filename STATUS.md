@@ -1,9 +1,13 @@
-# 个人工作台 0.8.0
+# 个人工作台 0.8.1
 
 > status: active
 > updated: 2026-12-21
 
-Windows x64 桌面版。默认使用本机个人空间，桌面和本机 stdio MCP 共用一个程序。安装包不含服务器，也不会自动向其他设备发送工作内容。
+0.8.1 提供 Linux amd64 桌面版，Windows x64 继续使用 0.8.0。默认使用本机个人空间，桌面和本机 stdio MCP 共用一个程序。安装包不含服务器，也不会自动向其他设备发送工作内容。
+
+## Linux 0.8.1
+
+面向 Debian 12 x86_64。将安装包和同版校验文件下载到同一目录，运行 `sha256sum -c SHA256SUMS.txt`，确认通过后使用 `sudo apt install ./workbench-0.8.1-amd64.deb`。运行 `workbench` 或从应用菜单启动。桌面版不要求单独安装 Node.js。用户数据默认放在 XDG 数据目录的 `com.workbench.app` 中。最小化保留窗口，再次打开会唤回，关闭即退出。登录自动启动可由桌面环境管理。
 
 ## 0.8.0 的变化
 

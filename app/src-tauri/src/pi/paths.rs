@@ -79,6 +79,9 @@ impl AgentPaths {
     /// 建目录（auth/session/queue）。只创建目录，不写凭据；ACL 由 acl 模块收紧。
     pub fn ensure_dirs(&self) -> anyhow::Result<()> {
         std::fs::create_dir_all(&self.agent_root)?;
+        #[cfg(unix)]
+        crate::pi::acl::ensure_secure_auth_dir(&self.auth_dir)?;
+        #[cfg(windows)]
         std::fs::create_dir_all(&self.auth_dir)?;
         std::fs::create_dir_all(&self.session_dir)?;
         std::fs::create_dir_all(&self.queue_dir)?;

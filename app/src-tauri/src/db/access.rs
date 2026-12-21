@@ -1,4 +1,4 @@
-//! 跨进程数据访问门（Windows 文件共享语义）。
+//! 跨进程数据访问门（Windows 文件共享语义，Linux 文件共享锁与独占锁）。
 //!
 //! - 普通连接：共享打开 `<db>.access.lock`（读/写/删除共享），guard 与 `Connection` 同生命周期；
 //! - 维护：独占打开同一文件（share=0），必须等所有普通连接 drop 才能成功；
@@ -14,10 +14,12 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use std::os::windows::fs::OpenOptionsExt;
 
+#[cfg(windows)]
 const SHARE_READ_WRITE_DELETE: u32 = 0x1 | 0x2 | 0x4;
 /// restore journal 只允许有界读取；超过即 fail-closed，绝不整文件无界读入。
 const MAX_RESTORE_JOURNAL_BYTES: u64 = 256 * 1024;
 
+#[cfg(windows)]
 const ERROR_SHARING_VIOLATION: i32 = 32;
 
 pub fn access_path(db_path: &Path) -> PathBuf {
@@ -36,8 +38,11 @@ pub struct AccessGuard {
     _file: File,
 }
 
-fn is_sharing_violation(e: &std::io::Error) -> bool {
-    e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)
+pub(super) fn is_sharing_violation(e: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    { e.kind() == std::io::ErrorKind::WouldBlock }
+    #[cfg(windows)]
+    { e.raw_os_error() == Some(ERROR_SHARING_VIOLATION) }
 }
 
 fn open_shared(path: &Path) -> std::io::Result<File> {
@@ -48,10 +53,13 @@ fn open_shared(path: &Path) -> std::io::Result<File> {
     opts.create(true).read(true).write(true);
     #[cfg(windows)]
     opts.share_mode(SHARE_READ_WRITE_DELETE);
-    opts.open(path)
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    file.try_lock_shared()?;
+    Ok(file)
 }
 
-fn open_exclusive(path: &Path) -> std::io::Result<File> {
+pub(super) fn open_exclusive(path: &Path) -> std::io::Result<File> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -59,7 +67,10 @@ fn open_exclusive(path: &Path) -> std::io::Result<File> {
     opts.create(true).read(true).write(true);
     #[cfg(windows)]
     opts.share_mode(0);
-    opts.open(path)
+    let file = opts.open(path)?;
+    #[cfg(unix)]
+    file.try_lock()?;
+    Ok(file)
 }
 
 /// 与 backup::journal_path 同一约定：DB 同目录固定文件名。

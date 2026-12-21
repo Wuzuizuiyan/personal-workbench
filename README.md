@@ -3,13 +3,13 @@
 > status: active
 > updated: 2026-12-21
 
-**把今天要做的事、还没想定的问题和已经做过的选择留在同一个地方。** 这是一款 Windows 本地桌面应用，面向独立游戏开发者和需要在多个项目间切换的个人。
+**把今天要做的事、还没想定的问题和已经做过的选择留在同一个地方。** 这是一款支持 Windows 和 Linux 的本地桌面应用，面向独立游戏开发者和需要在多个项目间切换的个人。
 
 ![铅印风格的全景页，展示截止提醒、上次的工作和今天的任务](./app/docs/design/decisions-20261218/press.png)
 
-## 0.8.0 桌面版
+## 下载桌面版
 
-[下载 Windows x64 安装包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.8.0) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
+[Linux amd64 0.8.1](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.8.1) · [Windows x64 0.8.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.8.0) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
 
 在原任务的执行记录里展开「这次用了哪些经验」，可以回查采用的范围、实际行动和审计依据。联动需要本人启用下面的工作流与工作复盘。个人工作可直接使用。把决定关联到正在做的任务，或给它一个明确的下一步。加入团队后，可以从项目里认领工作，回到全景和个人待办一起处理。
 
@@ -63,6 +63,7 @@
 
 ## 安装与升级
 
+- Linux 版在 Debian 12 x86_64 上构建。下载同一版的 `.deb` 和 `SHA256SUMS.txt`，在下载目录运行 `sha256sum -c SHA256SUMS.txt`，通过后运行 `sudo apt install ./workbench-0.8.1-amd64.deb`。在应用菜单打开「个人工作台」，或执行 `workbench`。最小化后可继续同步，关闭窗口会退出。团队登录和同步凭据需要桌面密钥环支持。MCP 客户端的命令为 `/usr/bin/workbench`，参数为 `--mcp`。
 - Windows x64 用户可以从 [Releases](https://github.com/Wuzuizuiyan/personal-workbench/releases) 下载安装包。首次安装无需配置模型或密钥。桌面程序使用 WebView2，系统缺少该组件时安装引导程序可能需要联网。
 - 从旧版升级前，在设置中创建完整备份并保存未提交的编辑，再从托盘选择「退出」。先断开正在使用旧程序的 MCP 客户端，安装后重新连接。从 0.7.0 升级沿用原数据结构。从更早版本升级会更新本机数据结构，回退需使用升级前的备份。
 - 程序使用本机个人空间。旧版助理入口和派发功能已移除，历史数据保留在原空间及完整备份中。备份包含工作内容，请妥善保管。
@@ -97,9 +98,9 @@
 
 ## 本地开发
 
-构建和推送前请按[公开发布与隐私检查](./app/docs/reference/release.md)配置本地检查。正式安装包需 7-Zip 解包复核。
+构建和推送前请按[公开发布与隐私检查](./app/docs/reference/release.md)配置本地检查。Windows 安装包需 7-Zip 解包复核。
 
-采用 Tauri 2、Rust、SQLite WAL 和原生 HTML、CSS、JavaScript。构建需要 Node.js、Rust 和 Windows 构建工具。日常安装包不附带 Node.js 或模型运行时。
+采用 Tauri 2、Rust、SQLite WAL 和原生 HTML、CSS、JavaScript。构建需要 Node.js、Rust 和对应平台的 Tauri 构建工具。日常安装包不附带 Node.js 或模型运行时。
 
 ```powershell
 Set-Location app
@@ -112,7 +113,7 @@ node scripts/static-check.mjs
 npm run build
 ```
 
-构建产物位于 `app/src-tauri/target/release/bundle/nsis/`。测试或试用示例数据时请按[开发指南](./app/docs/reference/dev-guide.md)使用隔离空间。
+Windows 安装包位于 `app/src-tauri/target/release/bundle/nsis/`，Linux 安装包位于 `app/src-tauri/target/release/`。测试或试用示例数据时请按[开发指南](./app/docs/reference/dev-guide.md)使用隔离空间。
 
 ## 阅读指引
 

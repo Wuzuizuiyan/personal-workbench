@@ -29,6 +29,9 @@ test("desktop builds keep interface and isolation checks without model runtime p
 	assert.match(wrapper, /review \? \['--features', 'desktop-review'\] : \[\]/);
 	assert.match(wrapper, /verifyFile\(join\(release, 'workbench\.exe'\)\)/);
 	assert.match(wrapper, /verifyInstaller\(setup,/);
+	assert.match(wrapper, /!linux && installer \?/);
+	assert.match(wrapper, /buildDeb\(release, config.version\)/);
+	assert.match(wrapper, /verifyFile\(join\(release, 'workbench'\)\)/);
     assert.match(wrapper, /verifyInputs\(\);/);
     assert.match(tauri.build.beforeBuildCommand, /release-guard\.mjs/);
 });

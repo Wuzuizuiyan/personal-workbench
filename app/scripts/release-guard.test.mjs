@@ -6,6 +6,17 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { root, verifyInputs, checkText, checkContent, verifyExe, sameProgram } from './release-guard.mjs';
 import { validatePath, pushTips } from './publish-check.mjs';
+import { verifyDeb } from './linux-deb.mjs';
+
+test('Debian 包拒绝伪造归档和多余的控制成员', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'wb-deb-test-'));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const file = join(dir, 'sample.deb');
+  for (const data of ['bogus', '!<arch>\n', '!<arch>\npostinst'.padEnd(80)]) {
+    writeFileSync(file, data);
+    assert.throws(() => verifyDeb(file, '0.8.1'), /发布检查未通过/);
+  }
+});
 
 test('构建输入与审核清单一致', verifyInputs);
 test('阻止私人指令、访问凭据、家目录和非文本伪装',()=>{

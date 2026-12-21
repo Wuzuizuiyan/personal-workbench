@@ -182,6 +182,10 @@ window.WorkbenchSync = (() => {
 
   function startup(){
     const host=el('div',null,'replica-start');
+    if (/^Linux/i.test(globalThis.navigator?.platform || '')) {
+      host.append(note('工作台运行期间自动同步。最小化可继续同步，退出后下次启动会自动补齐。'));
+      return host;
+    }
     host.append(note('登录 Windows 后自动补齐，需要工作台随系统启动。关闭主窗口后，托盘运行期间仍可同步。'),
       action('查看启动设置','startup','sm'));
     return host;

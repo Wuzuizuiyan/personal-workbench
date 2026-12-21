@@ -9,6 +9,7 @@
 //! 因此单元测试只验证路径/reparse 纯逻辑；真实收紧在安装态由主 agent 验收。
 
 use std::path::{Path, PathBuf};
+#[cfg(windows)]
 use std::process::Command;
 
 #[cfg(windows)]
@@ -96,6 +97,7 @@ pub fn harden_dir(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
 #[derive(Debug, serde::Deserialize)]
 struct AclRule {
     sid: String,
@@ -106,6 +108,7 @@ struct AclRule {
     rights: String,
 }
 
+#[cfg(windows)]
 #[derive(Debug, serde::Deserialize)]
 struct AclSnapshot {
     protected: Option<bool>,
@@ -117,6 +120,15 @@ struct AclSnapshot {
 pub fn verify_dir(dir: &Path) -> anyhow::Result<()> {
     let snap = acl_snapshot(dir)?;
     check_snapshot(&snap, false)
+}
+
+#[cfg(unix)]
+pub fn verify_dir(dir: &Path) -> anyhow::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::symlink_metadata(dir)?;
+    anyhow::ensure!(meta.is_dir() && meta.uid() == std::fs::metadata("/proc/self")?.uid()
+        && meta.mode() & 0o077 == 0, "凭据目录须为本用户私有目录");
+    Ok(())
 }
 
 /// 复核文件 ACL（auth.json）：允许继承（来自已保护的父目录），但不得有额外主体/Deny。
@@ -202,6 +214,7 @@ fn check_snapshot(snap: &AclSnapshot, allow_inherited: bool) -> anyhow::Result<(
 
 /// `Modify/FullControl` 覆盖读写；目录替换还需要 Delete。
 /// 文本来自 PowerShell `FileSystemRights.ToString()`（大小写/逗号空间不作假设）。
+#[cfg(windows)]
 fn rights_allow_file_lifecycle(rights: &str, is_dir: bool) -> bool {
     let r = rights.to_ascii_lowercase();
     let full = r.contains("fullcontrol") || r.contains("modify");
@@ -225,6 +238,13 @@ pub fn ensure_secure_auth_dir(dir: &Path) -> anyhow::Result<()> {
             dir.display()
         ));
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+        verify_dir(dir)?;
+    }
+    #[cfg(windows)]
     std::fs::create_dir_all(dir)?;
     if has_reparse_component(dir)? {
         return Err(anyhow::anyhow!(
@@ -258,6 +278,14 @@ pub fn verify_auth_file(dir: &Path, auth_file: &Path) -> anyhow::Result<()> {
         ));
     }
     if auth_file.exists() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            verify_dir(dir)?;
+            let meta = std::fs::symlink_metadata(auth_file)?;
+            anyhow::ensure!(meta.is_file() && meta.uid() == std::fs::metadata(dir)?.uid()
+                && meta.mode() & 0o077 == 0, "凭据文件须仅本用户可读写");
+        }
         #[cfg(windows)]
         {
             // 父目录必须已关闭继承；文件本身允许继承自该目录，但不得有额外主体。

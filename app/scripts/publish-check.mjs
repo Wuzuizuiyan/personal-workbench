@@ -5,6 +5,8 @@ import { join, resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { root, requireSafe, checkText, checkContent, digest, regular, verifyInputs, verifyInstaller, assetDigest } from './release-guard.mjs';
 
+import { debName, verifyDeb } from './linux-deb.mjs';
+
 const base = 'a17dd0cad33070e9035006183060e677e072bacf';
 const repo = 'Wuzuizuiyan/personal-workbench';
 const opts = {cwd:root, windowsHide:true, maxBuffer:64*1024*1024};
@@ -40,6 +42,7 @@ const workflowImages = new Map([
   ['plugins/workflow/images/project.png','ec31ec8253544ccbb2ebd11519c3de0b68dc40b9fd7d394f50c66aca6b53ee3d'],
 ]);
 const approvedAdditions = [
+  'app/src-tauri/src/startup_linux.rs', 'app/scripts/linux-deb.mjs',
   // 0.8.0 团队共享计划、成员视图与合成测试。
   'app/scripts/team-overview-demo.html',
   'app/src-ui/js/team-overview.js',
@@ -394,13 +397,17 @@ function cleanPublic() {
   verifyInputs();
   return id;
 }
-function prepare(upload) {
+function prepare(upload, linuxHash) {
   const id=cleanPublic();
   const app=join(root,'app');
   const cfg=JSON.parse(regular(join(app,'src-tauri/tauri.conf.json')));
   const tag='v'+cfg.version;
+  const linux=process.platform==='linux' || linuxHash!==undefined;
+  if (linuxHash!==undefined) {
+    requireSafe(upload && /^[a-f0-9]{64}$/.test(linuxHash), '异机上传须提供构建机独立核对的 SHA-256');
+  }
   requireSafe(/^v\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?$/.test(tag) &&
-    process.arch==='x64' && process.platform==='win32', '仅支持 Windows x64 发行包');
+    process.arch==='x64' && ['win32','linux'].includes(process.platform), '仅支持 Windows 和 Linux x64 发行包');
   function verifyRemoteTag() {
     const result = execFileSync('gh',['api','repos/'+repo+'/commits/refs/tags/'+tag,'--jq','.sha'],opts).toString().trim();
     requireSafe(result===id,'远端发布标签与本地提交不同，禁止上传');
@@ -410,14 +417,23 @@ function prepare(upload) {
   run('scripts/generate-skill-reference.mjs','--check');
   run('scripts/build-consistency.test.mjs');
   run('scripts/release-guard.test.mjs');
-  run('scripts/build-review.mjs','--installer');
+  if(linuxHash===undefined) run('scripts/build-review.mjs','--installer');
   requireSafe(cleanPublic()===id, '构建期间源码发生变化');
   const target = resolve(app,process.env.CARGO_TARGET_DIR || 'src-tauri/target','release');
   const folder=mkdtempSync(join(target,'publish-'));
-  const name='workbench-'+cfg.version+'-x64-setup.exe';
+  const name=linux ? debName(cfg.version) : 'workbench-'+cfg.version+'-x64-setup.exe';
   const setup=join(folder,name), sums=join(folder,'SHA256SUMS.txt');
-  copyFileSync(join(target,'bundle/nsis',cfg.productName+'_'+cfg.version+'_x64-setup.exe'),setup);
-  const hash=verifyInstaller(setup,join(target,'workbench.exe'));
+  // 异机发布只接收相同公开提交下已核验的文件，不向构建机转发发布凭据。
+  const input=linuxHash ? join(target,'linux-'+id) : target;
+  const file=linux ? join(input,name) : join(target,'bundle/nsis',cfg.productName+'_'+cfg.version+'_x64-setup.exe');
+  if(linuxHash) {
+    requireSafe(digest(regular(file))===linuxHash &&
+      regular(join(input,'SHA256SUMS.txt')).toString()===linuxHash+'  '+name+'\n', '异机发行包校验值不一致');
+  }
+  copyFileSync(file,setup);
+  const hash=linux ? verifyDeb(setup,cfg.version,linuxHash ? undefined : join(target,'workbench'))
+    : verifyInstaller(setup,join(target,'workbench.exe'));
+  if(linuxHash) requireSafe(hash===linuxHash, '异机发行包复制前后不符');
   const checksum=hash+'  '+name+'\n';
   writeFileSync(sums,checksum,{flag:'wx'});
   if(upload) {
@@ -501,6 +517,10 @@ if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta
     }
     case 'source': cleanPublic(); break;
     case 'prepare': case 'upload': {
+      if(task==='upload' && args.length===2 && args[0]==='--linux') {
+        prepare(true,args[1]);
+        break;
+      }
       requireSafe(!args.length || args.length===1 && ['--workflow','--library','--retrospective','--plugin-author-kit'].includes(args[0]),
         '不支持的发行目标');
       if(args.length)preparePackage(args[0].slice(2),task==='upload');

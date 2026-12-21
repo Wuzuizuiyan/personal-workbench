@@ -487,6 +487,7 @@ impl Host {
 
     /// 强制结束（宿主退出/超时兜底）：先 taskkill 子进程树，再 kill 兜底。
     pub fn kill(&self) -> anyhow::Result<()> {
+        #[cfg(windows)]
         let pid = {
             let mut inner = self
                 .inner

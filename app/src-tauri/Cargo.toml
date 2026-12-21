@@ -1,6 +1,6 @@
 [package]
 name = "workbench"
-version = "0.8.0"
+version = "0.8.1"
 description = "个人工作台 - 面向独立游戏开发者的本地桌面工作台"
 edition = "2021"
 # 1.89：Skill 文件事务使用标准库跨进程锁；构建机 rustc 1.95
