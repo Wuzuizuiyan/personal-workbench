@@ -450,3 +450,19 @@ fn personal_backup_neither_resurrects_team_login_nor_rewinds_private_notes() {
     refresh(&fresh, &again, &snapshot(&again)).unwrap();
     assert_eq!(view(&fresh, &again)["rows"][0]["private"], newer);
 }
+
+#[test]
+fn plan_writes_are_for_members_and_never_accept_private_content() {
+    let mut change = json!({"op":"task_update","task_id":"t","request_id":Uuid::new_v4().to_string(),
+        "expected_version":1,"planned_start":"2027-01-13","planned_end":null,"milestone_id":"m"});
+    personal::public_change(&change).unwrap();
+    assert!(personal::validate_change(&change, true).is_err());
+    change["planned_end"] = json!({"note":"private"});
+    assert!(personal::public_change(&change).is_err());
+    let mut phase = json!({"op":"phase_activate","phase_id":"p","reason":"通过",
+        "request_id":Uuid::new_v4().to_string(),"expected_version":2,"project_version":4});
+    personal::public_change(&phase).unwrap();
+    assert!(personal::validate_change(&phase, true).is_err());
+    phase["private"] = json!({"steps":[]});
+    assert!(personal::public_change(&phase).is_err());
+}

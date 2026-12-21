@@ -40,6 +40,18 @@ const workflowImages = new Map([
   ['plugins/workflow/images/project.png','ec31ec8253544ccbb2ebd11519c3de0b68dc40b9fd7d394f50c66aca6b53ee3d'],
 ]);
 const approvedAdditions = [
+  // 0.8.0 团队共享计划、成员视图与合成测试。
+  'app/scripts/team-overview-demo.html',
+  'app/src-ui/js/team-overview.js',
+  'app/src-ui/css/team-overview.css',
+  'app/scripts/team-overview-demo-test.mjs',
+  'app/team-server/src/v4.sql',
+  'app/team-server/src/planning.rs',
+  'app/scripts/team-overview-service-test.mjs',
+  'app/src-ui/js/team-planning.js',
+  'app/scripts/team-overview-ui-test.mjs',
+  'app/scripts/team-overview-linked-test.mjs',
+  'app/scripts/team-overview-recovery-test.mjs',
   'app/src-tauri/src/mcp/handoff.rs',
   'app/scripts/workflow-package.ps1',
   ...pluginPaths('workflow'), ...pluginPaths('library'), ...pluginPaths('retrospective'),

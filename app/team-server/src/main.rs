@@ -4,6 +4,7 @@ mod decisions;
 mod delegation;
 mod forum;
 mod materials;
+mod planning;
 mod projects;
 #[cfg(test)]
 mod tests;

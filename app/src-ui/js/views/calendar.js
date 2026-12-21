@@ -256,8 +256,6 @@ window.App.registerView('calendar', (model, App) => {
         + (isWeekend ? ' weekend' : '')
         + (isToday ? ' today' : '');
       const dayTodos = [...(todosByDate[dateStr]||[]),...(window.TeamPersonal?.byDate(dateStr)||[])];
-      const teamDue=window.TeamPersonal?.dueOn(dateStr).filter(t=>t.start_date&&t.start_date!==dateStr)||[];
-      dayTodos.push(...teamDue);
       // 三段式：日期行（今天的数字包 <b> 走稿面反白样式）/ 待办 chip / 溢出按钮
       const due = deadlines.get(dateStr) || [];
       const hasNote = noteDates.has(dateStr);
@@ -268,7 +266,7 @@ window.App.registerView('calendar', (model, App) => {
         ${due.length?`<button class="cal-due" title="${U.esc(due.map(t=>t.title).join('、'))}" aria-label="查看 ${dateStr} 截止的 ${due.length} 项任务">${due.length} 截止</button>`:''}
       </div><div class="day-todos">`;
       dayTodos.slice(0, 3).forEach((t,idx) => {
-        if(t.team){html+=TeamPersonal.calendar(t,t.start_date&&t.start_date!==dateStr);return;}
+        if(t.team){html+=TeamPersonal.calendar(t,dateStr);return;}
         html += `<button class="todo-chip ${t.done ? 'done' : ''}" data-todo-id="${U.esc(t.id)}" data-position="${idx}" title="${U.esc(t.title)}" style="--bc:${U.esc(App.boardColor(t.board_id))}">${U.esc(t.title)}</button>`;
       });
       if (dayTodos.length > 3) html += `<button type="button" class="chip-more" title="查看当日全部 ${dayTodos.length} 项">+${dayTodos.length - 3} 更多</button>`;

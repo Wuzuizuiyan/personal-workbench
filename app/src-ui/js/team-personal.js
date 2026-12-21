@@ -14,7 +14,10 @@ window.TeamPersonal = (() => {
   const dateOf=ts=>ts&&Number.isFinite(Date.parse(ts))?U.fmtDate(new Date(ts)):null;
   const all=()=>current()?[...rows.values()]:[];
   const owned=()=>all().filter(t=>t.assigned&&t.task);
-  const backlog=()=>owned().filter(t=>!t.start_date&&!t.due_date);
+  // A task has one row in the daily work list. Other calendar dates link
+  // back to that same task without contributing additional completions.
+  const workDay=t=>t.start_date||t.task.planned_start||t.task.planned_end||t.due_date;
+  const backlog=()=>owned().filter(t=>!workDay(t));
   const ready=t=>t.assigned&&t.task&&!t.pending&&!saving&&(t.done||(!t.waits.length&&!t.task.blocked_reason));
   function normalize(row) {
     const t=row.task;
@@ -22,7 +25,8 @@ window.TeamPersonal = (() => {
       done:t?.status==='done',done_date:dateOf(t?.done_at),due_date:t?.due_date||null,
       start_date:row.private.date||null,epoch,team:true};
   }
-  const byDate=date=>owned().filter(t=>(t.start_date||t.due_date)===date);
+  const byDate=date=>owned().filter(t=>date&&
+    [t.start_date,t.task.planned_start,t.task.planned_end,t.due_date].includes(date));
   const dueOn=date=>owned().filter(t=>!t.done&&t.due_date===date);
   const dueThrough=date=>owned().filter(t=>!t.done&&t.due_date&&t.due_date<=date)
     .sort((a,b)=>a.due_date.localeCompare(b.due_date));
@@ -140,10 +144,15 @@ window.TeamPersonal = (() => {
   function label(t){
     return prompt(t)||(t.done?status.done:t.waits.length?'等前置':t.task?.blocked_reason?'遇到卡点':status[t.status]||'已改派');
   }
+  function schedule(t){
+    const {planned_start:a,planned_end:b}=t.task||{};
+    if(a&&b)return '团队计划 '+a+' 至 '+b;
+    return a?'计划开始 '+a:b?'预计完成 '+b:'';
+  }
   function extra(t){
     return [t.task?.assignment==='claimed'?'主动认领':'已指派',
       !t.start_date?'未排私人日程':('我的安排 '+t.start_date),
-      t.due_date?'团队截止 '+t.due_date:'',
+      schedule(t),t.due_date?'团队截止 '+t.due_date:'',
       t.waits.length&&!t.done?'等 '+t.waits.join('、'):'',
       t.task?.blocked_reason&&!t.done?'卡点 '+t.task.blocked_reason:'',
       t.done&&t.done_date?'完成于 '+t.done_date:'',
@@ -159,10 +168,11 @@ window.TeamPersonal = (() => {
   }
   function focusRow(t){
     const sub=offline&&!t.pending?' · 离线':'';
+    const dates=[schedule(t),t.start_date?'我的安排 '+t.start_date:'',t.due_date?'团队截止 '+t.due_date:''].filter(Boolean).join(' · ');
     return `<div data-team-private class="ft-row pt-focus ${esc(t.status)}" title="${esc(extra(t))}">
       ${checkbox(t)}
       <button type="button" class="pt-focus-body" ${attrs(t)}>
-        <span class="ft-title"><span>${esc(t.title)}</span></span>
+        <span class="ft-title"><span>${esc(t.title)}</span>${dates?`<small>${esc(dates)}</small>`:''}</span>
         <span class="ft-project"><b class="pt-tag">团队</b><span>${esc(t.project_title)}</span></span>
         <span class="ft-status ${t.pending?'pt-warning':''}">${esc(label(t)+sub)}</span>
         <span class="ft-due ${t.due_date&&t.due_date<=U.todayStr()&&!t.done?'near':''}">${esc(t.due_date||'—')}</span>
@@ -373,10 +383,14 @@ window.TeamPersonal = (() => {
         <span>${esc(t.project_title)} · ${esc(t.done_date)}</span></button>`).join('')}`;
     anchor.after(el);
   }
-  function calendar(t,deadline=false) {
-    const title=(deadline?'团队截止 · ':'团队 · ')+t.title;
+  function calendar(t,date) {
+    const deadline=t.due_date===date;
+    const tags=[t.task.planned_start===date?'计划开始':'',t.task.planned_end===date?'预计完成':'',
+      deadline?'团队截止':'',t.start_date===date?'我的安排':''].filter(Boolean);
+    const title=t.title+' · '+tags.join(' / ');
+    const details=title+' · '+t.project_title+' · '+extra(t);
     return `<button type="button" class="pt-calendar ${t.done?'done':''} ${deadline?'due':''}" ${attrs(t)}
-      title="${esc(t.project_title+' · '+extra(t))}">${esc(title)}</button>`;
+      title="${esc(details)}" aria-label="${esc(details)}">${esc(title)}</button>`;
   }
   function drawer(t) {
     const el=document.createElement('div');
@@ -386,6 +400,6 @@ window.TeamPersonal = (() => {
       title="打开个人安排">${esc((t.done?'已完成 · ':'')+t.title+' · '+t.project_title)}</button>`;
     return el;
   }
-  return Object.freeze({init,enter,verify,focus,notice,focusRow,attrs,byDate,dueOn,dueThrough,dayRow,backlog,drawer,
+  return Object.freeze({init,enter,verify,focus,notice,focusRow,attrs,byDate,workDay,dueOn,dueThrough,dayRow,backlog,drawer,
     calendar,report,search,detail,get count(){return owned().length;}});
 })();

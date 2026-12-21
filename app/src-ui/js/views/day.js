@@ -306,14 +306,14 @@ window.App.registerView('day', (model, App) => {
     syncDrafts(dateStr);
     const d = U.parseDate(dateStr);
     const shared=window.TeamPersonal?.byDate(dateStr)||[];
-    const todos=[...bundle.todos,...shared];
+    const todos=[...bundle.todos,...shared.filter(t=>TeamPersonal.workDay(t)===dateStr)];
     const doneTodos = todos.filter((t) => t.done);
     renderCrossDay(dateStr,bundle.todos,focus.deadlines);
-    const teamDue=window.TeamPersonal?.dueOn(dateStr).filter(t=>t.start_date&&t.start_date!==dateStr)||[];
-    if(teamDue.length) {
+    const otherDates=shared.filter(t=>TeamPersonal.workDay(t)!==dateStr);
+    if(otherDates.length) {
       const box=U.$('day-due');
       box.hidden=false;
-      for(const t of teamDue)box.insertAdjacentHTML('beforeend',TeamPersonal.calendar(t,true));
+      for(const t of otherDates)box.insertAdjacentHTML('beforeend',TeamPersonal.calendar(t,dateStr));
     }
     // 页头照稿：日期为主，副题带「排期 n 条 · 已完成 m 条」
     U.$('day-title').textContent = `${d.getFullYear()!==new Date().getFullYear()?d.getFullYear()+' 年 ':''}${d.getMonth() + 1} 月 ${d.getDate()} 日`;

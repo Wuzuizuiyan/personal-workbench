@@ -132,6 +132,8 @@ html[data-style="press"] .team-objective h2,html[data-style="press"] .team-intro
 }
 #work-focus .pt-focus:hover,.pt-calendar:hover { background:var(--surface2); }
 .pt-focus .ft-project { gap:6px; }
+#work-focus .pt-focus-body .ft-title { display:grid; grid-template-columns:minmax(0,1fr); gap:3px; }
+.pt-focus-body .ft-title small { color:var(--t2); font-size:12px; line-height:1.45; white-space:normal; overflow-wrap:anywhere; }
 #work-focus .pt-focus button.pt-check,.pt-day .pt-check {
   flex:none; display:grid; place-items:center; width:16px; height:16px;
   padding:0; background:transparent; border:1.5px solid var(--t3);
@@ -155,6 +157,9 @@ html[data-style="press"] .team-objective h2,html[data-style="press"] .team-intro
   border-left:2px solid var(--accent); background:color-mix(in srgb,var(--accent) 9%,transparent);
 }
 .pt-calendar.due { color:var(--warning); }
+#day-due:not([hidden]):has(.pt-calendar) { flex-wrap:wrap; gap:8px 14px; }
+#day-due button.pt-calendar { flex:1 1 260px; white-space:normal; overflow-wrap:anywhere; line-height:1.5; }
+#day-due button.pt-calendar:not(.due) { color:var(--t1); }
 .pt-calendar.done { text-decoration:line-through; color:var(--t3); }
 .pt-dialog .pt-private,.pt-dialog [data-pt-info] { display:grid; gap:10px; }
 .pt-dialog .pt-private { padding-top:15px; border-top:1px solid var(--line); }

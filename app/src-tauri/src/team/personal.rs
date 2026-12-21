@@ -23,6 +23,48 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "exit_criteria",
             "reason",
         ],
+        Some("phase_create") if !agent => &[
+            "project_id",
+            "title",
+            "goal",
+            "exit_criteria",
+            "start_date",
+            "end_date",
+            "due_date",
+        ],
+        Some("phase_update") if !agent => &[
+            "phase_id",
+            "expected_version",
+            "reason",
+            "title",
+            "goal",
+            "exit_criteria",
+            "start_date",
+            "end_date",
+            "due_date",
+        ],
+        Some("phase_activate") if !agent => {
+            &["phase_id", "expected_version", "project_version", "reason"]
+        }
+        Some("milestone_create") if !agent => &[
+            "project_id",
+            "phase_id",
+            "title",
+            "owner_id",
+            "acceptance",
+            "target_date",
+        ],
+        Some("milestone_update") if !agent => &[
+            "milestone_id",
+            "expected_version",
+            "phase_id",
+            "title",
+            "owner_id",
+            "acceptance",
+            "target_date",
+        ],
+        Some("milestone_finish") if !agent => &["milestone_id", "expected_version", "result"],
+        Some("milestone_reopen") if !agent => &["milestone_id", "expected_version", "reason"],
         Some("task_create") => &[
             "project_id",
             "title",
@@ -31,6 +73,9 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "assignee_id",
             "depends_on",
             "due_date",
+            "planned_start",
+            "planned_end",
+            "milestone_id",
         ],
         Some("task_update") => &[
             "task_id",
@@ -45,6 +90,9 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "progress",
             "result",
             "due_date",
+            "planned_start",
+            "planned_end",
+            "milestone_id",
         ],
         Some("assign") => &["task_id", "expected_version", "assignee_id"],
         Some("claim") => &["task_id", "expected_version"],
@@ -110,6 +158,8 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "expected_version" | "material_version" | "project_version" => {
                 v.as_i64().is_some_and(|version| version > 0)
             }
+            "planned_start" | "planned_end" | "milestone_id" | "phase_id" | "target_date"
+            | "start_date" | "end_date" => !agent && (v.is_null() || v.is_string()),
             "assignee_id" | "due_date" => v.is_null() || v.is_string(),
             "depends_on" => v
                 .as_array()

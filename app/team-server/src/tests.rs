@@ -498,3 +498,71 @@ fn earlier_v3_can_apply_only_stage_or_only_tasks_without_changing_the_other() {
     .unwrap();
     assert_eq!(r["version"], 3);
 }
+
+#[test]
+fn current_phase_and_legacy_project_share_versions_without_losing_the_schedule() {
+    let (_tmp, _path, mut c) = sample();
+    let p = project(&mut c);
+    let phase: String = c
+        .query_row("SELECT current_phase_id FROM projects", [], |r| r.get(0))
+        .unwrap();
+    let update = json!({"op":"phase_update","phase_id":phase,"request_id":uuid(),"reason":"定档","expected_version":1,"start_date":"2028-02-29","end_date":"2028-03-02","due_date":"2028-03-01"});
+    assert_eq!(write(&mut c, "b", update.clone()).unwrap_err().0, 403);
+    let changed = write(&mut c, "a", update.clone()).unwrap();
+    assert_eq!(changed["project_version"], 2);
+    let legacy_project = projects::one(&c, projects::PROJECT, &p).unwrap();
+    assert_eq!(legacy_project["stage_reason"], "");
+    assert_eq!(write(&mut c, "a", update.clone()).unwrap(), changed);
+    let mut legacy = json!({"op":"project_update","project_id":p,"stage":"试玩","expected_version":1,"reason":"旧端调整","request_id":uuid()});
+    assert_eq!(write(&mut c, "a", legacy.clone()).unwrap_err().0, 409);
+    legacy["expected_version"] = json!(2);
+    write(&mut c, "a", legacy).unwrap();
+    let mut stale = update;
+    stale["request_id"] = json!(uuid());
+    stale["expected_version"] = json!(2);
+    assert_eq!(write(&mut c, "a", stale).unwrap_err().0, 409);
+    let mut data = json!({});
+    planning::attach(&c, &mut data).unwrap();
+    let row = &data["phases"][0];
+    assert_eq!(row["version"], 3);
+    assert_eq!(row["title"], "试玩");
+    assert_eq!(row["start_date"], "2028-02-29");
+    assert_eq!(row["end_date"], "2028-03-02");
+    assert_eq!(row["due_date"], "2028-03-01");
+    assert_eq!(count(&c), 3);
+}
+
+#[test]
+fn tasks_keep_commitments_and_only_accept_milestones_in_their_project() {
+    let (_tmp, _path, mut c) = sample();
+    let p = project(&mut c);
+    let other = project(&mut c);
+    let m = write(
+        &mut c,
+        "a",
+        json!({"op":"milestone_create","request_id":uuid(),"project_id":p,
+        "owner_id":"b","title":"首测","acceptance":"可以运行","target_date":"2028-03-03"}),
+    )
+    .unwrap();
+    let t = task(&mut c, &p, "配置", vec![]);
+    let wrong = task(&mut c, &other, "美术", vec![]);
+    let mut change = json!({"op":"task_update","task_id":wrong,"expected_version":1,"milestone_id":m["milestone_id"],"request_id":uuid(),"due_date":"2028-03-01","planned_end":"2028-03-03"});
+    assert!(write(&mut c, "b", change.clone()).is_err());
+    change["task_id"] = json!(t);
+    write(&mut c, "b", change).unwrap();
+    for bad in ["2028-03-04", "2028-02-30", "0000-01-01", "2028-2-4"] {
+        assert!(write(&mut c,"a",json!({"op":"task_update","task_id":t,"expected_version":2,"request_id":uuid(),"planned_start":bad})).is_err());
+    }
+    write(&mut c,"b",json!({"op":"task_update","task_id":t,"expected_version":2,"request_id":uuid(),"progress":"旧端更新"})).unwrap();
+    let row = projects::one(
+        &c,
+        "SELECT id,planned_start,planned_end,due_date,milestone_id,version FROM tasks",
+        &t,
+    )
+    .unwrap();
+    assert_eq!(row["planned_start"], V::Null);
+    assert_eq!(row["planned_end"], "2028-03-03");
+    assert_eq!(row["due_date"], "2028-03-01");
+    assert_eq!(row["milestone_id"], m["milestone_id"]);
+    assert_eq!(row["version"], 3);
+}

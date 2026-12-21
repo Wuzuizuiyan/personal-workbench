@@ -1,7 +1,7 @@
 # 局域网团队接口
 
 > status: active
-> updated: 2026-12-20
+> updated: 2026-12-21
 
 ## 身份和边界
 
@@ -45,6 +45,22 @@
 允许团队成员开单、分配、认领、维护公开进展。状态为 `todo, doing, done`。未完成的前置允许提前认领，不能直接开工或完成。服务拒绝自依赖、跨项目和循环依赖。补充依赖不会自动写入人为卡点，达成前置不会改动下游状态。任务完成后，`done_at`、`completed_by`、`completed_via` 由服务记录完成时刻、成员和渠道（member 或 ai）。重开清空完成事实，事后补充进度不会改写这三个字段。升级前缺少完成证据的工作仍保持完成，时刻为空。进展及成果文字各自带最近一次实际编辑者的 `progress_by, progress_name, progress_via` 与 `result_by, result_name, result_via`。相同文字和后续改派、完成不会替换来源。清空文字对应的来源为空，旧版缺少依据的记录也留空。共同约定日 `due_date` 为 `YYYY-MM-DD` 或 `null`。
 
 异常回应包含 `code, message`。401 表示授权无效，403 为权限不足，409 要求重读最新归属或版本，413 为文件或请求过大，422 为参数不合规，503 表示服务、附件完整性或身份核验暂不可用。支持附件的 change 与成员 receipt 请求上限 6 MiB，其余 JSON 请求上限 96 KiB。网络中断不能推断提交是否已落地，重试使用原编号和原内容。
+
+## 团队全景
+
+成员快照同时返回 `phases`、`milestones`，项目带 `current_phase_id`。旧服务没有这两个数组时，保留原有读写，不发送新字段。任务创建和修改可附 `planned_start, planned_end, milestone_id`。缺省保留，传 null 清空。所有日期按 YYYY-MM-DD 读取，可单独设置起止。预计完成即使迟于截止日也不修改约定。AI 委托没有增加新的读写范围。
+
+下列变更仅项目负责人本人能操作，沿用 request_id、事件和回执。返回 project_id、phase_id 或 milestone_id 以及该记录的 version。切换阶段时另返回 project_version。客户端写后重新取快照。
+
+| 操作 | 字段和约束 |
+| --- | --- |
+| phase_create | project_id、title、goal、exit_criteria，可填 start_date、end_date、due_date。只添加阶段，不自动切换 |
+| phase_update | phase_id、expected_version、reason 与待改阶段字段。若为当前阶段，同步项目的阶段名和条件 |
+| phase_activate | phase_id、expected_version、project_version、reason。按目标阶段版本及当前项目版本切换，保留依据 |
+| milestone_create | project_id、title、acceptance、owner_id，可填 phase_id、target_date |
+| milestone_update | milestone_id、expected_version 与待改字段。阶段引用可置空。已达成的里程碑需先重开 |
+| milestone_finish | milestone_id、expected_version、result。本人确认达成并写明结果，服务记录时间 |
+| milestone_reopen | milestone_id、expected_version、reason。清除当前达成状态，事件记录重开依据 |
 
 ## 本机私人安排命令
 

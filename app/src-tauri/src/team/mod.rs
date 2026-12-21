@@ -518,6 +518,13 @@ impl Client {
                         change["op"].as_str(),
                         Some(
                             "project_update"
+                                | "phase_create"
+                                | "phase_update"
+                                | "phase_activate"
+                                | "milestone_create"
+                                | "milestone_update"
+                                | "milestone_finish"
+                                | "milestone_reopen"
                                 | "material_update"
                                 | "workflow_outcome"
                                 | "decision_apply"

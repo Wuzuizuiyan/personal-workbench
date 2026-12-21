@@ -1,7 +1,7 @@
 # 数据模型与 Schema
 
 > status: active
-> updated: 2026-12-20
+> updated: 2026-12-21
 
 
 > 本文是**数据库结构的唯一事实源**（single source of truth）。
@@ -1021,7 +1021,7 @@ MCP / Pi 工具请求（未明确确认）
 
 ## 独立局域网团队服务数据库
 
-团队服务使用管理员单独指定的 SQLite 文件，独立的 `application_id=0x5742544D`、`user_version=3` 和 WAL。初始化只接受空库或服务自身的版本。不接入个人库、个人同步、个人导出、报告或备份。论坛来源和应用编号首次绑定后不能通过切换环境来接管原有账号。每个库对应一个稳定的 `team_id`。操作契约见[团队接口](./team-api.md)及[资料与委托接口](./team-materials.md)。
+团队服务使用管理员单独指定的 SQLite 文件，独立的 `application_id=0x5742544D`、`user_version=4` 和 WAL。初始化只接受空库或服务自身的版本。不接入个人库、个人同步、个人导出、报告或备份。论坛来源和应用编号首次绑定后不能通过切换环境来接管原有账号。每个库对应一个稳定的 `team_id`。操作契约见[团队接口](./team-api.md)及[资料与委托接口](./team-materials.md)。
 
 | 表 | 字段与约定 |
 | --- | --- |
@@ -1030,6 +1030,8 @@ MCP / Pi 工具请求（未明确确认）
 | `sessions` | token_hash 为 BLOB 主键，只保存不透明会话令牌的 SHA-256 摘要。member_id、grant_id 记录论坛授权归属。expires_at 为 UTC 秒。索引覆盖到期清理。论坛密钥、授权码、校验串、访问令牌不入库 |
 | `projects` | id、title、goal、stage、exit_criteria、stage_reason、owner_id、updated_at 为 TEXT，version 为 INTEGER。仅负责人可调整，最近阶段或条件变化的理由单独保留 |
 | `tasks` | id、project_id、title、purpose、acceptance、assignment、status、blocked_reason、help_needed、progress、result、updated_at 为 TEXT，assignee_id、due_date 可空。V2 增加可空 TEXT `done_at` 及 `completed_by`（成员外键）。assignment 为 unassigned、assigned 或 claimed，status 为 todo、doing 或 done。version 为 INTEGER。按项目索引 |
+| `phases` | V4 阶段。id 为 TEXT 主键，project_id 引用项目。title、goal、exit_criteria 为必填文本，start_date、end_date、due_date 为可空日期。version 为正整数，updated_at 为更新时间。按项目索引，由项目负责人维护 |
+| `milestones` | V4 里程碑。id 为 TEXT 主键，project_id、owner_id 分别引用项目与成员，phase_id 可空且只能引用本项目阶段。title、acceptance 为必填文本，target_date 为可空目标日。result 为达成依据，done_at 为可空 UTC 时间。version 为正整数，updated_at 为更新时间。按项目索引 |
 | `dependencies` | task_id、depends_on 为 TEXT 联合主键，同项目、无重复、无自依赖、无环。单独维护前置关系，不自动更改手工阻塞或进度 |
 | `events` | seq 自增，id 唯一。project_id、可空 task_id、actor_id、actor_name、via、kind、summary、at 保存发生时的操作者和变更摘要。V3 的 via 支持 member 或 ai，可空 delegation_id 留在服务端。快照在获准范围内按 seq 倒序取最近 200 条 |
 | `change_receipts` | member_id、request_id 为联合主键，payload_hash 为规范 JSON 的 SHA-256 摘要，response 为原成功回执 JSON。每次重试仍需核对当前身份、有效会话和论坛授权 |
@@ -1044,6 +1046,8 @@ MCP / Pi 工具请求（未明确确认）
 团队库 V1 到 V2 在运行前的同一事务内追加完成字段，旧版已完成条目没有可靠的完成时刻，不用更新时间冒充，保留空值。任务从其他状态转入 done 时由服务端记录 UTC 时间及操作者，后续改派、补成果均不改变完成时间。重新打开清空两项，再完成记录新的事实。客户端不能提交完成时刻和代签身份。个人回顾以本地日期归属，仅按任务稳定编号计当前完成一次，另列本人的团队工作。回退时停服，恢复升级前的完整团队副本再使用老程序。
 
 V3 在同一升级事务内扩充事件来源，保留原事件顺序、编号和所有成员回执。tasks 新增可空 TEXT `completed_via`，有明确完成事实的 V2 记录补 member，V1 未知来源保留空值。新完成由服务记录 member 或 ai，重开同时清空时间、成员和渠道。服务器核对委托人身份后才可授予及撤销。委托只继承指定项目和显式操作，绑定签发时的论坛会话，重新登录不会恢复旧委托。授权密钥不进快照、事件或回执。不同账号及不同委托相同请求编号可独立使用。项目和资料的成员视图不包含服务内部授权标识。
+
+V4 在同一事务中为每个旧项目保留一个当前阶段，沿用原阶段名、项目目标、进入条件及原更新时间。projects.current_phase_id 为可空 TEXT 外键，创建项目时同事务补齐。旧端更改当前阶段文字以及关键决定更改进入条件时同步更新该阶段及其版本。切换当前阶段保留其他阶段和任务。tasks 增加可空 TEXT planned_start、planned_end、milestone_id。里程碑引用须在同一项目，日期按日历日存储，只有两端都已知时要求起始不晚于结束。原 due_date 保留，缺失的计划起止日期不由截止或私人日期推断。服务仅向成员提供新增排期，私人缓存只为本人的团队任务带入公开日期和里程碑编号。
 
 项目、任务的版本从 1 开始，每次成功变更多 1。认领使用写事务核对版本、未完成和未分配条件。写入、事件与回执一同提交或一同回滚。项目、任务、成员及事件对外均使用不透明 UUID。时间为 UTC RFC3339，截止日采用 `YYYY-MM-DD`。成员、项目与待办通过外键在本库关联。数据库保存的资料均属于该团队，成员可见项目和任务，接口不回传论坛 sub、grant_id 或凭据摘要。
 

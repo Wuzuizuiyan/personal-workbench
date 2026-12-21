@@ -137,6 +137,7 @@ pub fn apply(
             WHERE id=?1",
             params![project, after, reason, updated, now],
         )?;
+        planning::sync_current(c, &project)?;
         Some(json!({"name":p["stage"],"before":p["exit_criteria"],"after":after,
             "previous_reason":p["stage_reason"],"reason":reason,"from_version":pv,"to_version":updated}).to_string())
     } else if tasks.is_empty() {

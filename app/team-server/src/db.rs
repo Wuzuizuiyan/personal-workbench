@@ -51,7 +51,7 @@ pub fn init(path: &Path, origin: &str, client: &str) -> anyhow::Result<String> {
         tx.pragma_update(None, "user_version", 1)?;
     } else {
         ensure!(
-            app == APP_ID && (1..=3).contains(&version),
+            app == APP_ID && (1..=4).contains(&version),
             "此文件不是支持的团队库"
         )
     }
@@ -92,6 +92,17 @@ pub fn init(path: &Path, origin: &str, client: &str) -> anyhow::Result<String> {
     );
     CREATE INDEX IF NOT EXISTS decision_actions_project ON decision_actions(project_id);",
     )?;
+    if version < 4 {
+        tx.execute_batch(include_str!("v4.sql"))?;
+        let projects = tx
+            .prepare("SELECT id FROM projects")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for project in projects {
+            planning::seed(&tx, &project)?;
+        }
+        tx.pragma_update(None, "user_version", 4)?;
+    }
     tx.commit()?;
     c.pragma_update(None, "journal_mode", "WAL")?;
     Ok(team)

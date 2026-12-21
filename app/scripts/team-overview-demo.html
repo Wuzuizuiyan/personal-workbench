@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-style="press">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>团队全景 · 隔离演示</title>
+<link rel="stylesheet" href="../src-ui/css/tokens.css">
+<link rel="stylesheet" href="../src-ui/css/app.css">
+<link rel="stylesheet" href="../src-ui/css/team.css">
+<link rel="stylesheet" href="../src-ui/css/team-overview.css">
+<style>
+body {display:block;height:auto;overflow:auto;padding:clamp(10px,3vw,42px);}
+header {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;}
+header label{font-size:13px} input{padding:5px;border:1px solid var(--line);background:var(--surface);border-radius:var(--r-sm)}
+dialog {padding:18px!important} dialog h2{margin-block:6px} dialog form{text-align:right}
+</style>
+</head>
+<body>
+<main class="team-page">
+<header>
+  <h2>冬日试作 <small>· 隔离演示</small></h2>
+  <label>模拟今天 <input id="demo-today" type="date" value="2027-01-13"></label>
+  <label>甲提交配置 · 预计完成 <input id="demo-end" type="date" min="2027-01-11" value="2027-01-13"></label>
+  <label><input id="demo-dark" type="checkbox"> 深色</label>
+</header>
+<div id="demo"></div>
+</main>
+<dialog class="team-dialog"><h2></h2><div id="schedule"></div><form method="dialog"><button class="btn">关闭</button></form></dialog>
+<script src="../src-ui/js/team.js"></script>
+<script src="../src-ui/js/team-overview.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const members=[{id:'a',name:'甲'},{id:'b',name:'乙'},{id:'c',name:'丙'}];
+const project={id:'winter',title:'冬日试作',owner_id:'a',goal:'完成冬日试玩包，首次进入即可体验。',stage:'试玩制作',exit_criteria:'完成首轮试玩并交回反馈。',current_phase_id:'build'};
+const date=day=>day?'2027-01-'+String(day).padStart(2,'0'):null;
+const phase=(id,title,start,end,goal,exit_criteria)=>({id,title,project_id:project.id,start_date:date(start),end_date:date(end),due_date:date(end),goal,exit_criteria});
+const phases=[phase('sketch','玩法验证',4,10,'确定玩法。','原型可操作。'),phase('build','试玩制作',11,15,project.goal,project.exit_criteria),phase('check','试用复查',18,22,'整理试用问题。','完成复查。')];
+const milestones=[
+  {id:'demo',project_id:project.id,phase_id:'build',title:'交付试玩包',target_date:date(15),owner_id:'b',acceptance:'首次试玩通过，具备可下载的版本。'},
+  {id:'feedback',project_id:project.id,phase_id:'check',title:'反馈清单',target_date:date(22),owner_id:'c',acceptance:'说明复现过程和影响。'}
+];
+function task(id,title,assignee_id,start,end,due,status='todo',milestone_id='demo',depends_on=[]){
+  return {id,title,assignee_id,project_id:project.id,planned_start:date(start),planned_end:date(end),due_date:date(due),status,milestone_id,depends_on};
+}
+const tasks=[
+  task('config','提交配置','a',11,13,13,'doing'),
+  task('icons','图标校对','a',12,14,14,'doing',null),
+  task('integrate','集成试玩包','b',14,14,14,'todo','demo',['config']),
+  task('play','试玩验证','c',15,15,15,'todo','demo',['integrate']),
+  task('done','原型走查','b',10,11,11,'done',null),
+  task('start','招募玩家','c',18,null,21,'todo','feedback'),
+  task('end','整理反馈','c',null,22,22,'todo','feedback'),
+  {...task('blocked','接入配乐','b',18,19,19,'todo',null),blocked_reason:'等待配乐授权'},
+  task('idea','整理候选方案',null,null,null,null,'todo',null)
+];
+const c=TeamDesk.context({projects:[project],members,me:members[1],phases,milestones,tasks},project.id);
+const state={};
+const dialog=document.querySelector('dialog');
+const today=()=>$('demo-today').value||'2027-01-13';
+function paint(){
+  c.byId.get('config').planned_end=$('demo-end').value||null;
+  $('demo').innerHTML=TeamOverview.render(c,state,today());
+}
+$('demo-today').onchange=()=>{state.anchor=null;paint();};
+$('demo-end').onchange=paint;
+$('demo-dark').onchange=e=>{document.documentElement.dataset.theme=e.target.checked?'dark':'light';};
+document.addEventListener('click',e=>{
+  const el=e.target.closest('button[data-overview],button[data-team]');
+  if(!el)return;
+  if(TeamOverview.change(state,el,today()))return paint();
+  const t=c.byId.get(el.dataset.id);
+  if(!t)return;
+  dialog.querySelector('h2').textContent=t.title+' · '+c.name(t.assignee_id);
+  $('schedule').innerHTML=TeamOverview.details(c,t,today());
+  if(!dialog.open)dialog.showModal();
+});
+paint();
+</script>
+</body></html>

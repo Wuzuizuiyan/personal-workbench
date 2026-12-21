@@ -5,11 +5,11 @@ use rusqlite::{types::ValueRef, OptionalExtension, Row};
 use std::collections::{HashMap, HashSet};
 
 // List only the public columns. Future service-side metadata must stay private.
-const PROJECT: &str = "SELECT id,title,goal,stage,exit_criteria,stage_reason,
-    owner_id,version,updated_at FROM projects";
+pub(super) const PROJECT: &str = "SELECT id,title,goal,stage,exit_criteria,stage_reason,
+    owner_id,version,updated_at,current_phase_id FROM projects";
 const TASK: &str = "SELECT id,project_id,title,purpose,acceptance,assignee_id,
     assignment,status,blocked_reason,help_needed,progress,result,due_date,
-    version,updated_at,done_at,completed_by,completed_via,
+    version,updated_at,done_at,completed_by,completed_via,planned_start,planned_end,milestone_id,
     p.actor_id AS progress_by,p.actor_name AS progress_name,p.via AS progress_via,
     r.actor_id AS result_by,r.actor_name AS result_name,r.via AS result_via
     FROM tasks
@@ -44,7 +44,7 @@ pub(super) fn rows(c: &Connection, sql: &str, params: impl rusqlite::Params) -> 
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(data)
 }
-fn one(c: &Connection, sql: &str, target: &str) -> Api<V> {
+pub(super) fn one(c: &Connection, sql: &str, target: &str) -> Api<V> {
     c.query_row(&format!("{sql} WHERE id=?1"), [target], object)
         .optional()?
         .ok_or(MISSING)
@@ -59,7 +59,7 @@ fn edges(c: &Connection, target: &str) -> Api<Vec<String>> {
 }
 pub fn snapshot(c: &Connection, s: &Service, me: &Identity) -> Api<V> {
     let scope = me.project();
-    let projects = rows(
+    let mut projects = rows(
         c,
         &format!("{PROJECT} WHERE ?1 IS NULL OR id=?1 ORDER BY updated_at DESC,rowid DESC"),
         [scope],
@@ -87,11 +87,25 @@ pub fn snapshot(c: &Connection, s: &Service, me: &Identity) -> Api<V> {
         let deps = dependencies.remove(&id(t, "id")?).unwrap_or_default();
         t["depends_on"] = json!(deps);
     }
+    if me.agent.is_some() {
+        for p in &mut projects {
+            if let Some(obj) = p.as_object_mut() {
+                obj.remove("current_phase_id");
+            }
+        }
+        for t in &mut tasks {
+            if let Some(obj) = t.as_object_mut() {
+                for k in ["planned_start", "planned_end", "milestone_id"] {
+                    obj.remove(k);
+                }
+            }
+        }
+    }
     let members = rows(c, "SELECT id,name,username FROM members ORDER BY rowid", [])?;
     let events = rows(
         c,
         "SELECT id,project_id,task_id,actor_id,actor_name,via,kind,summary,at
-         FROM events WHERE ?1 IS NULL OR project_id=?1 ORDER BY seq DESC LIMIT 200",
+         FROM events WHERE ?1 IS NULL OR (project_id=?1 AND kind NOT GLOB 'phase_*' AND kind NOT GLOB 'milestone_*') ORDER BY seq DESC LIMIT 200",
         [scope],
     )?;
     let mut data = json!({
@@ -105,6 +119,7 @@ pub fn snapshot(c: &Connection, s: &Service, me: &Identity) -> Api<V> {
     if let Some(g) = &me.agent {
         data["grant"] = g.public()?
     } else {
+        planning::attach(c, &mut data)?;
         data["delegations"] = json!(delegation::list(c, me)?)
     }
     Ok(data)
@@ -135,7 +150,7 @@ pub(super) fn version(row: &V, b: &V) -> Api<i64> {
     }
     expected.checked_add(1).ok_or(CONFLICT)
 }
-fn patch(next: &mut V, b: &V, fields: &[&str], required: bool) -> Api<()> {
+pub(super) fn patch(next: &mut V, b: &V, fields: &[&str], required: bool) -> Api<()> {
     for k in fields {
         if b.get(*k).is_some() {
             next[*k] = json!(text(b, k, required)?);
@@ -167,6 +182,7 @@ fn project(c: &Connection, me: &Identity, b: &V, now: &str, new: bool) -> Api<Ch
         let title = text(b, "title", true)?;
         c.execute("INSERT INTO projects(id,title,goal,stage,exit_criteria,stage_reason,owner_id,version,updated_at) VALUES(?1,?2,?3,?4,?5,'',?6,1,?7)",
    params![project,title,text(b,"goal",true)?,text(b,"stage",true)?,text(b,"exit_criteria",true)?,me.id,now])?;
+        planning::seed(c, &project)?;
         return Ok(Change {
             project,
             task: None,
@@ -207,6 +223,7 @@ fn project(c: &Connection, me: &Identity, b: &V, now: &str, new: bool) -> Api<Ch
     c.execute("UPDATE projects SET title=?2,goal=?3,stage=?4,exit_criteria=?5,stage_reason=?6,version=?7,updated_at=?8 WHERE id=?1",
   params![project,n["title"].as_str(),n["goal"].as_str(),n["stage"].as_str(),n["exit_criteria"].as_str(),n["stage_reason"].as_str(),version,now])?;
     let summary = if stage_change {
+        planning::sync_current(c, &project)?;
         format!(
             "阶段 {} → {}，依据 {}",
             text(&base, "stage", true)?,
@@ -294,6 +311,9 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
                 "assignee_id",
                 "depends_on",
                 "due_date",
+                "planned_start",
+                "planned_end",
+                "milestone_id",
             ],
         )?;
         let p = id(b, "project_id")?;
@@ -353,6 +373,9 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
                         "progress",
                         "result",
                         "due_date",
+                        "planned_start",
+                        "planned_end",
+                        "milestone_id",
                     ],
                 )?;
             }
@@ -371,18 +394,8 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
             if !matches!(n["status"].as_str(), Some("todo" | "doing" | "done")) {
                 return Err(INVALID);
             }
-            if let Some(d) = b.get("due_date") {
-                if !d.is_null() {
-                    let day = d.as_str().ok_or(INVALID)?;
-                    if day.len() != 10
-                        || chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
-                            .map_or(true, |d| d.to_string() != day)
-                    {
-                        return Err(INVALID);
-                    }
-                }
-                n["due_date"] = d.clone()
-            }
+            planning::dates(&mut n, b, &["planned_start", "planned_end", "due_date"])?;
+            planning::link(c, &project, &mut n, b, "milestone_id")?;
             if let Some(deps) = b.get("depends_on") {
                 n["depends_on"] = deps.clone()
             }
@@ -400,13 +413,14 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
     {
         return Err(WAIT);
     }
-    c.execute("INSERT INTO tasks(id,project_id,title,purpose,acceptance,assignee_id,assignment,status,blocked_reason,help_needed,progress,result,due_date,version,updated_at)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
+    c.execute("INSERT INTO tasks(id,project_id,title,purpose,acceptance,assignee_id,assignment,status,blocked_reason,help_needed,progress,result,due_date,version,updated_at,planned_start,planned_end,milestone_id)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
  ON CONFLICT(id) DO UPDATE SET title=excluded.title,purpose=excluded.purpose,acceptance=excluded.acceptance,
  assignee_id=excluded.assignee_id,assignment=excluded.assignment,status=excluded.status,blocked_reason=excluded.blocked_reason,
- help_needed=excluded.help_needed,progress=excluded.progress,result=excluded.result,due_date=excluded.due_date,version=excluded.version,updated_at=excluded.updated_at",
+ help_needed=excluded.help_needed,progress=excluded.progress,result=excluded.result,due_date=excluded.due_date,
+ planned_start=excluded.planned_start,planned_end=excluded.planned_end,milestone_id=excluded.milestone_id,version=excluded.version,updated_at=excluded.updated_at",
  params![target,project,title,text(&n,"purpose",true)?,text(&n,"acceptance",true)?,n["assignee_id"].as_str(),n["assignment"].as_str(),
- n["status"].as_str(),n["blocked_reason"].as_str(),n["help_needed"].as_str(),n["progress"].as_str(),n["result"].as_str(),n["due_date"].as_str(),version,now])?;
+ n["status"].as_str(),n["blocked_reason"].as_str(),n["help_needed"].as_str(),n["progress"].as_str(),n["result"].as_str(),n["due_date"].as_str(),version,now,n["planned_start"].as_str(),n["planned_end"].as_str(),n["milestone_id"].as_str()])?;
     if n["status"] == "done" && base["status"] != "done" {
         c.execute(
             "UPDATE tasks SET done_at=?1, completed_by=?2,completed_via=?4 WHERE id=?3",
@@ -495,6 +509,12 @@ pub fn change(c: &rusqlite::Transaction<'_>, me: &Identity, b: &V) -> Api<V> {
     let now = timestamp(Utc::now());
     let mut response = json!({});
     let result = match op {
+        "phase_create" | "phase_update" | "phase_activate" => {
+            planning::phase(c, me, b, &now, op, &mut response)?
+        }
+        "milestone_create" | "milestone_update" | "milestone_finish" | "milestone_reopen" => {
+            planning::milestone(c, me, b, &now, op, &mut response)?
+        }
         "decision_apply" => decisions::apply(c, me, b, &now, &mut response)?,
         "material_create" | "material_update" => materials::publish(c, me, b, &now, &mut response)?,
         "workflow_use" | "workflow_outcome" => materials::workflow(c, me, b, &now, &mut response)?,
