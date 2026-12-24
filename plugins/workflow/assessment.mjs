@@ -71,7 +71,7 @@ export function assessment(record,view){
     deliverables:current.deliverables||[current.acceptance],checks:current.checks,acceptance_basis:view.acceptance_basis,
     result:seal?.result||null,method:current.method,delivered:!!seal&&view.task_status==='done'&&(!run||run.state==='completed'),
     evidence,missing,notices:view.notices||[],facts:facts.slice(-6),total_facts:facts.length,
-    agreement:view.agreement,version:plan.version,
+    agreement:view.agreement,version:plan.version,...(view.route?{route:view.route}:{}),
     ...(view.collaboration?{collaboration:view.collaboration}:{}),
     observed_effect:'unknown',
     ...(run?{run_id:run.run_id,revision:run.revision}:{})};
@@ -114,6 +114,8 @@ export function dimensions({record,view,attempts,feedback=[],revision=0}){
         (!f.dimension||f.dimension===(e.kind==='checkpoint'?'learning':'understanding')));
       if(e.gate?.source&&['confirm','approve_plan'].includes(e.gate.type))confirmations.add(e.gate.source);
       if(e.gate)note('execution',ptr,e.gate.type+' · '+(e.gate.source||e.gate.plan||e.summary));
+      if(e.transfer)note('execution',ptr,e.transfer.from+' → '+e.transfer.route.name+' · '+e.transfer.reason+' · '+e.transfer.carry);
+      if(e.step)note('execution',ptr,e.step.id+' · '+e.summary+(e.step.source?' · '+e.step.source:''));
       if(e.correction){
         if(!amended)reminders.add(id+'/'+e.correction);
         note('understanding',ptr,'调整依据 · '+e.correction);
@@ -142,7 +144,7 @@ export function dimensions({record,view,attempts,feedback=[],revision=0}){
     if(a?.plan_approval)note('execution',at(Math.max(0,r.events.findLastIndex(e=>e.gate?.type==='approve_plan'))),a.plan_approval);
     const end=r.events.findLastIndex(e=>e.kind==='finish');
     const scope=(v.effective||p).deliverables||[p.acceptance];
-    const lastChange=r.events.findLastIndex(e=>e.correction||e.kind==='ruling'&&e.choice==='adopt');
+    const lastChange=r.events.findLastIndex(e=>e.transfer||e.correction||e.kind==='ruling'&&e.choice==='adopt');
     const reviewer=v.acceptance_basis?.reviewers.find(r=>r.channel==='submit_review'&&
       r.status==='done'&&!r.recheck&&r.revision<=end);
     for(const item of scope){

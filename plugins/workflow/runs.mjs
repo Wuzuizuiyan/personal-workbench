@@ -122,15 +122,21 @@ function collect(e){
 export async function persist(port,todo,record,refs,receipt=false){
   const plan=record.plan, last=record.events.at(-1);
   const e=receipt?{kind:'receipt',actor:last.actor,at:last.at}:last;
-  const {notices,effective=plan,current:state,agreement}=await packet(todo,record,refs);
+  const {notices,effective=plan,current:state,agreement,route}=await packet(todo,record,refs);
+  // The list reads one event per run. Keep this small display summary out
+  // of all decisions, which are rebuilt from the immutable event history.
+  // A finish event must round-trip verbatim for the delivery seal. Its
+  // following receipt carries the list summary once delivery succeeds.
+  const data=route&&e.kind!=='finish'?{...e,route_status:{profile:route.profile,name:route.name,target:route.target,state:state.state,
+    next:route.next?.name||null,completed:route.completed.length,total:route.steps.length}}:e;
   const status=receipt?'completed':e.kind==='stop'?e.outcome:
-    ['finish','pause','request'].includes(e.kind)||state.state==='已暂停'||awaitsUser(agreement)?'waiting':'running';
+    ['finish','pause','request'].includes(e.kind)||['已暂停','待本人选择'].includes(state.state)||awaitsUser(agreement)?'waiting':'running';
   const event={actor:e.actor,kind:e.kind,state:status,
     summary:e.summary||e.findings||e.question||state.latest,
     details:{current_goal:effective.goal,current_authorization:effective.authorization,
       action:state.action||'',deliverable:state.deliverable||'',next:receipt?'已交付':e.kind==='finish'?'核对任务与报告回执':state.next,
       blockers:receipt?[]:[...new Set([...(state.blockers||[]),...notices])].slice(0,16).map(s=>s.slice(0,140)),
-      evidence:evidenceFor(record,e,e.evidence||state.evidence||[],port),refs:collect(e),data:e}};
+      evidence:evidenceFor(record,e,e.evidence||state.evidence||[],port),refs:collect(e),data}};
   const payload={expected_todo:todo,event};
   if(record.run){
     const {run_id,revision}=record.run;

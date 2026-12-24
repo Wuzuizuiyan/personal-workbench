@@ -1,7 +1,7 @@
 // The coordinator records reported work. Names and evidence are supplied by
 // the external client, never proof of identity, delegation or permission.
 import {keys,requireThat,text,unique} from './record.mjs';
-import {deliveryChangedAt} from './quality.mjs';
+import {deliveryChangedAt,outcomeEvidence,usableEvidence} from './quality.mjs';
 
 const name=actor=>actor.trim().toLowerCase();
 export const roles={implement:'实现',test:'测试',accept:'验收'};
@@ -23,24 +23,75 @@ export function requiredRoles(value,agreement,choice){
   return {required_roles:unique([...required],'所需独立角色')};
 }
 
+// Freeze this policy on the run. A new plugin must not change an older
+// agreement. Only a completed, earlier event can open a downstream role.
+function sequence(plan,handoffs,updated,ownResult,testRevision,missing){
+  const active=role=>handoffs.filter(h=>h.role===role&&h.status!=='withdrawn');
+  const complete=rows=>rows.length>0&&rows.every(h=>h.status==='done'&&h.verification==='reported');
+  const requested=plan.required_roles;
+  const builds=active('implement'),tests=active('test');
+  const supplied=!builds.length&&requested&&!requested.includes('implement')&&ownResult>0&&ownResult>=updated;
+  const built=!missing.includes('implement')&&(complete(builds)||supplied);
+  const tested=!missing.includes('test')&&(complete(tests)||(!tests.length&&requested?.includes('accept')&&!requested.includes('test')&&built));
+  const test=built?null:'先交回可核对的实现成果，完成所有实现分工后再派发测试';
+  const accept=test||(tested?null:'先取得当前成果的独立测试结果，再派发验收');
+  return {blocked:{implement:null,test,accept},active:!!requested||handoffs.length>0,
+    artifact_revision:built?updated:null,test_revision:tested&&tests.length?testRevision:null};
+}
+
+export function dispatchIssue(team,role){
+  if(!team?.sequence)return;
+  if(typeof role!=='string'||!Object.hasOwn(roles,role))return '分阶段派发请用 role 指明 implement、test 或 accept';
+  return team.sequence.blocked[role];
+}
+
+export function requireReviewer(view,actor){
+  const team=view.collaboration;
+  if(!team?.sequence)return;
+  if(!team.sequence.active&&view.route?.profile!=='development'){
+    requireThat(view.current.evidence.some(usableEvidence),'先登记可核对的成果依据再请求独立复核');
+    return;
+  }
+  const issue=dispatchIssue(team,'accept');
+  requireThat(!issue,issue);
+  requireThat(team.handoffs.some(h=>h.role==='accept'&&h.dispatch&&!h.recheck&&pending(h.status)&&
+    (!actor||name(h.actor)===name(actor))),'请由已登记真实派发依据的独立验收者复核');
+}
+
+const pathsOf=paths=>paths?.length?JSON.stringify([...paths].sort()):'';
+
 export function collaboration(record){
   if(!record.plan.collaboration)return;
   const {events,plan}=record;
+  const start=events.findLastIndex(e=>e.transfer);
+  const route=events[start]?.transfer.route||plan.route;
+  const choice=route?.collaboration||plan.collaboration;
   const latest=new Map();
-  let changed=0,updated=0,lastPaths='';
+  let changed=0,updated=0,tested=0,ownChange=0,ownResult=0,lastPaths='';
+  const staged=choice==='auto'&&plan.staged_handoffs;
+  // A positive result from another participant before a rejection does
+  // not resolve it, even if the original participant later withdraws.
+  const required=new Map((plan.required_roles||[]).map(role=>[role,0]));
   for(const [i,e] of events.entries()){
-    if(e.correction||e.kind==='ruling'&&e.choice==='adopt')changed=i+1;
+    if(i<=start)continue;
+    if(e.correction||e.kind==='ruling'&&e.choice==='adopt'){changed=i+1;ownResult=0;}
     // A handoff-only report can repeat the current paths. A new set of
     // changes, a fresh implementation result, or an explicit work update
     // with changed files calls for a check of prior tests and acceptance.
-    if(plan.agreement&&e.kind==='progress'){
-      const paths=e.changes?.length?JSON.stringify([...e.changes].sort()):'';
+    if((plan.agreement||staged)&&e.kind==='progress'){
+      const paths=pathsOf(e.changes);
+      if(staged&&!e.handoffs?.length&&(paths||e.intent==='implement')){
+        ownChange=updated=i+1;
+        if(e.intent==='implement'&&e.evidence?.some(usableEvidence))ownResult=updated;
+      }
       if(paths&&(!e.handoffs?.length||paths!==lastPaths)||
         e.handoffs?.some(h=>h.role==='implement'&&h.status==='done'))updated=i+1;
       if(paths)lastPaths=paths;
     }
     for(const h of e.handoffs||[]){
       const key=name(h.actor);
+      if(staged&&h.status==='returned')required.set(h.role,i+1);
+      if(staged&&h.role==='test'&&['assigned','done','returned'].includes(h.status))tested=i+1;
       if(h.status==='retained'){
         const prior=latest.get(key);
         if(prior)prior.retained={revision:i+1,reason:h.evidence};
@@ -51,6 +102,7 @@ export function collaboration(record){
     if(['pass','return'].includes(e.kind)){
       const prior=latest.get(name(e.actor));
       if(prior?.role==='accept'&&prior.status!=='withdrawn'){
+        if(staged&&e.kind==='return')required.set('accept',i+1);
         latest.set(name(e.actor),{role:prior.role,actor:prior.actor,scope:prior.scope,dispatch:prior.dispatch,
           status:e.kind==='pass'?'done':'returned',evidence:e.findings,revision:i+1,at:e.at});
       }
@@ -59,14 +111,21 @@ export function collaboration(record){
   const handoffs=[...latest.values()];
   const claim=deliveryChangedAt(events);
   for(const h of handoffs){
-    const invalidated=h.role!=='implement'&&h.status==='done'?Math.max(changed,updated,h.role==='accept'?claim:0):changed;
+    const upstream=h.role==='accept'?Math.max(updated,tested):h.role==='test'?updated:ownChange;
+    const invalidated=h.role!=='implement'&&h.status==='done'?Math.max(changed,upstream,h.role==='accept'?claim:0):
+      staged?Math.max(changed,upstream):changed;
+    if(staged&&h.status!=='withdrawn'&&h.revision<upstream)h.obsolete=true;
     if(h.status!=='withdrawn'&&(h.retained?.revision??h.revision)<invalidated)h.recheck=true;
     h.verification=h.dispatch&&h.evidence&&['done','returned'].includes(h.status)&&!h.recheck?'reported':'unverified';
   }
-  const required_roles=plan.required_roles||[];
-  const missing_roles=required_roles.filter(role=>!handoffs.some(h=>h.role===role&&h.status==='done'&&h.verification==='reported'));
-  return {mode:plan.collaboration,coordinator:events[0].actor,handoffs,required_roles,missing_roles,
-    guidance:plan.collaboration==='solo'?'按单人工作方式自查，如实说明缺少的独立验证。':
+  const required_roles=[...required.keys()];
+  const missing_roles=required_roles.filter(role=>!handoffs.some(h=>h.role===role&&h.status==='done'&&
+    h.verification==='reported'&&h.revision>required.get(role)));
+  return {mode:choice,coordinator:events[0].actor,handoffs,required_roles,missing_roles,
+    ...(staged?{sequence:sequence(plan,handoffs,updated,ownResult,tested,missing_roles)}:{}),
+    guidance:choice==='solo'?'按单人工作方式自查，如实说明缺少的独立验证。':
+      route?.steps.length&&route.profile!=='development'&&!plan.required_roles?'按当前流程整理材料与意见，独立复核按需请求，不要求开发三方分工。':
+      staged?'主会话统筹。按实现、实测、验收分阶段派发，先用 check 指明 role。验收者按原需求和实际证据用 submit_review 独立交回。':
       '主会话协调完整目标、阶段与交付。可拆且获准时，由不同参与者设计实现、组织测试和独立验收。验收逐项对应实际证据与缺口，已有充分依据的部分不重复设计或复跑。'};
 }
 
@@ -74,12 +133,24 @@ export function handoffUpdates(p,record,team){
   if(p.handoffs===undefined)return {};
   requireThat(team?.mode==='auto','仅支持分工的新执行可登记独立参与者。单人工作请用进展记录自查。');
   requireThat(Array.isArray(p.handoffs)&&p.handoffs.length>0&&p.handoffs.length<=12,'一次登记 1 到 12 条分工或回传');
+  const staged=team.sequence;
+  if(staged){
+    const role=p.handoffs[0]?.role;
+    requireThat(role&&p.handoffs.every(h=>h?.role===role),'一次只登记一个阶段的分工或回传，不可跨阶段派发');
+    if(role!=='implement'&&p.handoffs.some(h=>h.status!=='withdrawn')){
+      const issue=dispatchIssue(team,role);
+      requireThat(!issue,issue);
+      const last=record.events.findLast(e=>e.kind==='progress'&&e.changes?.length);
+      requireThat(p.intent!=='implement'&&(!p.changes?.length||pathsOf(p.changes)===pathsOf(last?.changes)),
+        '成果有新改动，请先单独登记后重新核对派发');
+    }
+  }
   const participants=new Map(team.handoffs.map(h=>[name(h.actor),h]));
   const recorder=name(text(p.actor,'协调者署名',80));
   requireThat(!participants.has(recorder),'请由协调者汇总分工，参与者通过原渠道交回证据');
   const seen=new Set();
   const handoffs=p.handoffs.map(raw=>{
-    keys(raw,['actor','role','scope','status','evidence','dispatch']);
+    keys(raw,['actor','role','scope','status','evidence','dispatch',...(staged?['artifact','procedure']:[])]);
     const actor=text(raw.actor,'参与者署名',80),key=name(actor);
     const {role,status}=raw;
     requireThat(typeof role==='string'&&Object.hasOwn(roles,role),'角色请用 implement、test 或 accept');
@@ -90,6 +161,12 @@ export function handoffUpdates(p,record,team){
       (role!=='accept'||!['pass','return'].includes(e.kind))),'独立参与者不能与协调者、执行记录人或冲突角色同名');
     const prior=participants.get(key);
     requireThat(!prior||role===prior.role,'实现、测试与验收应由不同参与者独立承担');
+    if(staged){
+      requireThat(raw.artifact===undefined||role==='implement'&&status==='done','只在实现交回时登记成果');
+      requireThat(raw.procedure===undefined||role==='test'&&['done','returned'].includes(status),'只在实测交回时登记操作');
+      requireThat(role!=='accept'||status!=='done','请由验收者用 submit_review 独立签回，不可代签');
+      requireThat(status!=='retained'||!prior?.obsolete,'上游成果或实测已变化，请重新派发，不能沿用旧回传');
+    }
     if(status==='retained'){
       requireThat(prior?.recheck&&raw.scope===undefined&&raw.dispatch===undefined,'仅可沿用待核对的原职责与回传');
       return {actor:prior.actor,role,status,evidence:text(raw.evidence,'不受本次变化影响的依据',800)};
@@ -112,11 +189,19 @@ export function handoffUpdates(p,record,team){
         '请为已登记但尚未派发的职责单独补充真实派发依据');
       return entry;
     }
-    if(record.plan.agreement&&['done','returned'].includes(status))
+    if((record.plan.agreement||staged)&&['done','returned'].includes(status))
       requireThat(dispatch,'派发尚未核实，请提供真实派发依据再登记回传');
-    return {...entry,evidence:text(raw.evidence,'回传依据或撤回原因',800)};
+    const evidence=text(raw.evidence,'回传依据或撤回原因',800);
+    if(staged&&['done','returned'].includes(status)){
+      const valid=record.plan.route?.steps.length||record.events.some(e=>e.transfer)?outcomeEvidence:usableEvidence;
+      requireThat(valid(evidence),'请提供可回查的实际结果');
+      if(role==='implement'&&status==='done')entry.artifact=text(raw.artifact,'实现成果位置及版本',500);
+      if(role==='test')entry.procedure=text(raw.procedure,'实测环境和操作',500);
+      if(entry.artifact||entry.procedure)requireThat(valid(entry.artifact||entry.procedure),'请具体说明版本位置或实测环境和操作');
+    }
+    return {...entry,evidence};
   });
-  if(record.plan.agreement){
+  if(record.plan.agreement||staged){
     const dispatched=new Map();
     for(const h of [...record.events.flatMap(e=>e.handoffs||[]),...handoffs]){
       if(!h.dispatch)continue;

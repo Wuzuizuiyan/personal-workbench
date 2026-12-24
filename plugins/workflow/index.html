@@ -33,6 +33,9 @@ details[open]>summary::after{transform:rotate(225deg) translate(-1px,-1px)}
 .row .label{font-size:13px;color:var(--muted)}.row.decision .label{color:var(--warn);font-weight:600}
 .question{padding:10px 14px;background:var(--amber);margin-top:12px;border-radius:var(--wb-r-sm,3px)}.question summary{color:var(--warn)}.question p{white-space:pre-wrap;margin:7px 0 0}
 .row.next .label{color:var(--brand);font-weight:600}
+.trail{display:flex;gap:6px 12px;flex-wrap:wrap;align-items:center;color:var(--muted);font-size:12px;margin:10px 0}
+.trail span{padding:2px 0}.trail .done{color:var(--ink)}
+.trail [aria-current]{background:var(--amber);color:var(--warn);padding:2px 9px;font-weight:600;border-radius:4px}
 .inner{padding:17px 22px 22px}.inner h3{margin:16px 0 6px}.inner h3:first-child{margin-top:0}
 dl{display:grid;grid-template-columns:5.5em minmax(0,1fr);gap:8px 12px}dd{white-space:pre-wrap}
 dd b{font-weight:600}ul,ol{padding-left:1.4em}li+li{margin-top:6px}li::marker{color:var(--brand)}
@@ -60,22 +63,25 @@ footer{margin:18px 0 0;color:var(--muted);font-size:12px}
   <p>在上方展开「查看权限与说明」，了解本机数据的读写范围。确认信任后点「核对并启用扩展」。你可以编辑默认流程、给项目指定规则，并在「工作进展」查看最近登记。</p>
   <p>此处仅显示使用说明，不能证明已接入。若旧版工作台不支持插件接口第 2 版，升级后让外部 AI 重新连接，再核对原执行。</p>
   <h3>交给外部 Agent</h3>
-  <div class="copy" tabindex="0">请先读工作台状态和今天的安排，再按插件说明核对本项目。行动前用 catalog 传 project_id 和原待办 work_id 核对接入。已有工作用 resume。新工作获准后才 begin 并注明 task_type。大需求或要求先对齐时用 stage=align，先审计划时加 plan_required=true。复述后停下，按用户实际授权推进。按 quality 在对应行动前用 checkpoint 留存方案和依据，再用 check。</div>
+  <div class="copy" tabindex="0">按工作台约定核对项目与待办。普通问答直接回复。用 catalog 传 project_id、goal 和已有的 work_id 查看 selection。已有执行用 resume，新工作获准才 begin。大需求用 stage=align，先审计划加 plan_required=true。按 quality 和 check 核对目标与授权。依 route.next 交回实际成果，换流程用 progress.switch_profile 留在原执行。开发先实现、再实测、最后独立验收。单人自查注明局限。</div>
 </section>
 <!-- workspace:end -->
 <details class="guide" open>
   <summary>这套流程怎样配合你工作</summary>
   <div class="inner">
     <h3>开工前先确定要交付什么</h3>
-    <p>一项可独立验收的成果对应一条待办。项目默认使用通用流程，也能按工作类型选择不同的验收问题。已经开始的工作保留当时的规则。</p>
+    <p>普通问答直接回复。需要交付时，优先沿用你指定的流程，其余按目标、风险和规模选择。小改动直接核对，草案完成推演即可交付，正式定稿还要记录你的选择。排查可以止于原因，修复后再回归。</p>
+    <p>同一项工作可以从排查转入设计，再转入开发。展开任务查看切换原因、沿用材料和当前步骤。已有目标、授权与历史记录保留，转入新阶段仍需相应成果。</p>
     <h3>先确认理解，再按授权推进</h3>
     <p>较大、跨模块、易误解或需要先对齐的工作，用 stage=align 开始。外部 AI 先复述动机、用法、验收结果和范围，停下等你确认。你要求先看计划时，加 plan_required=true。认可复述或计划后，只有明确授权才能继续。你可以在工作进展中回看确认依据。</p>
     <p>提问、探索、改动、派发和交付前，让客户端用 check 核对目标与阶段。能继续就少问。插件无法监看客户端的每次发言，也不会替你确认授权。</p>
     <div class="types"><!-- profiles:start -->
-      <div class="type"><b>通用</b><p>说明具体场景和可观察的成果。</p></div>
-      <div class="type"><b>软件开发</b><p>对照用户确认的完整目标，逐项核对实际结果、证据和缺口。</p></div>
-      <div class="type"><b>策划设计</b><p>按目标核对实际使用，区分设定、用户决定和推测。</p></div>
-      <div class="type"><b>调研分析</b><p>核实依据、适用边界和反例。</p></div>
+      <div class="type"><b>轻量执行</b><p>直接修改，核对实际结果。</p></div>
+      <div class="type"><b>软件开发</b><p>先交回实现，再派实测，最后独立验收。单人工作标明自查。</p></div>
+      <div class="type"><b>策划设计</b><p>比较方案，做小样，推演场景。按本人选择定稿。</p></div>
+      <div class="type"><b>调研分析</b><p>收集依据，核对反例后形成结论。</p></div>
+      <div class="type"><b>诊断排查</b><p>核对现象，提出假设，排除定位。获准修复后做回归。</p></div>
+      <div class="type"><b>通用</b><p>交付物暂时不明确时保留原始目标和约束。</p></div>
     <!-- profiles:end --></div>
     <h3>已有方法按需复用</h3>
     <p>先核对个人方法的来源和版本。「发起流程」保留本次输入和各步成果。组合执行可以暂停、等待本人决定，再从同一执行接续。只有明确修改设置，才会改变新工作采用的默认版本。</p>

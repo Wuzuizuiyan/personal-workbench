@@ -35,42 +35,51 @@ await withMcp(resolve(process.argv[2]),isolatedWorkspace('wb-collaboration-'),as
     {role:'implement',actor:'甲',scope:'保留工作分工',status:'assigned'},
     {role:'test',actor:'乙',scope:'测试重新读取',status:'assigned'},
     {role:'accept',actor:'丙',scope:'按原始目标验收',status:'assigned'},
-  ];
+  ].map(h=>({...h,dispatch:'独立回执 '+h.actor}));
   await assert.rejects(w.progress({...progress,handoffs:[{...assigned[0],actor}]}),/同名/);
-  await assert.rejects(w.progress({...progress,handoffs:[assigned[0],{...assigned[1],actor:'甲'}]}),/同一参与者/);
-  await w.progress({...progress,handoffs:assigned});
+  await assert.rejects(w.progress({...progress,handoffs:[assigned[0],assigned[0]]}),/同一参与者/);
+  await assert.rejects(w.progress({...progress,handoffs:assigned}),/阶段/);
+  await w.progress({...progress,handoffs:[assigned[0]]});
 
   // A fresh workflow receives only identity; no packet or plan is passed on.
   const next=open();
   const read=await next.resume(work);
   assert.equal(read.plan.goal,goal);
-  assert.deepEqual(read.collaboration.handoffs.map(h=>h.actor).sort(),['甲','乙','丙'].sort());
+  assert.deepEqual(read.collaboration.handoffs.map(h=>h.actor),['甲']);
+  assert.equal(read.can_finish,false);
   assert.deepEqual((await next.check(work)).collaboration,read.collaboration);
   const report={...progress,head:read.head,summary:'收齐实现和测试结论',next:'独立验收',
     evidence:['按工作编号重新读取，三方职责齐全']};
   const done=assigned.map(({role,actor},i)=>({role,actor,status:'done',
     evidence:['保存三项职责','读回角色及范围','接手者可追溯原目标与结果'][i]}));
+  done[0].artifact='分工说明 v1';
+  done[1].procedure='从新连接读取原执行';
   await assert.rejects(next.progress({...report,handoffs:[{...done[0],evidence:''}]}),/依据/);
-  const complete=await next.progress({...report,handoffs:done.slice(0,2)});
+  const built=await next.progress({...report,summary:'实现已交回',handoffs:[done[0]]});
+  await assert.rejects(next.progress({...report,head:built.head,handoffs:[assigned[2]]}),/测试/);
+  const trial=await next.progress({...report,head:built.head,summary:'派发测试',handoffs:[assigned[1]]});
+  const complete=await next.progress({...report,head:trial.head,handoffs:[done[1]]});
   const corrected=await next.progress({...report,head:complete.head,summary:'更新验收重点',
     correction:'验收时还需说明如何确认原目标',next:'只调整验收职责'});
   assert.ok(corrected.collaboration.handoffs.every(h=>h.recheck));
   const retained=done.slice(0,2).map(({role,actor})=>({role,actor,status:'retained',
     evidence:'验收说明变化，保存与读取逻辑及其测试不受影响'}));
-  const updated=await next.progress({...report,head:corrected.head,summary:'已保留实现与测试依据',
-    handoffs:[...retained,{...assigned[2],scope:'核对原始目标与接手续读'}]});
+  const keepBuild=await next.progress({...report,head:corrected.head,summary:'已保留实现依据',handoffs:[retained[0]]});
+  const keepTest=await next.progress({...report,head:keepBuild.head,summary:'已保留实测依据',handoffs:[retained[1]]});
+  const updated=await next.progress({...report,head:keepTest.head,summary:'按原目标独立验收',
+    handoffs:[{...assigned[2],scope:'核对原始目标与接手续读'}]});
   for(const entry of done.slice(0,2)){
     const kept=updated.collaboration.handoffs.find(h=>h.actor===entry.actor);
     assert.ok(!kept.recheck);
     assert.equal(kept.status,'done');
     assert.equal(kept.evidence,entry.evidence);
-    assert.equal(kept.revision,complete.revision);
+    assert.equal(kept.revision,entry.role==='implement'?built.revision:complete.revision);
     assert.equal(kept.retained.reason,retained.find(h=>h.actor===entry.actor).evidence);
   }
   const request=await next.request_review({...work,actor,head:updated.head,question:initial.acceptance});
   const verdict={...work,head:request.head,passed:true,findings:done[2].evidence};
   for(const {actor} of assigned.slice(0,2)){
-    await assert.rejects(next.submit_review({...verdict,actor}),/独立复核/);
+    await assert.rejects(next.submit_review({...verdict,actor}),/独立验收|独立复核/);
   }
   await next.submit_review({...verdict,actor:assigned[2].actor});
   const accepted=await open().resume(work);

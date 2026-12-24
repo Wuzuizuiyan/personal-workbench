@@ -1,14 +1,14 @@
 {
   "name": "workflow",
   "title": "工作流",
-  "version": "2.3.0",
+  "version": "2.5.0",
   "entry": "index.html",
-  "description": "供外部 Agent 核对目标、分工协作、接续阶段进展，按依据复核和交付。",
+  "description": "按交付物选择轻量执行、软件开发、策划设计、调研或诊断。保留目标与授权，按实际成果接续、复核和交付。",
   "extension": {
     "api": 2,
     "settings": true,
     "guide": "工作台协作.md",
-    "hint": "先读说明，用 list 找原工作。首次行动前用 catalog 传 project_id、work_id 核对接入。已有执行用 resume，新工作获准后才 begin，注明 task_type。大需求用 stage=align，先审计划加 plan_required=true。复述后停下，用 progress.gate 留据，未明确授权不得实施。按 quality 在对应行动前用 checkpoint 留下首版方案、证据与例外，再用 check 核对目标和权限。获准时优先分派不同子 Agent 实现、测试、验收。主会话用 progress 整合回传，不重复充分的检查。验收对照完整目标、实物、证据和缺口，自查或单一情景不能代表整体验收。",
+    "hint": "普通问答直接回复。先读说明，list 找原工作，catalog 传 project_id、goal 和已有 work_id 看 selection。已有执行 resume，新工作获准才 begin，注明 task_type。大需求用 stage=align，先审计划加 plan_required=true。复述后停下，progress.gate 留据。按 quality 用 checkpoint 和 check 核对目标与授权。依 route.next 用 progress.step 交回成果，换流程用 switch_profile。开发派发前 check 传 role，先交回实现再派实测，最后独立验收签回。无分工条件选 solo 并说明自查局限。",
     "module": "entry.mjs",
     "modules": [
       "entry.mjs",
@@ -83,10 +83,10 @@
         "write": false,
         "keywords": ["开工", "工作流", "接入", "执行记录"],
         "capability": {
-          "inputs": ["project_id", "work_id?"],
-          "outputs": ["connection", "version", "preference", "profiles"]
+          "inputs": ["project_id", "work_id?", "goal?", "profile?", "routing?", "task_type?", "collaboration?", "require_collaboration?"],
+          "outputs": ["connection", "selection", "version", "preference", "profiles"]
         },
-        "description": "首次行动前核对项目和原待办的接入情况。传 project_id，可附 work_id。只读返回 connection、默认流程、阶段与分工约定。"
+        "description": "只读核对项目和原待办的接入情况。传 project_id、goal 和已有 work_id。selection 给出是否接续、选型理由与步骤。可附 routing 或 profile。"
       },
       {
         "name": "list",
@@ -116,6 +116,7 @@
             "agreement",
             "last_operation",
             "current",
+            "route?",
             "quality?",
             "collaboration?",
             "head"
@@ -135,10 +136,10 @@
         "write": false,
         "keywords": ["授权", "阶段", "越界", "提问", "偏题"],
         "capability": {
-          "inputs": ["project_id", "work_id", "run_id?", "head?", "intent?", "action?", "deliverable?", "changes?", "can_continue?", "requested?", "on_topic?"],
-          "outputs": ["allowed", "reasons", "stage_checked", "agreement", "head", "violations"]
+          "inputs": ["project_id", "work_id", "run_id?", "head?", "intent?", "role?", "action?", "deliverable?", "changes?", "can_continue?", "requested?", "on_topic?", "step?", "switch_profile?"],
+          "outputs": ["allowed", "reasons", "stage_checked", "agreement", "head", "violations", "route?", "proposed_route?"]
         },
-        "description": "行动前核对阶段、方向和相对路径。传 intent、action、deliverable 和最新 head。提问附 can_continue，探索附 requested。查看 allowed 和 reasons。"
+        "description": "行动前核对阶段、方向和相对路径。传 intent、action、deliverable 和最新 head。派发附 role，提问附 can_continue，探索附 requested。查看 allowed 和 reasons。"
       },
       {
         "name": "view",
@@ -158,10 +159,12 @@
             "work_id",
             "actor",
             "goal",
-            "why",
-            "acceptance",
+            "why?",
+            "acceptance?",
+            "profile?",
+            "routing?",
             "task_type?",
-            "authorization",
+            "authorization?",
             "stage?",
             "plan_required?",
             "restatement?",
@@ -170,26 +173,27 @@
             "plan_approval?",
             "collaboration?",
             "require_collaboration?",
-            "next"
+            "next?"
           ],
           "outputs": [
             "run_id",
+            "route?",
             "head"
           ],
           "scope": "本机项目的未完成任务"
         },
         "write": true,
-        "description": "在已有待办登记目标。按实际工作传 task_type。明确准备发布用 release。读 quality 核对经验。大需求或先对齐传 stage=align，先审计划传 plan_required=true。明确要求多人协作时用 auto 和 require_collaboration=true 或所需角色列表。"
+        "description": "在原待办登记目标。按 catalog 同参选型，除 quick 外附 why、acceptance、next。读 quality 核对经验。大需求传 stage=align，先审计划加 plan_required=true。要求多人协作用 auto 和 require_collaboration，无分工条件用 solo。"
       },
       {
         "name": "progress",
         "keywords": ["分工", "子任务", "子 Agent", "交接", "回传", "测试", "验收"],
         "capability": {
-          "inputs": ["project_id", "work_id", "run_id?", "actor", "head", "summary", "alignment", "next", "gate?", "correction?", "correction_scope?", "action?", "intent?", "publication_source?", "deliverable?", "handoffs?", "paused?", "changes?", "evidence?"],
-          "outputs": ["head", "agreement", "current", "collaboration?", "can_finish", "delivery_issues"]
+          "inputs": ["project_id", "work_id", "run_id?", "actor", "head", "summary?", "alignment?", "next?", "step?", "switch_profile?", "gate?", "correction?", "correction_scope?", "action?", "intent?", "publication_source?", "deliverable?", "handoffs?", "paused?", "changes?", "evidence?"],
+          "outputs": ["head", "agreement", "current", "route?", "collaboration?", "can_finish", "delivery_issues"]
         },
         "write": true,
-        "description": "登记进展、纠正或阻塞。用 gate 单独记录复述、确认、计划及授权。获准后用 handoffs 汇总分工与回传。实际发布用 intent=publish，附本次 publication_source 和 evidence。需要最新 head。"
+        "description": "带最新 head。用 step、summary、evidence 交回当前成果，单独用 switch_profile 换流程或 gate 记授权。开发 handoffs 分阶段登记，实现附 artifact，实测附 procedure，均附 evidence。验收者用 submit_review 签回。发布须附本次 publication_source 和 evidence。"
       },
       {
         "name": "ask",
@@ -415,9 +419,9 @@
     ],
     "storage_version": 1,
     "imports": [
-      {"plugin_id":"retrospective","version":"1.1.0","action":"match","write":false},
-      {"plugin_id":"retrospective","version":"1.1.0","action":"observation","write":false},
-      {"plugin_id":"retrospective","version":"1.1.0","action":"observe_run","write":true}
+      {"plugin_id":"retrospective","version":"1.1.1","action":"match","write":false},
+      {"plugin_id":"retrospective","version":"1.1.1","action":"observation","write":false},
+      {"plugin_id":"retrospective","version":"1.1.1","action":"observe_run","write":true}
     ],
     "controls": [
       {

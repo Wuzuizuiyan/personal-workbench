@@ -54,12 +54,12 @@ export function deliveryChangedAt(events){
   }
   return revision;
 }
-const changed=e=>e.correction||e.kind==='ruling'&&e.choice==='adopt';
+const changed=e=>e.transfer||e.correction||e.kind==='ruling'&&e.choice==='adopt';
 const endOf=e=>e.kind==='finish'||e.kind==='stop';
 const selected=(q,intent)=>q.checkpoints.findLast(c=>c.intent===intent);
 const snapshot=record=>record.events.find(e=>e.recovered)?.recovered||record.plan.quality;
 
-function deliveryRows(events,plan){
+export function deliveryRows(events,plan){
   const scope=plan.deliverables||[plan.acceptance],since=events.findLastIndex(changed);
   return scope.map(item=>{
     const index=events.findLastIndex((e,i)=>i>since&&['progress','pause'].includes(e.kind)&&
@@ -243,6 +243,10 @@ export function actionEvidence(view,motion,proofs){
 }
 
 export const usableEvidence=s=>!!s&&!s.trimStart().startsWith('wbq1:');
+// These exact placeholders describe a status only. This is a minimal
+// completeness check, not verification of the supplied facts or identity.
+export const outcomeEvidence=s=>usableEvidence(s)&&
+  !/^(?:(?:已|全部|全都)?(?:测试|自测|实测|复测|验收|检查|复核|验证)?(?:已)?(?:通过|完成|成功|完毕|合格|正常|无误|没问题|无问题|符合预期)|同上|见上|略|无|待补|ok|pass(?:ed)?|done|n\/?a|todo|[.。…—-]+)[。.!！]*$/i.test(s.replace(/\s+/g,''));
 export function deliveryEvidence(view,record){
   if(!view.quality?.items.length)return {};
   const plan=view.effective||record.plan;

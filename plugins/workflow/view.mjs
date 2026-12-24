@@ -1,6 +1,7 @@
 // The desktop view is inert HTML. It neither executes task text nor follows links.
 import {roles,statuses} from './collaboration.mjs';
 import {intents} from './quality.mjs';
+import {stepsFor} from './rules.mjs';
 const entities={'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 function esc(v,limit=600) {
   const s=String(v??'');
@@ -126,6 +127,8 @@ function teamInfo(team) {
     esc(h.actor,80)+' · '+esc(statuses[h.status])+(h.recheck?' · 需重新核对':'')+
     (h.status==='withdrawn'?'':h.verification==='reported'?' · 客户端已报送依据':' · 未核实')+
     '<br>'+esc(h.scope,180)+(h.dispatch?'<br>派发　'+esc(h.dispatch,220):'<br>派发依据未登记')+
+    (h.artifact?'<br>实现成果　'+esc(h.artifact,240):'')+
+    (h.procedure?'<br>实测操作　'+esc(h.procedure,240):'')+
     (h.evidence?'<br>'+(h.status==='withdrawn'?'撤回原因':'回传')+'　'+esc(h.evidence,240):'')+
     (h.retained?'<br>沿用依据　'+esc(h.retained.reason,220):'')+'</dd>').join('');
   return field('发起协调',coordinator)+requirements+entries+
@@ -158,6 +161,32 @@ function agreementInfo(a){
     field('此前确认',a.previous?.confirmation);
 }
 
+const targetNames={draft:'草案',final:'正式定稿',cause:'查明原因',repair:'修复并回归'};
+function routeLine(route){
+  if(!route?.steps.length)return '';
+  const label=targetNames[route.target]||route.name;
+  return '<div class="trail" aria-label="'+esc(label)+'">'+route.steps.map((step,i)=>{
+    const done=route.completed[i],current=route.next?.id===step.id;
+    return '<span'+(done?' class="done"':current?' aria-current="step"':'')+'>'+
+      (done?'✓ ':current?'待做 · ':'')+esc(step.name)+'</span>';
+  }).join('')+'</div>';
+}
+function routeInfo(route){
+  if(!route)return '';
+  const target=targetNames[route.target];
+  const steps=route.completed.map((s,i)=>'<p><b>'+esc(route.steps[i].name)+'</b>　'+esc(s.summary,240)+
+    '<br><small>'+esc(s.actor)+' · 记录 '+esc(s.revision)+(s.source?' · '+esc(s.source,240):'')+'</small>'+
+    (s.evidence?.length?'<br>'+esc(s.evidence.join(' · '),360):'')+'</p>').join('');
+  const history=route.transfers.slice(-5).map(t=>'<p><b>转入'+esc(t.name)+
+    (t.target?' · '+esc(targetNames[t.target]):'')+'</b>　'+esc(t.reason,200)+'<br>沿用　'+esc(t.carry,400)+
+    (t.source?'<br>依据　'+esc(t.source,280):'')+'<br><small>记录 '+esc(t.revision)+
+    (t.retained?' · 延续 '+esc(t.retained)+' 步':'')+'</small></p>').join('');
+  return '<details class="common"><summary>流程选择与依据'+(target?' · '+esc(target):'')+
+    (route.transfers.length?' · 已切换 '+route.transfers.length+' 次':'')+'</summary><div class="inner">'+
+    '<p>'+esc(route.name)+'　'+esc(route.reason)+'</p>'+history+
+    (route.transfers.length>5?'<p>这里只显示最近五次切换，可从原执行回看全部记录。</p>':'')+steps+'</div></details>';
+}
+
 function card(row) {
   const done=row.state==='已交付', pending=row.pending||[], d=row.detail;
   const state=row.state==='进行中'&&pending.length?'待决定':row.state;
@@ -169,6 +198,7 @@ function card(row) {
   const people=d?.collaboration?.handoffs.filter(h=>h.status!=='withdrawn')||[];
   const missing=d?.collaboration?.missing_roles||[];
   const summary=heading+'<div class="line"><strong>'+esc(row.title,150)+'</strong><span class="badge '+tone+'">'+esc(state)+'</span></div>'+
+    routeLine(d?.route)+
     (d&&state!==d.agreement?.label?line('授权',d.agreement?.label||'未登记确认阶段，按原约定核对'):'')+
     line('目标',row.goal||'待核对')+line(done?'交付':'进展',row.latest||'记录无法解析')+
     (people.length?line('分工',people.map(h=>roles[h.role]+' '+h.actor+' · '+statuses[h.status]+
@@ -179,7 +209,7 @@ function card(row) {
   let body='';
   if(d) {
     const entry=row.connection;
-    body=qualityInfo(d.quality,d.retrospective)+'<dl>'+field('工作流接入',entry&&[entry.label,entry.run_version,
+    body=routeInfo(d.route)+qualityInfo(d.quality,d.retrospective)+'<dl>'+field('工作流接入',entry&&[entry.label,entry.run_version,
       entry.started_at&&'开工 '+timestamp(entry.started_at),entry.revision&&'执行记录第 '+entry.revision+' 版'].filter(Boolean).join(' · '))+
       field('原始目标',row.original_goal||row.goal)+field('动机',d.why)+fields('确认边界',d.boundaries)+
       agreementInfo(d.agreement)+field(d.agreement?'开工约定':'原授权',d.agreement?d.original_authorization:d.authorization)+
@@ -248,7 +278,7 @@ export function render(template,flows,rows,clients) {
   const history=done.length?'<details class="history"><summary>已结束的执行　'+done.length+' 项</summary>'+
     section(done.slice(0,8),28000)+(done.length>8?'<p class="sub">显示最近 8 项。其余可在已完成待办中查阅。</p>':'')+'</details>':'';
   const profiles=flows.profiles.map(p=>'<div class="type"><b>'+esc(p.name)+'</b><p>'+esc(p.focus)+'</p>'+
-    '<details><summary>验收问题</summary>'+bullets(p.checks)+'</details></div>').join('');
+    '<details><summary>步骤与交付要求</summary>'+bullets([...stepsFor(p.id).map(s=>s.name+' · '+s.help),...p.checks])+'</details></div>').join('');
   return template.replace('<details class="guide" open>','<details class="guide">')
     .replace(/<!-- profiles:start -->[\s\S]*?<!-- profiles:end -->/,()=>profiles)
     .replace('<!-- checks -->',()=>'<details class="common"><summary>共同步骤 · '+esc(flows.version)+'</summary>'+bullets(flows.common)+'</details>')

@@ -1,8 +1,8 @@
 import {acceptanceBasis} from './assessment.mjs';
-import {deliveryChangedAt,lastAction} from './quality.mjs';
+import {deliveryChangedAt,deliveryRows,lastAction,outcomeEvidence} from './quality.mjs';
 // Project-bound views are rebuilt from the workbench on every read.
 import {closing,decisionLimits} from './decision-followup.mjs';
-import {direction} from './direction.mjs';
+import {direction,routeState} from './direction.mjs';
 import {collaboration,collaborationNotices} from './collaboration.mjs';
 import {agreementOf,awaitsUser,deliveryIssues} from './agreement.mjs';
 import {outside,digest, requireThat, strings, text, unique, keys} from './record.mjs';
@@ -134,14 +134,15 @@ export async function packet(todo,record,refs,history=false) {
     current.state='已暂停';
     current.next='只继续讨论。重新获准实施后，单独登记恢复依据';
   }
-  const request=events.findLast(e=>e.kind==='request');
-  const review=events.findLast(e=>e.kind==='return'||e.kind==='pass');
+  const start=events.findLastIndex(e=>e.transfer);
+  const request=events.findLast((e,i)=>i>start&&e.kind==='request');
+  const review=events.findLast((e,i)=>i>start&&(e.kind==='return'||e.kind==='pass'));
   const basis=await digest(refs);
   const stale=['pass','request'].includes(last.kind)&&(basis!==last.basis||
     request&&deliveryChangedAt(events)>events.lastIndexOf(request)+1);
   const reviewPending=request&&!['finish','stop'].includes(last.kind)&&(stale||last.kind!=='pass');
   const delivery_issues=deliveryIssues(agreement,team,current,reviewPending);
-  if(!agreement&&reviewPending&&(plan.quality?.items.length||events.some(e=>e.recovered)))
+  if(!agreement&&!team?.sequence?.active&&reviewPending&&(plan.quality?.items.length||events.some(e=>e.recovered||e.transfer)||plan.route?.steps.length))
     delivery_issues.push('已发起的复核尚未通过或依据已失效，请先取得针对当前成果的复核');
   for(const limit of decision_limits)delivery_issues.push((limit.unconfirmed?'待核对已决定的行动 · ':'交付依赖未决定 · ')+limit.title);
   if(discussion_only)delivery_issues.push('按用户决定只继续讨论');
@@ -149,6 +150,25 @@ export async function packet(todo,record,refs,history=false) {
     delivery_issues.unshift('待办已勾选完成，执行尚未交付。请核实实际成果，不能据此认定已验收。');
   const blockers=[];
   const change=record.run||agreement?direction(record,refs):null;
+  const effective=change?.effective||plan;
+  const route=routeState(record,effective,team);
+  const ended=['finish','stop'].includes(last.kind);
+  if(route?.steps.length&&!ended){
+    if(route.next?.id==='decide'&&current.state==='进行中'&&!decision_limits.length&&(!agreement||agreement.stage==='implement')){
+      current.state='待本人选择';
+      current.next='请本人选定方案，再保留实际答复或决定位置';
+    }
+    if(route.next)delivery_issues.push('工作流尚待完成 · '+route.next.name+' · '+route.next.help);
+    else if(effective.checks.some((_,i)=>!outcomeEvidence(current.evidence[i])))
+      delivery_issues.push('请按当前流程的交付问题逐项提供可回查的依据');
+    if(effective.deliverables.length>1){
+      route.missing_deliverables=deliveryRows(events,effective).flatMap((row,i)=>
+        effective.checks.some((_,j)=>!outcomeEvidence(row.evidence[j]))?[i+1]:[]);
+      if(route.missing_deliverables.length)
+        delivery_issues.push('缺少逐项交付依据 · 第 '+route.missing_deliverables.join('、')+' 项');
+    }
+    if(current.state==='已暂停'&&!agreement)delivery_issues.push('请先核对并恢复暂停的工作');
+  }
   if(agreement){
     change.effective.agreement=agreement;
     change.effective.authorization=agreement.label;
@@ -181,7 +201,7 @@ export async function packet(todo,record,refs,history=false) {
     if(!opening&&todo.status!=='doing') blockers.push('工作台待办状态为 '+todo.status+'，请人工核对实际进度');
     if(current.state==='已暂停')blockers.push('这项工作已暂停，请先重新核对目标');
     if(current.assumptions.length)blockers.push('还有未验证的假设');
-    if(current.evidence.length!==plan.checks.length)blockers.push('请按验收问题逐项给出证据');
+    if(current.evidence.length!==effective.checks.length)blockers.push('请按验收问题逐项给出证据');
     const extra=outside(plan,current.changes);
     if(extra.length) blockers.push('核对范围外的改动 · '+extra.join('、'));
     if(plan.allowed_paths?.length&&!current.changes.length)blockers.push('请列明本次实际改动路径');
@@ -217,10 +237,10 @@ export async function packet(todo,record,refs,history=false) {
     project_id:todo.project_id,work_id:todo.id,title:todo.title,head:await digest(record.run?[todo,refs,record.run.run_id,record.run.revision]:[todo,refs]),
     ...(record.run?{run_id:record.run.run_id,revision:record.run.revision,...change}:{}),
     plan,decided,pending,current,related:refs,blockers,agreement,last_operation,delivery_issues,
-    ...(team?{collaboration:team}:{}),
+    ...(team?{collaboration:team}:{}),...(route?{route}:{}),
     notices:last.kind==='finish'?(last.notices||[]):blockers,
     ready:!blockers.length,can_finish:!delivery_issues.length&&!['finish','stop'].includes(last.kind)&&todo.status==='doing',
-    review:reviewInfo,acceptance_basis:acceptanceBasis(record,team,reviewInfo,current),
+    review:reviewInfo,acceptance_basis:acceptanceBasis({...record,plan:effective},team,reviewInfo,current),
     task_status:todo.status,original_note:record.original,
     ...(history?{history:events}:{}),
   };

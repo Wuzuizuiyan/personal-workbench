@@ -152,24 +152,50 @@ await session('required-roles',async ctx=>{
   const record=(v,...handoffs)=>plugin('progress',progress(v,{deliverable:1,evidence:['按原文核对各自的交回依据'],handoffs}));
   const request=v=>plugin('request_review',{...at(v),question:'可否按说明接手'});
   const pass=(v,actor)=>plugin('submit_review',{...at(v),actor,passed:true,findings:'核对说明中的交接入口通过'});
-  await assert.rejects(record(start,assign('甲','implement','同一回执'),assign('乙','test','同一回执')),/派发/);
-  const assigned=await record(start,assign('甲','implement','模拟派发甲'),assign('乙','test','模拟派发乙'),assign('丙','accept'));
-  await assert.rejects(record(assigned,{role:'accept',actor:'丙',status:'dispatched',dispatch:'模拟派发甲'}),/派发/);
-  const partial=await record(assigned,{role:'implement',actor:'甲',status:'done',evidence:'已整合交接资料'},
-    {role:'test',actor:'乙',status:'withdrawn',evidence:'试用环境不可用，换人'});
+  const build=assign('甲','implement','模拟派发甲'),test=assign('乙','test','模拟派发乙'),accept=assign('丙','accept');
+  const made={role:'implement',actor:'甲',status:'done',artifact:'交接手册 v1',evidence:'已整合交接资料'};
+  const checked={role:'test',actor:'丁',status:'done',procedure:'新成员按手册查工作',evidence:'按说明独立找到工作'};
+  const canDispatch=async(v,role)=>(await plugin('check',{project_id,work_id:task.id,head:v.head,
+    intent:'dispatch',role,action:'分工',deliverable:1})).allowed;
+  const before=ctx.writes.length;
+  await assert.rejects(record(start,build,test,accept),/派发|阶段/);
+  await assert.rejects(record(start,test),/实现/);
+  await assert.rejects(request(start),/实现|测试/);
+  assert.equal(await canDispatch(start,'implement'),true);
+  assert.equal(await canDispatch(start,'test'),false);
+  assert.equal(ctx.writes.length,before);
+  const assigned=await record(start,build);
+  await assert.rejects(record(assigned,made,test),/阶段|派发/);
+  await assert.rejects(record(assigned,{...made,artifact:''}),/成果/);
+  const partial=await record(assigned,made);
   assert.deepEqual(partial.collaboration.missing_roles.toSorted(),['accept','test']);
   await cannotDeliver(ctx,partial);
-  const pending=await request(partial);
-  await assert.rejects(pass(pending,'丙'),/派发/);
-  const opinion=await pass(pending,'外部复核人');
-  assert.equal(opinion.review.response.actor,'外部复核人');
-  assert.deepEqual(opinion.collaboration.missing_roles.toSorted(),['accept','test']);
-  await cannotDeliver(ctx,opinion);
-  const backfill=await record(opinion,assign('丁','test','模拟派发丁'),
-    {role:'accept',actor:'丙',status:'dispatched',dispatch:'模拟派发丙'});
-  const reported=await record(backfill,{role:'test',actor:'丁',status:'done',evidence:'按说明独立找到工作'});
+  assert.equal(await canDispatch(partial,'test'),true);
+  assert.equal(await canDispatch(partial,'accept'),false);
+  await assert.rejects(request(partial),/测试/);
+  await assert.rejects(record(partial,accept),/测试/);
+  await assert.rejects(record(partial,{...test,dispatch:build.dispatch}),/派发/);
+  const trial=await record(partial,test);
+  const withdrawn=await record(trial,{role:'test',actor:'乙',status:'withdrawn',evidence:'试用环境不可用，换人'});
+  await cannotDeliver(ctx,withdrawn);
+  const backfill=await record(withdrawn,assign('丁','test','模拟派发丁'));
+  await assert.rejects(record(backfill,{...checked,procedure:undefined}),/实测/);
+  await assert.rejects(record(backfill,checked,accept),/阶段|派发/);
+  const reported=await record(backfill,checked);
   assert.deepEqual(reported.collaboration.missing_roles,['accept']);
-  const accepted=await pass(await request(reported),'丙');
+  assert.equal(await canDispatch(reported,'accept'),true);
+  const reserved=await record(reported,accept);
+  await assert.rejects(request(reserved),/派发/);
+  const incomplete=await plugin('progress',progress(reserved,{deliverable:1,
+    handoffs:[{role:'accept',actor:'丙',status:'dispatched',dispatch:'模拟派发丙'}]}));
+  const missing=await request(incomplete);
+  await assert.rejects(pass(missing,'丙'),/证据/);
+  const review=await plugin('progress',progress(missing,{deliverable:1,evidence:['新成员按交接手册 v1 独立找到工作，见丁的回传']}));
+  await assert.rejects(record(review,{role:'accept',actor:'丙',status:'done',evidence:'同意'}),/submit_review/);
+  const pending=await request(review);
+  await assert.rejects(pass(pending,'外部复核人'),/派发/);
+  await assert.rejects(pass(pending,actor),/独立|派发/);
+  const accepted=await pass(pending,'丙');
   assert.deepEqual(accepted.collaboration.missing_roles,[]);
   assert.equal(accepted.collaboration.handoffs.filter(h=>h.verification==='reported').length,3);
   assert.equal((await plugin('finish',{...at(accepted),result:'三方已交回'})).audit.delivered,true);
@@ -185,19 +211,39 @@ await session('changed-after-acceptance',async ctx=>{
   const roles=[{role:'test',actor:'测试者'},{role:'accept',actor:'验收者'}];
   const move=(v,changes,handoffs)=>plugin('progress',progress(v,{deliverable:1,evidence:['核对交接入口'],changes,handoffs}));
   const original=['team/entry.js'];
-  const assigned=await move(start,original,roles.map(r=>({...r,status:'assigned',scope:'验证交接入口',dispatch:'模拟派发 '+r.role})));
-  const done=roles.map(r=>({...r,status:'done',evidence:'独立核对原交接入口 '+r.role}));
-  const tested=await move(assigned,original,[done[0]]);
-  const ok=await move(tested,original,[done[1]]);
+  const [trial,review]=roles.map(r=>({...r,status:'assigned',scope:'验证交接入口',dispatch:'模拟派发 '+r.role}));
+  const done={...roles[0],status:'done',procedure:'隔离账户查看任务',evidence:'独立核对交接入口'};
+  const build=(v,changes,version)=>plugin('progress',progress(v,{deliverable:1,intent:'implement',
+    changes,evidence:['主会话实现，交接入口 '+version]}));
+  const sign=async(v,passed)=>{
+    const request=await plugin('request_review',{...at(v),question:'对照原目标核查交接入口'});
+    return plugin('submit_review',{...at(request),actor:review.actor,passed,
+      findings:passed?'入口与手册一致':'手册漏写了入口'});
+  };
+  const built=await build(start,original,'v1');
+  const assigned=await move(built,original,[trial]);
+  const tested=await move(assigned,original,[done]);
+  const ok=await sign(await move(tested,original,[review]),true);
   assert.equal(ok.can_finish,true);
   const changed=[...original,'team/help.md'];
-  const revised=await move(ok,changed);
+  const revised=await build(ok,changed,'v2');
   assert.ok(revised.collaboration.handoffs.every(h=>h.recheck&&h.verification==='unverified'));
   await cannotDeliver(ctx,revised);
-  const retained=await move(revised,changed,roles.map(r=>({...r,status:'retained',evidence:'仅补了帮助文档，入口没有变化'})));
-  assert.equal(retained.can_finish,true);
-  assert.ok(retained.collaboration.handoffs.every(h=>h.verification==='reported'&&h.retained.reason.includes('文档')));
-  console.log('通过 · 新改动会使已回传的测试与验收待复查，说明无影响后可继续沿用');
+  await assert.rejects(move(revised,changed,[{...roles[0],status:'retained',evidence:'仅改了文档'}]),/沿用/);
+  await assert.rejects(move(revised,changed,[review]),/测试/);
+  const retry=await move(revised,changed,[trial]);
+  const late=await build(retry,changed,'v3');
+  await assert.rejects(move(late,changed,[done]),/重新分工/);
+  const rechecked=await move(await move(late,changed,[trial]),changed,[done]);
+  const rejected=await sign(await move(rechecked,changed,[review]),false);
+  await cannotDeliver(ctx,rejected);
+  const fixed=await build(rejected,changed,'v4');
+  await assert.rejects(move(fixed,changed,[review]),/测试/);
+  const passed=await move(await move(fixed,changed,[trial]),changed,[done]);
+  const approved=await sign(await move(passed,changed,[review]),true);
+  assert.equal(approved.can_finish,true);
+  assert.equal(approved.acceptance_basis.state,'reviewed');
+  console.log('通过 · 新成果使旧结论与在途回传失效，同路径返工后复测并重新签回');
 });
 
 // Seed a 2.1 run using the public host format. Do not ask the new begin()

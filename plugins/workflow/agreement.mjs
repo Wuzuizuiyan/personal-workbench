@@ -2,7 +2,7 @@
 // revision protects the sequence, not the authenticity of those statements.
 import {keys,requireThat,text} from './record.mjs';
 import {executionLimit} from './decision-followup.mjs';
-import {roles} from './collaboration.mjs';
+import {dispatchIssue,roles} from './collaboration.mjs';
 import {intents} from './quality.mjs';
 
 export const agreementFields=['stage','plan_required','restatement','confirmation','plan','plan_approval'];
@@ -14,7 +14,7 @@ export const agreementGuide={
   when:'较大、跨模块、易误解或用户要求先对齐时，必须用 stage=align。用户要求先看计划时同时传 plan_required=true。',
   stages,progress:'用 progress.gate 依次登记 restate、confirm、submit_plan、approve_plan。推进需有用户依据及明确的 allow。已确认部分不重复询问。',
   check:'提问、探索、改动、派发或交付前用 check 提交 head、intent、action、deliverable。allowed 只核对已登记事实，外部权限仍由客户端核实。',
-  collaboration:'用户明确要求独立分工时，选择 auto 并传 require_collaboration=true 或所需角色列表。每个参与者单独登记派发依据与回传。',
+  collaboration:'明确要求独立分工时用 auto 和 require_collaboration=true 或所需角色列表。派发前用 check 传 role。先实现交回，再实测，最后派验收者独立签回。',
 };
 const waiting=['confirm','confirmed','review','approved'];
 export const awaitsUser=a=>waiting.includes(a?.stage);
@@ -145,9 +145,9 @@ export function progressRules(p,view,motion,violations){
 }
 
 export function deliveryIssues(a,team,current,reviewPending){
-  if(!a)return [];
+  if(!a&&!team?.sequence?.active)return [];
   const issues=[];
-  if(a.stage!=='implement')issues.push(a.label+'，尚未获准实施或交付');
+  if(a&&a.stage!=='implement')issues.push(a.label+'，尚未获准实施或交付');
   if(current.state==='已暂停')issues.push('当前工作已暂停，请核对后恢复');
   if(reviewPending)issues.push('已发起的复核尚未通过或依据已失效，请先取得针对当前成果的复核');
   if(team?.missing_roles?.length)issues.push('独立分工缺少有效回传 · '+team.missing_roles.map(role=>roles[role]).join('、'));
@@ -179,6 +179,10 @@ export function preflight(p,view,motion,violations){
     if(intent==='question'&&p.can_continue!==false)reasons.push('能继续完成时不要追问，仅询问影响当前工作的必要问题');
     if(intent==='explore'&&p.requested!==true)reasons.push('用户未明确要求发散，请停止无关探索');
     if(intent==='dispatch'&&view.collaboration?.mode!=='auto')reasons.push('本次未选择协作分工');
+    if(intent==='dispatch'){
+      const issue=dispatchIssue(view.collaboration,p.role??p.handoffs?.[0]?.role);
+      if(issue)reasons.push(issue);
+    }
     if(['question','explore','restate'].includes(intent)&&p.changes?.length)reasons.push('讨论或复述不能同时提交改动');
     if(intent==='publish'&&!(typeof p.publication_source==='string'&&p.publication_source.trim()))
       reasons.push('请提供用户本次明确允许发布的依据 publication_source，既往经验不授予发布权限');

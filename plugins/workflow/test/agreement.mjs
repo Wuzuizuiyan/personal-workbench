@@ -130,11 +130,15 @@ await session('plan-review',async ctx=>{
   await check(started,'implement','缺少版本依据',false,{head:undefined});
   await check(started,'implement','继续使用过期状态',false,{head:v.head});
   await check(started,'implement','实现认领入口',true);
-  await check(started,'dispatch','委托独立测试',true);
+  await check(started,'dispatch','没有成果不能委托测试',false,{role:'test'});
   await check(started,'write','修改范围外的项目',false,{changes:['team-old/index.js']});
   await check(started,'write','未约定的交付',false,{deliverable:2});
   await rejected('progress',move(started,'越界变更',{changes:['team-old/index.js']}),/范围|越界/);
-  const assigned=await plugin('progress',move(started,'仅登记测试职责',{handoffs:[assignment]}));
+  await rejected('progress',move(started,'提前登记测试职责',{handoffs:[assignment]}),/实现/);
+  const built=await plugin('progress',move(started,'主会话实现完成，单独委托实测',{
+    intent:'implement',changes:['team/index.js'],evidence:['试用版 1，入口 team/index.js']}));
+  await check(built,'dispatch','委托独立测试',true,{role:'test'});
+  const assigned=await plugin('progress',move(built,'仅登记测试职责',{handoffs:[assignment]}));
   assert.equal(assigned.collaboration.handoffs[0].verification,'unverified');
   await check(assigned,'deliver','把登记分工当成已测试',false);
   await rejected('finish',{...at(assigned),result},/核实|分工|回传/);
@@ -157,7 +161,7 @@ await session('delivery',async ctx=>{
   assert.equal(v.agreement.authorization_source,authorization);
   assert.equal(v.collaboration.handoffs[0].dispatch,dispatch);
   const done=await plugin('progress',move(v,'核对试用结果',{changes:['team/index.js'],evidence:[evidence],
-    handoffs:[{actor:assignment.actor,role:'test',status:'done',evidence}]}));
+    handoffs:[{actor:assignment.actor,role:'test',status:'done',procedure:'试用版 1，新成员认领工作',evidence}]}));
   const entry=done.collaboration.handoffs[0];
   assert.equal(entry.verification,'reported');
   assert.equal(entry.dispatch,dispatch);

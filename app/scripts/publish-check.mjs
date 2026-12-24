@@ -125,6 +125,8 @@ const approvedAdditions = [
   'plugins/workflow/test/doctor.test.mjs',
   'plugins/workflow/test/isolated.mjs',
   'plugins/workflow/test/run-client.mjs',
+  'plugins/workflow/test/routing.mjs',
+  'plugins/workflow/test/routing.test.mjs',
   // 0.6.0 受复核的工作空间、执行接续、能力发现和插件数据模块。
   'app/src-tauri/src/commands/workspace.rs',
   'app/src-tauri/src/mcp/extensions/contract.rs',
