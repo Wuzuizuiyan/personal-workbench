@@ -2,8 +2,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {active,configure} from '../options.mjs';
-import {setting,selectRoute,stepsFor} from '../rules.mjs';
-import {routeState,stepUpdate,transferUpdate} from '../direction.mjs';
+import {coverageProof,revisedSections,sectionRange} from '../agreement.mjs';
+import {setting,selectRoute,stepsFor,workScope} from '../rules.mjs';
+import {bindSolo,correctedRoute,routeState,stepUpdate,transferUpdate} from '../direction.mjs';
 
 const file=name=>readFileSync(new URL('../'+name,import.meta.url),'utf8');
 const assets={'flows.json':file('flows.json')};
@@ -11,6 +12,192 @@ const flows=active(assets);
 const pref=setting(flows);
 const select=(goal,options={},prefs=pref,data={})=>selectRoute(flows,prefs,data,{goal,project_id:'A',...options});
 const ids=r=>r.steps.map(s=>s.id);
+
+test('增补累积到本轮确认，明确缩减后不再带回无关的旧章节',()=>{
+  const before={first:7,last:8};
+  const pending=[{task_stamp:{},correction:'保留原范围并增加待办新增章节',sections:{first:2,last:4}}];
+  const union={first:2,last:8,numbers:[2,3,4,7,8]};
+  assert.deepEqual(revisedSections(before,pending,['保留完整覆盖第7至8节，新增范围以待办为准']),union);
+  assert.deepEqual(revisedSections(before,pending,['仅新增第2至4节，原要求不变']),union);
+  assert.deepEqual(revisedSections(before,pending,['原本只做第7至8节，现在增加第2至4节']),union);
+  assert.deepEqual(revisedSections(before,[],['新增第2节，再新增第4节']),{first:2,last:8,numbers:[2,4,7,8]});
+  assert.deepEqual(revisedSections(before,pending,['不能只保留第3节']),union);
+  assert.deepEqual(revisedSections(before,pending,['更正前完整覆盖第7至8节，改为第2至4节']),{first:2,last:4});
+  const both=[...pending,{task_stamp:{},correction:'追加第5至6节',sections:{first:5,last:6}}];
+  assert.deepEqual(revisedSections(before,both,[]),{first:2,last:8});
+  const narrowed=revisedSections(before,both,['这次只保留第3节']);
+  assert.deepEqual(narrowed,{first:3,last:3});
+  assert.deepEqual(revisedSections(narrowed,[...both,{gate:{type:'confirm'}},{task_stamp:{},correction:'补充来源'}],[]),narrowed);
+});
+
+test('验收、清单、确认范围和待办正文共同约束交付，分段范围不能只交第一段',()=>{
+  const task={title:'制作写作 Skill',note:'完整覆盖第7至8节'};
+  const brief=workScope({goal:task.title,deliverables:['第2至4节完整覆盖'],
+    acceptance:'逐项覆盖第1至2节',restatement:{scope:'完整核对第8至9节',outcome:'完整覆盖第9至10节'}},task);
+  const range=sectionRange(...brief.facts);
+  assert.deepEqual(range,{first:1,last:10,numbers:[1,2,3,4,7,8,9,10]});
+  const rows=range.numbers.map(section=>({section,source:'原文第'+section+'节',
+    requirement:'保留该节批注',evidence:'第'+section+'节批注已保留'}));
+  assert.throws(()=>coverageProof(rows.slice(0,4),range),/逐项依据/);
+  assert.deepEqual(coverageProof(rows,range),rows);
+  assert.deepEqual(workScope({goal:'修改文案',acceptance:'给编辑器接入自动存档'}).deliverables,['给编辑器接入自动存档']);
+});
+
+test('单人答复须覆盖目标以外的交付项、标题和确认范围，客户端不能代为扩大',()=>{
+  const a='调整按钮文案',b='给编辑器接入自动存档',both=[a,b],joined=both.join('，再');
+  const route={...select(joined),collaboration:'solo'};
+  const direct={scope:a,reason:'本人许可本次单人完成文案修改',source:'示例会话第 6 段',quote:a+'可以单人执行'};
+  const brief={...direct,question:a+'是否由你单人执行？',quote:'可以'};
+  for(const context of [{deliverables:both},{deliverables:[b]},{title:b},{title:joined},{scope:b}]){
+    for(const basis of [direct,brief,{...brief,scope:joined},{...direct,reason:'我说的是全部'}])
+      assert.throws(()=>bindSolo(route,basis,a,context),/本人/);
+    const allow=basis=>bindSolo(route,{...direct,reason:'本人明确允许本次全部交付',...basis},a,context);
+    assert.equal(allow({quote:'本次所有工作均由你单人完成'}).solo_basis.covers,'whole_task');
+    assert.equal(allow({quote:'同意',question:'本次全部交付项是否允许由我一个人完成？'}).solo_basis.covers,'whole_task');
+  }
+  const consent=(basis,goal=a)=>bindSolo(route,{...direct,scope:goal,reason:'全项授权',...basis},goal,{deliverables:both});
+  assert.equal(consent({quote:'我同意你单人完成'+a+'和'+b}).solo_basis.covers,'named_items');
+  assert.equal(consent({quote:'可以',question:'关于'+a+'、'+b+'这两项，是否允许由你单人执行？'}).solo_basis.covers,'named_items');
+  assert.equal(consent({quote:joined+'可以单人执行'},joined).solo_basis.covers,'task');
+  assert.throws(()=>consent({quote:direct.quote},joined),/本人/);
+  assert.throws(()=>consent({quote:'可以',question:brief.question},joined),/本人/);
+  assert.throws(()=>consent({quote:'本次全部工作我反对你单人完成'}),/本人/);
+  assert.throws(()=>consent({quote:'本次全部工作由你单人完成文案，另请人开发'}),/本人/);
+});
+
+test('改字段原文的引号内容不会触发开发，但另有软件需求仍应走独立开发',()=>{
+  const label='把设置里“新增功能”这四个字改为“更多选项”';
+  assert.equal(select(label).profile,'quick');
+  assert.equal(select(label+'，再接入自动存档').profile,'development');
+});
+
+test('逐项判定混合目标，文案不能隐藏开发，文本中的引语不产生新任务',()=>{
+  const dev='给编辑器接入自动存档';
+  for(const hint of [{},{profile:'quick'},{profile:'general'},{routing:{kind:'quick'}}]){
+    for(const goal of ['修改按钮文案，再给编辑器加一个自动存档',dev+'，顺手改下按钮文案',
+      dev+'和编写使用说明',dev+'；附一段使用说明','给编辑器加一个自动存档，再补个使用说明',
+      '先编写使用说明以及'+dev,'补充使用说明\n'+dev,'整理文案并开发导出工具','做写作 Skill，同时'+dev,
+      dev+'和制作写作模板','写作 Skill、给编辑器接入自动存档',dev+'并同步编写一份说明',
+      dev+'并配上使用说明',dev+'和使用说明','完善按钮文案后给编辑器加一个自动存档',
+      '制作一个写作 Skill，附加加载器和脚本'])
+      assert.equal(select(goal,hint).profile,'development',goal);
+    for(const deliverables of [['调整按钮文案',dev],[dev,'写作 Skill 和模板']])
+      assert.equal(select('调整按钮文案',{...hint,deliverables}).profile,'development');
+    assert.equal(select('调整按钮文案',{...hint,deliverables:['写作 Skill 和模板','修改按钮文案']}).profile,'design');
+    assert.equal(select('修正两个错别字，然后制作写作 Skill',hint).profile,'design');
+    assert.equal(select('给编辑器写一份自动存档的使用说明',hint).profile,'general');
+    assert.equal(select('给编辑器写一份自动存档和恢复的使用说明',hint).profile,'general');
+    assert.equal(select('仅讨论如何'+dev+'，再写说明',hint).mode,'skip');
+  }
+  for(const goal of ['把取消按钮的文案改成放弃','修改按钮文案，暂不接入自动存档',
+    '把标题改成“修改文案，再给编辑器接入自动存档”','修改按钮文案和修正两个错别字'])
+    assert.equal(select(goal).profile,'quick',goal);
+});
+
+test('按软件目标、交互和能力识别口语请求，轻量提示本身不能证明范围',()=>{
+  const hints=[{},{profile:'quick'},{profile:'general'},{routing:{kind:'quick'}},
+    {task_type:'quick'},{profile:'quick',routing:{kind:'quick',complexity:'small',risk:'low',reversible:true}}];
+  for(const goal of ['在编辑器里做一个自动存档','让编辑器每分钟自动保存草稿','给界面补一个取消按钮',
+    '给播放器搞个倍速开关','让游戏每隔10秒写一份快照','表单末尾摆一排复选框','点击菜单之后弹出详情',
+    '给界面加按钮，然后改文案','把按钮改成点击后关闭窗口','让角色碰到水以后回出生点']){
+    for(const hint of hints)assert.equal(select(goal,hint).profile,'development',goal);
+  }
+  for(const hint of hints){
+    for(const goal of ['写作 Skill 和模板','制定策划规范','绘制编辑器界面草图'])
+      assert.equal(select(goal,hint).profile,'design',goal);
+    for(const goal of ['帮我看看这个','核对登录入口是否正常','帮我在浏览器打开这个页面','在编辑器里写一封邮件'])
+      assert.equal(select(goal,hint).profile,'general',goal);
+  }
+  for(const goal of ['把存档按钮的文字改为“立即保存”','修正写作 Skill 的两个错别字','整理编辑器文档','修改自动存档按钮文案'])
+    assert.equal(select(goal,{profile:'quick'}).profile,'quick',goal);
+  assert.equal(select('排查编辑器自动存档失败',{profile:'quick'}).profile,'diagnosis');
+  assert.equal(select('研究编辑器的自动保存功能',{profile:'quick'}).profile,'research');
+  assert.equal(select('只讨论编辑器自动保存',{profile:'quick'}).mode,'skip');
+  const pinned={...pref,source:'workbench',default_profile:'quick'};
+  assert.equal(select('暂时目标未知',{},pinned).profile,'general');
+  assert.equal(select('写作 Skill 和模板',{},pinned).profile,'design');
+});
+
+test('软件能力接入按实际交付物选型，项目文档与内容增补不强制按开发处理',()=>{
+  for(const goal of ['给编辑器接入自动存档','客户端对接第三方认证','在服务端集成新的缓存','给播放器接上字幕识别',
+    '让编辑器支持快捷键','把离线回放接入游戏','把搜索服务接到后台','给系统新增数据同步','Integrate autosave into the editor',
+    '给编辑器接入自动存档并补充操作说明','先更新文案然后对接账户服务','让播放器具备字幕识别能力']){
+    for(const hints of [{},{routing:{kind:'quick'}},{profile:'quick'},{profile:'general'}])
+      assert.equal(select(goal,hints).profile,'development',goal);
+    assert.equal(selectRoute(flows,pref,{}, {goal:'更新一下',profile:'quick'},goal).profile,'development');
+  }
+  for(const goal of ['给项目增加两名成员','给游戏新增一段剧情','整理接入自动存档的步骤','整理服务端第三方接入文档',
+    '修改编辑器中自动存档的按钮文案','设计客户端接入新功能的交互稿','撰写接入支付服务的说明'])
+    assert.notEqual(select(goal).profile,'development',goal);
+  assert.equal(select('仅讨论如何给编辑器接入自动存档').mode,'skip');
+  assert.equal(select('调研编辑器如何接入自动存档').profile,'research');
+  assert.equal(select('能否帮我给编辑器接入自动存档？').profile,'development');
+});
+
+test('原文中的否定或劝阻不能把全文要求缩成一节',()=>{
+  assert.deepEqual(sectionRange('第2至4节完整覆盖，不能只做第3节'),{first:2,last:4});
+  assert.equal(sectionRange('不允许仅保留第3节'),undefined);
+  assert.deepEqual(sectionRange('范围改为仅第三节'),{first:3,last:3});
+});
+
+test('整项单人执行要有明确肯定的原话，不从拒绝、反问或局部授权中截取关键字',()=>{
+  const scope='开发导出接口';
+  const route={...select(scope),collaboration:'solo'};
+  const consent=(quote,question)=>bindSolo(route,{scope,reason:'本次按本人选择执行',source:'示例会话第 4 条',quote,question},scope);
+  for(const quote of ['我反对这次单人开发','你们这次别一个人做','这次我自己验收，你找另一个人开发。',
+    '你就单独派一个子助手开发，另请人测试','本次允许开发人员自己先验证一遍，但仍需要独立验收',
+    '这次我自己完成','你自己完成测试','同意你单独做开发，另请人验收','你一个人做吗？','这次别让你一个人做',
+    '可以','这次我没有同意你单人完成','拒绝这次单人执行','你自己完成另外一件事','同意单人测试','用户已同意单人完成'])
+    assert.throws(()=>consent(quote),/本人/,quote);
+  for(const question of ['开发导出接口是否坚持独立测试，每个角色都单独派人？','开发导出接口是否由我单人测试？',
+    '开发导出接口是否允许单人处理还是请同事验收？','这次能否由我自己完成开发另一个入口？'])
+    assert.throws(()=>consent('可以',question),/本人/,question);
+  for(const quote of ['这次允许你单人完成','你自己做吧','这次你一个人做就行','我同意本次由你独自完成',
+    '可以用单人模式','开发导出接口，这次由你单人完成','本次同意单人执行'])
+    assert.equal(consent(quote).solo_basis.quote,quote);
+  for(const question of ['关于开发导出接口，是否允许本次由你单人执行？','开发导出接口可以由我一个人完成吗？'])
+    assert.equal(consent('可以',question).solo_basis.question,question);
+});
+
+test('给现有页面增加功能不能被轻量提示或常规偏好降级',()=>{
+  for(const goal of ['给存档页增加一键撤销功能','在编辑器加一个撤销按钮','为文件列表加入批量导出功能','添加数据导出接口']){
+    assert.equal(select(goal).profile,'development',goal);
+    assert.equal(select(goal,{profile:'quick'}).profile,'development',goal);
+    assert.equal(select(goal,{profile:'general'}).profile,'development',goal);
+  }
+  assert.equal(select('只讨论给存档页增加一键撤销功能').mode,'skip');
+  assert.equal(select('设计新增撤销功能的交互稿').profile,'design');
+  assert.equal(select('修改增加一键撤销功能的按钮文案').profile,'quick');
+  for(const profile of ['quick','general','design']){
+    const view={plan:{},route:{profile,completed:[]},effective:{goal:'整理素材'}};
+    const revision={restatement:{scope:'整理素材',outcome:'样稿可核对'}};
+    assert.equal(correctedRoute(view,revision,'整理素材',flows),undefined);
+    if(profile!=='design')
+      assert.equal(correctedRoute(view,{...revision,goal:'写作 Skill 和模板'},'整理素材',flows).route.profile,'design');
+    for(const key of ['scope','outcome']){
+      const changed={restatement:{...revision.restatement,[key]:'开发数据导出接口'}};
+      const {route}=correctedRoute(view,changed,'整理素材',flows);
+      assert.equal(route.collaboration,'auto');
+      assert.deepEqual(ids(route),['implement','test','accept']);
+    }
+  }
+});
+
+test('写作 Skill 看内容交付，客户端误报开发不跳过样稿，保持明确偏好和实际工程边界',()=>{
+  const hint={routing:{kind:'development'},task_type:'development'};
+  for(const goal of ['制作写作 Skill 和内容模板，交付审阅样例','按参考文档完整优化项目 Skill、模板和样例',
+    '拟定策划写作规范','制定技能撰写规范','完善文档规范与样稿']){
+    assert.equal(select(goal).profile,'design',goal);
+    assert.equal(select(goal,hint).profile,'design',goal);
+    assert.equal(select(goal,{...hint,profile:'development'}).profile,'development');
+    assert.equal(select(goal,hint,{...pref,source:'workbench',default_profile:'research'}).profile,'research');
+  }
+  for(const goal of ['实现 Skill 加载器','优化写作 Skill 校验脚本','将写作 Skill 接入正式仓库','新增模板生成器功能'])
+    assert.equal(select(goal,hint).profile,'development',goal);
+  assert.equal(select('只讨论写作规范').mode,'skip');
+  assert.equal(select('修正写作规范里的错别字').profile,'quick');
+  assert.equal(select('排查 Skill 加载失败').profile,'diagnosis');
+});
 
 test('按交付物初选，疑问语气不覆盖明确请求',()=>{
   for(const [goal,profile,target] of [

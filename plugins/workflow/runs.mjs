@@ -127,7 +127,8 @@ export async function persist(port,todo,record,refs,receipt=false){
   // of all decisions, which are rebuilt from the immutable event history.
   // A finish event must round-trip verbatim for the delivery seal. Its
   // following receipt carries the list summary once delivery succeeds.
-  const data=route&&e.kind!=='finish'?{...e,route_status:{profile:route.profile,name:route.name,target:route.target,state:state.state,
+  const bound_task=record.events.findLast(entry=>entry.task_stamp)?.task_stamp||plan.task_stamp;
+  const data=route&&e.kind!=='finish'?{...e,bound_task,route_status:{profile:route.profile,name:route.name,target:route.target,state:state.state,
     next:route.next?.name||null,completed:route.completed.length,total:route.steps.length}}:e;
   const status=receipt?'completed':e.kind==='stop'?e.outcome:
     ['finish','pause','request'].includes(e.kind)||['已暂停','待本人选择'].includes(state.state)||awaitsUser(agreement)?'waiting':'running';

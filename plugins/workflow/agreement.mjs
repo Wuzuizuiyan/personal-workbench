@@ -1,9 +1,102 @@
 // The client supplies the user's actual words or a reference. A matching
 // revision protects the sequence, not the authenticity of those statements.
-import {keys,requireThat,text} from './record.mjs';
+import {digest,keys,requireThat,text,strings,unique} from './record.mjs';
 import {executionLimit} from './decision-followup.mjs';
 import {dispatchIssue,roles} from './collaboration.mjs';
-import {intents} from './quality.mjs';
+import {intents,outcomeEvidence} from './quality.mjs';
+
+// Bind only the two fields that describe the job. Scheduling, status,
+// timestamps and a fresh concurrency token are not scope decisions.
+export async function taskStamp(todo){
+  const clean=s=>(s||'').trim().replace(/\r\n?/g,'\n');
+  return {title:await digest(clean(todo.title)),note:await digest(clean(todo.note))};
+}
+
+export async function scopeGuard(todo,record){
+  if(!record.plan.task_stamp)return;
+  const prior=record.events.findLast(e=>e.task_stamp)?.task_stamp||record.plan.task_stamp;
+  const now=await taskStamp(todo);
+  const changed=['title','note'].filter(k=>prior[k]!==now[k]);
+  if(!changed.length)return;
+  const fields=changed.map(k=>k==='title'?'标题':'备注').join('和');
+  return {changed,message:'待办'+fields+'已变化。请对照原目标，单独用 progress.correction 登记差异，再核对范围和验收依据。刷新不能代替确认。'};
+}
+
+// Read only explicit, bounded requests for full numbered coverage.
+// This never grants permission, nor does it infer requirements from a file.
+export function sectionRange(...inputs){
+  const required=new Set();
+  for(const input of inputs){
+    const value=(input||'').replace(/\s+/g,'');
+    for(const single of value.matchAll(/(?:仅|只|缩[减小][至到]|改为|替换为|追加|增加|新增|加上|补充)(?:保留|交付|覆盖|核对|做|需|要)?第?(\d{1,3}|[一二三四五六七八九十])[节章项](?![至到–—~～-])/g)){
+      if(/(?:不|别|没|禁止|拒绝|反对)[^，。；！？]{0,8}$/.test(value.slice(0,single.index)))continue;
+      const index=Number(single[1])||'一二三四五六七八九十'.indexOf(single[1])+1;
+      if(index>0)required.add(index);
+    }
+    if(!/逐节|逐项|每一?节|全文|完整|覆盖|全量|全部|追加|增加|新增|加上|补充|缩[减小][至到]|改为|替换为|只保留|仅保留|只做|仅做/.test(value))continue;
+    for(const match of value.matchAll(/(?:第)?(\d{1,3})(?:至|到|[-–—~～])第?(\d{1,3})[节章项]/g)){
+      if(+match[1]<1||+match[2]<+match[1])continue;
+      for(let i=+match[1];i<=+match[2];i++)required.add(i);
+    }
+  }
+  return packSections(required);
+}
+
+function packSections(required){
+  if(!required.size)return;
+  requireThat(required.size<=64,'本次逐项核对超过 64 项，请按可核对的范围拆分工作');
+  const numbers=[...required].sort((a,b)=>a-b);
+  const first=numbers[0],last=numbers.at(-1);
+  return numbers.length===last-first+1?{first,last}:{first,last,numbers};
+}
+
+const numbersOf=range=>range.numbers||Array.from({length:range.last-range.first+1},(_,i)=>range.first+i);
+const unionOf=(...ranges)=>packSections(new Set(ranges.filter(Boolean).flatMap(numbersOf)));
+
+// A fresh request can narrow a previous obligation, but descriptive text,
+// an inherited restatement and an edited todo cannot revoke it by themselves.
+function replacement(value){
+  const s=(value||'').replace(/\s+/g,'');
+  if(/原范围保留|保留原|新增|增加|追加|加上|同时覆盖|一并覆盖/.test(s))return;
+  const match=s.match(/(?:缩[减小][至到]|改为|替换为|仅|只)(?:保留|交付|完整覆盖|覆盖|核对|检查|做|需|要)?第?(?:\d{1,3}|[一二三四五六七八九十])(?:[至到–—~～-]第?\d{1,3})?[节章项]/);
+  if(!match||/(?:不|别|没|禁止|拒绝|反对|原先|原本|此前|过去|之前)[^，。；！？]{0,8}$/.test(s.slice(0,match.index)))return;
+  return sectionRange('覆盖'+match[0]);
+}
+
+export function revisedSections(previous,events,fields,canReplace=true){
+  // Consume only deltas recorded since the most recent confirmation. The
+  // unmodified title/note may still contain a superseded, wider request.
+  let active=previous;
+  const start=events.findLastIndex(e=>e.gate?.type==='confirm');
+  for(const e of events.slice(start+1)){
+    if(!e.task_stamp)continue;
+    active=replacement(e.correction)??unionOf(active,e.sections);
+  }
+  const replacements=fields.map(s=>canReplace?replacement(s):undefined);
+  return unionOf(replacements.some(Boolean)?undefined:active,
+    ...fields.map((s,i)=>replacements[i]??sectionRange(s)));
+}
+
+export function coverageProof(input,range){
+  requireThat(range,'当前没有已登记的逐项范围');
+  const expected=numbersOf(range);
+  requireThat(Array.isArray(input)&&input.length===expected.length,
+    '请按编号顺序给出第 '+expected.join('、')+' 项的逐项依据，不能只给样例或通过状态');
+  const entries=input.map((row,i)=>{
+    requireThat(row?.section===expected[i],'逐项依据须按来源编号 section 逐一对应，不能缺号或重排');
+    keys(row,['section','source','requirement','evidence','gap']);
+    const source=text(row.source,'逐项依据的来源位置',240);
+    const requirement=text(row.requirement,'本项原文要求',360);
+    const evidence=text(row.evidence,'本项实物位置与结果',360);
+    requireThat([source,requirement,evidence].every(outcomeEvidence)&&requirement!==evidence,
+      '逐项依据须保留原文要求和独立的实际证据');
+    return {section:row.section,source,requirement,evidence,
+      ...(row.gap===undefined?{}:{gap:text(row.gap,'未满足的要求',240)})};
+  });
+  unique(entries.map(row=>row.source),'来源位置');
+  unique(entries.map(row=>row.evidence),'逐项依据');
+  return entries;
+}
 
 export const agreementFields=['stage','plan_required','restatement','confirmation','plan','plan_approval'];
 export const stages={
@@ -69,24 +162,44 @@ function advance(a,g){
 }
 export function agreementOf(record){
   let a=record.plan.agreement;
-  if(!a)return null;
+  if(!a&&!record.plan.task_stamp)return null;
   for(const e of record.events){
-    if(e.gate)a=advance(a,e.gate);
-    if(e.correction&&e.correction_scope!=='detail')a=reopen(a);
-    if(e.kind==='ruling'&&e.choice==='adopt'&&record.events.some(other=>
+    if(e.gate&&a)a=advance(a,e.gate);
+    if(e.correction&&e.correction_scope!=='detail'){
+      a=reopen(a||{plan_required:false});
+      if(record.plan.task_stamp)a.revised=true;
+    }
+    if(a&&e.kind==='ruling'&&e.choice==='adopt'&&record.events.some(other=>
       other.change?.decision_id===e.decision_id&&other.change.field!=='priority'))a=reopen(a);
   }
-  return {...a,label:stages[a.stage]};
+  return a?{...a,label:stages[a.stage]}:null;
 }
 
-function transition(g,a){
+function transition(g,a,plan){
   const {stage}=a;
-  keys(g,['type','why','users','outcome','scope','plan','source','allow']);
+  keys(g,['type','why','users','outcome','scope','goal','deliverables','clear_coverage','plan','source','allow']);
   const {type}=g;
   if(type==='restate'){
     requireThat(stage==='align','仅对齐阶段可复述。收到实质纠正时先登记 correction');
-    const {type:_,...fields}=g;
-    return {type,restatement:statement(fields,a.restatement)};
+    const {type:_,goal,deliverables,clear_coverage,...fields}=g;
+    const updated={type,restatement:statement(fields,a.restatement)};
+    if(clear_coverage!==undefined){
+      requireThat(a.revised&&plan.sections&&fields.scope&&fields.outcome,'清除原逐项范围须先登记纠正，复述新范围及验收条件');
+      updated.clear_coverage=text(clear_coverage,'本人取消原逐项要求的依据',800);
+      requireThat(outcomeEvidence(updated.clear_coverage),'请说明取消逐项覆盖的实际依据');
+    }
+    if(!a.revised){
+      requireThat(goal===undefined&&deliverables===undefined,'重新约定目标或交付项前须先登记实质纠正');
+      return updated;
+    }
+    requireThat(fields.scope!==undefined||fields.outcome!==undefined||goal!==undefined||deliverables!==undefined,
+      '纠正后请明确受影响的目标、范围、验收条件或交付项');
+    if(goal!==undefined)updated.goal=text(goal,'修订后的目标',500);
+    if(deliverables!==undefined||plan.deliverables.length>1){
+      updated.deliverables=unique(strings(deliverables,'重新核对的交付项',32,1200),'交付项');
+      requireThat(updated.deliverables.length,'多项交付在目标纠正后需明确受影响及保留的全部 deliverables');
+    }
+    return updated;
   }
   if(type==='submit_plan'){
     keys(g,['type','plan']);
@@ -103,8 +216,30 @@ function transition(g,a){
   return {type,source:text(g.source,'用户确认或授权的实际依据'),allow};
 }
 
+function implementationIssue(p,view){
+  if(!view.plan.task_stamp||view.route?.profile!=='development'||view.collaboration?.mode!=='auto')return;
+  if(p.switch_profile!==undefined||!p.changes?.length&&!['implement','write'].includes(p.intent))return;
+  const active=view.collaboration.handoffs.some(h=>h.role==='implement'&&h.dispatch&&!h.obsolete&&!h.recheck&&
+    ['assigned','dispatched'].includes(h.status));
+  if(!active)return '请先独立派发实现并登记派发依据，协调者不能直接实施或修改成果';
+}
+
 export function progressRules(p,view,motion,violations){
   const a=view.agreement;
+  if(view.scope_guard)requireThat(p.correction&&p.correction_scope!=='detail',view.scope_guard.message);
+  if(!a||a.stage==='implement'){
+    const issue=implementationIssue(p,view);
+    if(issue)throw Error(issue);
+  }
+  if(view.plan.task_stamp&&p.correction!==undefined){
+    requireThat(!p.gate&&!p.handoffs&&!p.changes?.length&&!p.evidence?.length&&!p.todo_ids?.length&&
+      !p.detach&&p.paused===undefined&&!p.step&&!p.intent&&!p.coverage,'用户纠正须单独登记，不能夹带实施或提交成果');
+    requireThat(outcomeEvidence(text(p.correction,'用户纠正')),'请明确用户纠正的内容或可核对的来源');
+    if(!a){
+      requireThat(p.correction_scope===undefined||['material','detail'].includes(p.correction_scope),'请核对纠正范围');
+      return {correction_scope:p.correction_scope??'material'};
+    }
+  }
   if(view.discussion_only||p.resume_authorization!==undefined){
     requireThat(view.discussion_only&&p.paused===false&&p.correction===undefined&&p.gate===undefined&&
       !p.handoffs&&!p.changes?.length&&!p.todo_ids?.length&&!p.evidence?.length&&!p.detach,
@@ -128,7 +263,7 @@ export function progressRules(p,view,motion,violations){
     requireThat(p.deliverable===undefined||!motion.warning,motion.warning);
     if(p.gate!==undefined){
       requireThat(p.correction===undefined&&p.correction_scope===undefined&&!p.paused,'阶段确认与用户纠正、暂停须分开登记');
-      return {gate:transition(p.gate,a)};
+      return {gate:transition(p.gate,a,view.effective)};
     }
     if(p.correction!==undefined){
       const scope=p.correction_scope===undefined?'material':p.correction_scope;
@@ -163,6 +298,9 @@ export function preflight(p,view,motion,violations){
   const a=view.agreement;
   const reasons=[];
   const {intent}=p;
+  if(view.scope_guard&&intent!=='question')reasons.push(view.scope_guard.message);
+  const implementation=implementationIssue(p,view);
+  if(implementation)reasons.push(implementation);
   for(const key of ['can_continue','requested','on_topic']){
     requireThat(p[key]===undefined||typeof p[key]==='boolean',key+' 必须为真假值');
   }
@@ -188,6 +326,12 @@ export function preflight(p,view,motion,violations){
       reasons.push('请提供用户本次明确允许发布的依据 publication_source，既往经验不授予发布权限');
     if(intent==='publish'&&view.review&&(view.review.stale||view.review.response?.kind!=='pass'))
       reasons.push('本次成果的独立复核尚未通过或已失效，暂不能发布');
+    if(intent==='publish'&&view.plan.task_stamp){
+      reasons.push(...(view.proof_issues||[]));
+      if(view.route?.next)reasons.push('当前流程尚未完成'+view.route.next.name+'，不能发布');
+      if(view.route?.steps.length&&view.effective.checks.some((_,i)=>!outcomeEvidence(view.current.evidence[i])))
+        reasons.push('请先按当前流程的交付问题补齐发布依据');
+    }
     if(['implement','dispatch','write','publish'].includes(intent)){
       const limit=executionLimit(view,motion?.deliverable);
       if(limit)reasons.push(limit);

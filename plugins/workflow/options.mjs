@@ -2,7 +2,6 @@
 // existing task are read from its snapshot, never rebuilt from these controls.
 import {chooseMethod,methodTab} from './method-panel.mjs';
 import {catalog,setting,stepsFor} from './rules.mjs';
-import {mode} from './collaboration.mjs';
 import {requireThat,text} from './record.mjs';
 
 const lines = raw => (raw || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -38,7 +37,6 @@ function describe(flows, settings, projects) {
   const byId = id => profiles.find(p=>p.id===id);
   const pick = profiles.map(p=>({label:p.name,value:p.id}));
   const profile = byId(default_profile);
-  const team=mode(settings.collaboration);
   const edit = (p,copy=false) => action(!p?'new':(copy?'copy:':'edit:')+p.id,
     !p?'＋ 新建流程':copy?'复制':'编辑',!p?'新建工作流':copy?'复制工作流':'编辑工作流',[
       {key:'name',label:'流程名称',value:p?p.name+(copy?' 副本':''):'',required:true,max:40,placeholder:'填写便于查找的名称'},
@@ -50,10 +48,7 @@ function describe(flows, settings, projects) {
     {featured:true,caption:'新工作的选择方式',title:auto?'按交付物自动选择':profile.name,
       info:auto?'根据任务目标、风险和规模选择。已有项目设置优先，难判断时保留通用流程。':profile.focus,actions:[
       action('default','切换默认','选择默认工作流',[choice('profile','新任务默认采用',auto?'auto':default_profile,
-        [{label:'按交付物自动选择',value:'auto'},...pick])],scope,true),
-      action('collaboration',team==='solo'?'分工 · 单人自查':'分工 · 优先协作','选择新工作的分工方式',[
-        choice('mode','默认方式',team,[{label:'优先分工，简单工作可自查',value:'auto'},{label:'单人工作并自查',value:'solo'}])
-      ],'优先协作时，主会话整合交付，获准的外部客户端可分派不同参与者设计实现、测试、独立验收。验收按完整目标核对，已充分的证据无需复跑。此处不授予权限，也不会启动模型。'+scope)
+        [{label:'按交付物自动选择',value:'auto'},...pick])],scope,true)
     ]},
     {title:'可用流程 · '+profiles.length,info:'展开查看步骤与交付要求。自建流程使用自己的说明和核对问题。',actions:[edit()],
       items:profiles.map(p=>({title:p.name,info:p.focus,badge:p.id===default_profile?(auto?'兜底':'默认'):'',
@@ -94,7 +89,6 @@ export async function configure(port, assets, request) {
     if(v.profile==='auto')delete data.defaults;
     else data.defaults=text(v.profile,'默认流程',40);
   }
-  else if (id==='collaboration') data.collaboration=mode(v.mode);
   else if (id==='common') data.common=lines(v.steps);
   else if (id.startsWith('project:')) {
     const key=id.slice(8);

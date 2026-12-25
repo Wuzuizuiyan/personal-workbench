@@ -212,6 +212,14 @@ function card(row) {
     body=routeInfo(d.route)+qualityInfo(d.quality,d.retrospective)+'<dl>'+field('工作流接入',entry&&[entry.label,entry.run_version,
       entry.started_at&&'开工 '+timestamp(entry.started_at),entry.revision&&'执行记录第 '+entry.revision+' 版'].filter(Boolean).join(' · '))+
       field('原始目标',row.original_goal||row.goal)+field('动机',d.why)+fields('确认边界',d.boundaries)+
+      field('需核对目标',d.scope_guard?.message)+
+      field('本次单人例外（客户端登记，未核实原话）',d.route?.solo_basis&&[d.route.solo_basis.scope,
+        d.route.solo_basis.reason,d.route.solo_basis.source,d.route.solo_basis.quote].filter(Boolean).join(' · '))+
+      field('实测版本',d.route?.completed?.find(s=>s.id==='check')?.version)+
+      field('实测操作',d.route?.completed?.find(s=>s.id==='check')?.procedure)+
+      field('未独立验证',d.route?.completed?.find(s=>s.id==='check')?.limits)+
+      field('逐项核对',d.coverage&&('第 '+(d.coverage.numbers?.join('、')??d.coverage.first+' 至 '+d.coverage.last)+' 项 · '+(d.coverage.complete?'已登记':'尚缺依据')))+
+      fields('逐项依据',d.coverage?.entries.map(s=>[s.section,s.source,s.requirement,s.evidence,s.gap&&'缺口 · '+s.gap].filter(Boolean).join('　')))+
       agreementInfo(d.agreement)+field(d.agreement?'开工约定':'原授权',d.agreement?d.original_authorization:d.authorization)+
       field('最初授权',!d.agreement&&d.original_authorization!==d.authorization&&d.original_authorization)+
       fields('原始依据',d.basis)+field('最近登记',d.operation&&d.operation.actor+' · '+d.operation.summary)+

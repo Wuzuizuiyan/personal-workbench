@@ -14,8 +14,8 @@ await withMcp(resolve(process.argv[2]),isolatedWorkspace('wb-collaboration-'),as
   const project_id=(await invoke('create_project',{name:'分工接续',color:'#28585c'})).id;
   const task=async title=>({project_id,work_id:(await invoke('create_todo',{project_id,title})).id});
   const runTools={list_runs:'desktop_query',read_run:'desktop_query',start_run:'desktop_action',append_run:'desktop_action'};
-  const open=()=>createWorkflow({
-    provider:'client',settings:{projects:{[project_id]:{}}},supports:name=>Object.hasOwn(runTools,name),
+  const open=(collaboration='auto')=>createWorkflow({
+    provider:'client',settings:{projects:{[project_id]:{}},collaboration},supports:name=>Object.hasOwn(runTools,name),
     async call(action,params){
       if(runTools[action])return (await invoke(runTools[action],{action,params})).result;
       return invoke(action,params);
@@ -59,13 +59,23 @@ await withMcp(resolve(process.argv[2]),isolatedWorkspace('wb-collaboration-'),as
   await assert.rejects(next.progress({...report,head:built.head,handoffs:[assigned[2]]}),/测试/);
   const trial=await next.progress({...report,head:built.head,summary:'派发测试',handoffs:[assigned[1]]});
   const complete=await next.progress({...report,head:trial.head,handoffs:[done[1]]});
-  const corrected=await next.progress({...report,head:complete.head,summary:'更新验收重点',
+  const corrected=await next.progress({...progress,head:complete.head,summary:'更新验收重点',
     correction:'验收时还需说明如何确认原目标',next:'只调整验收职责'});
   assert.ok(corrected.collaboration.handoffs.every(h=>h.recheck));
   const retained=done.slice(0,2).map(({role,actor})=>({role,actor,status:'retained',
     evidence:'验收说明变化，保存与读取逻辑及其测试不受影响'}));
-  const keepBuild=await next.progress({...report,head:corrected.head,summary:'已保留实现依据',handoffs:[retained[0]]});
-  const keepTest=await next.progress({...report,head:keepBuild.head,summary:'已保留实测依据',handoffs:[retained[1]]});
+  assert.equal(corrected.agreement.stage,'align');
+  await assert.rejects(next.progress({...report,head:corrected.head,handoffs:[retained[0]]}),/授权|对齐/);
+  const revised=await next.progress({...progress,head:corrected.head,gate:{type:'restate',why:initial.why,
+    users:'交接成员',scope:goal,outcome:'接手可查看分工、原目标和结论'}});
+  const allowed=await next.progress({...progress,head:revised.head,
+    gate:{type:'confirm',source:'示例用户已确认补充验收原目标',allow:'implement'}});
+  await assert.rejects(next.progress({...report,head:allowed.head,handoffs:[retained[0]]}),/沿用/);
+  const reassign=async (v,n)=>next.progress({...report,head:v.head,handoffs:[{...assigned[n],dispatch:'新回执 '+n}]});
+  const again=async (v,n)=>next.progress({...report,head:v.head,handoffs:[done[n]]});
+  const keepBuild=await again(await reassign(allowed,0),0);
+  await assert.rejects(next.progress({...report,head:keepBuild.head,handoffs:[retained[1]]}),/沿用/);
+  const keepTest=await again(await reassign(keepBuild,1),1);
   const updated=await next.progress({...report,head:keepTest.head,summary:'按原目标独立验收',
     handoffs:[{...assigned[2],scope:'核对原始目标与接手续读'}]});
   for(const entry of done.slice(0,2)){
@@ -73,8 +83,8 @@ await withMcp(resolve(process.argv[2]),isolatedWorkspace('wb-collaboration-'),as
     assert.ok(!kept.recheck);
     assert.equal(kept.status,'done');
     assert.equal(kept.evidence,entry.evidence);
-    assert.equal(kept.revision,entry.role==='implement'?built.revision:complete.revision);
-    assert.equal(kept.retained.reason,retained.find(h=>h.actor===entry.actor).evidence);
+    assert.equal(kept.revision,entry.role==='implement'?keepBuild.revision:keepTest.revision);
+    assert.equal(kept.retained,undefined);
   }
   const request=await next.request_review({...work,actor,head:updated.head,question:initial.acceptance});
   const verdict={...work,head:request.head,passed:true,findings:done[2].evidence};
@@ -99,12 +109,20 @@ await withMcp(resolve(process.argv[2]),isolatedWorkspace('wb-collaboration-'),as
     assert.equal(saved.evidence,entry.evidence);
   }
   assert.deepEqual((await open().audit(work)).collaboration,end.audit.collaboration);
-  console.log('通过 · 分工与接手、纠正后保留无关工作、独立验收直接交回并交付');
+  console.log('通过 · 分工与接手、实质纠正后重新派发、独立验收直接交回并交付');
 
   const solo=await task('单人核对');
-  const single=await w.begin({...initial,...solo,goal:'单人核对',collaboration:'solo'});
+  await assert.rejects(open('solo').begin({...initial,...solo,goal:'单人核对',collaboration:'solo'}),/本人/);
+  const single=await w.begin({...initial,...solo,goal:'单人核对',collaboration:'solo',
+    solo_basis:{scope:'单人核对',reason:'仅试读记录',source:'这次你自己完成就行'}});
   await assert.rejects(w.progress({...progress,...solo,head:single.head,handoffs:assigned}),/单人/);
-  const own=await w.finish({...solo,actor,head:single.head,result:'仅自查'});
+  await assert.rejects(w.finish({...solo,actor,head:single.head,result:'仅自查'}),/逐项交付依据/);
+  const resumed=await open().resume(solo);
+  assert.equal(resumed.run_id,single.run_id);
+  assert.deepEqual(resumed.collaboration.handoffs,[]);
+  const proof=await w.progress({...progress,...solo,head:resumed.head,summary:'重读分工记录',
+    evidence:['接手会话按同一任务重读执行编号相符，独立分工为空，仅本人自查']});
+  const own=await w.finish({...solo,actor,head:proof.head,result:'仅自查'});
   assert.equal(own.audit.delivered,true);
   assert.equal(own.audit.collaboration.mode,'solo');
   assert.deepEqual(own.audit.collaboration.handoffs,[]);

@@ -1,14 +1,14 @@
 {
   "name": "workflow",
   "title": "工作流",
-  "version": "2.5.0",
+  "version": "2.6.0",
   "entry": "index.html",
   "description": "按交付物选择轻量执行、软件开发、策划设计、调研或诊断。保留目标与授权，按实际成果接续、复核和交付。",
   "extension": {
     "api": 2,
     "settings": true,
     "guide": "工作台协作.md",
-    "hint": "普通问答直接回复。先读说明，list 找原工作，catalog 传 project_id、goal 和已有 work_id 看 selection。已有执行 resume，新工作获准才 begin，注明 task_type。大需求用 stage=align，先审计划加 plan_required=true。复述后停下，progress.gate 留据。按 quality 用 checkpoint 和 check 核对目标与授权。依 route.next 用 progress.step 交回成果，换流程用 switch_profile。开发派发前 check 传 role，先交回实现再派实测，最后独立验收签回。无分工条件选 solo 并说明自查局限。",
+    "hint": "普通问答直接回复。list 找原工作，catalog 核对交付物，已有执行 resume，新工作获准才 begin。目标或范围变化时先用 progress.correction 单独登记，scope_guard 未解除不得实施或交付。按 quality 用 checkpoint 和 check 核对目标与授权。开发时主会话只协调，必须独立实现、实测和验收。本人明确许可本次单人例外才可代录 solo_basis。派发前 check 传 role，先交回实现再派实测，最后独立验收签回。仅在目标变化、受阻或需要决定时提醒。",
     "module": "entry.mjs",
     "modules": [
       "entry.mjs",
@@ -83,10 +83,10 @@
         "write": false,
         "keywords": ["开工", "工作流", "接入", "执行记录"],
         "capability": {
-          "inputs": ["project_id", "work_id?", "goal?", "profile?", "routing?", "task_type?", "collaboration?", "require_collaboration?"],
+          "inputs": ["project_id", "work_id?", "goal?", "acceptance?", "restatement?", "deliverables?", "profile?", "routing?", "task_type?", "collaboration?", "require_collaboration?", "solo_basis?"],
           "outputs": ["connection", "selection", "version", "preference", "profiles"]
         },
-        "description": "只读核对项目和原待办的接入情况。传 project_id、goal 和已有 work_id。selection 给出是否接续、选型理由与步骤。可附 routing 或 profile。"
+        "description": "只读核对项目和原待办的接入情况。传 project_id、goal 和已有 work_id。多项交付附与 begin 一致的 deliverables。selection 给出是否接续、选型理由与步骤。可附 routing 或 profile。"
       },
       {
         "name": "list",
@@ -173,6 +173,7 @@
             "plan_approval?",
             "collaboration?",
             "require_collaboration?",
+            "solo_basis?",
             "next?"
           ],
           "outputs": [
@@ -183,13 +184,13 @@
           "scope": "本机项目的未完成任务"
         },
         "write": true,
-        "description": "在原待办登记目标。按 catalog 同参选型，除 quick 外附 why、acceptance、next。读 quality 核对经验。大需求传 stage=align，先审计划加 plan_required=true。要求多人协作用 auto 和 require_collaboration，无分工条件用 solo。"
+        "description": "在原待办登记目标。按 catalog 同参选型，除 quick 外附 why、acceptance、next。大需求传 stage=align。开发默认独立实现、实测和验收。本人明确同意本次单人例外可代录 solo_basis，列 scope 当前目标、reason 原因及 source 原话或位置，简答附 question 和 quote。"
       },
       {
         "name": "progress",
         "keywords": ["分工", "子任务", "子 Agent", "交接", "回传", "测试", "验收"],
         "capability": {
-          "inputs": ["project_id", "work_id", "run_id?", "actor", "head", "summary?", "alignment?", "next?", "step?", "switch_profile?", "gate?", "correction?", "correction_scope?", "action?", "intent?", "publication_source?", "deliverable?", "handoffs?", "paused?", "changes?", "evidence?"],
+          "inputs": ["project_id", "work_id", "run_id?", "actor", "head", "summary?", "alignment?", "next?", "step?", "switch_profile?", "gate?", "correction?", "correction_scope?", "action?", "intent?", "publication_source?", "deliverable?", "handoffs?", "paused?", "changes?", "evidence?", "coverage?"],
           "outputs": ["head", "agreement", "current", "route?", "collaboration?", "can_finish", "delivery_issues"]
         },
         "write": true,
@@ -419,9 +420,9 @@
     ],
     "storage_version": 1,
     "imports": [
-      {"plugin_id":"retrospective","version":"1.1.1","action":"match","write":false},
-      {"plugin_id":"retrospective","version":"1.1.1","action":"observation","write":false},
-      {"plugin_id":"retrospective","version":"1.1.1","action":"observe_run","write":true}
+      {"plugin_id":"retrospective","version":"1.1.2","action":"match","write":false},
+      {"plugin_id":"retrospective","version":"1.1.2","action":"observation","write":false},
+      {"plugin_id":"retrospective","version":"1.1.2","action":"observe_run","write":true}
     ],
     "controls": [
       {

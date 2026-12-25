@@ -1,7 +1,7 @@
 # 个人工作台
 
 > status: active
-> updated: 2026-12-24
+> updated: 2026-12-25
 
 **把今天要做的事、还没想定的问题和已经做过的选择留在同一个地方。** 这是一款支持 Windows 和 Linux 的本地桌面应用，面向独立游戏开发者和需要在多个项目间切换的个人。
 
@@ -15,9 +15,9 @@
 
 | 可选下载 | 用途 |
 | --- | --- |
-| [工作流 2.5.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v2.5.0) | 按交付物选择轻量执行、软件开发、策划设计、调研或排查，在同一任务中切换流程。协作开发按实现、实测、验收依次推进 |
+| [工作流 2.6.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/workflow-v2.6.0) | 按交付物选择流程，目标变化后重新核对。开发任务默认由不同参与者依次实现、实测和验收 |
 | [资料索引 1.0.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/library-v1.0.0) | 按原始位置、用途和适用范围找回资料 |
-| [工作复盘 1.1.1](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/retrospective-v1.1.1) | 从原始依据定位重复问题，跟进改进建议和使用效果 |
+| [工作复盘 1.1.2](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/retrospective-v1.1.2) | 从原始依据定位重复问题，跟进改进建议和使用效果 |
 | [插件开发包](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/plugin-author-kit-v0.6.0) | 根据公开接口制作带数据、表单和操作的独立插件，无需编译桌面程序 |
 
 在「插件」中打开目录，解压需要的插件，重新加载并核对权限后启用。更换版本需要本人再次确认。客户端决定是否以及怎样调用外部 Agent。工作台不会启动模型，也不会改动客户端配置。

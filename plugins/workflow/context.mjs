@@ -4,7 +4,7 @@ import {deliveryChangedAt,deliveryRows,lastAction,outcomeEvidence} from './quali
 import {closing,decisionLimits} from './decision-followup.mjs';
 import {direction,routeState} from './direction.mjs';
 import {collaboration,collaborationNotices} from './collaboration.mjs';
-import {agreementOf,awaitsUser,deliveryIssues} from './agreement.mjs';
+import {agreementOf,awaitsUser,deliveryIssues,scopeGuard} from './agreement.mjs';
 import {outside,digest, requireThat, strings, text, unique, keys} from './record.mjs';
 
 export const groups=['todo_ids','decision_ids','link_ids'];
@@ -153,6 +153,34 @@ export async function packet(todo,record,refs,history=false) {
   const effective=change?.effective||plan;
   const route=routeState(record,effective,team);
   const ended=['finish','stop'].includes(last.kind);
+  const scope_guard=last.kind==='stop'||last.kind==='finish'&&todo.done?undefined:await scopeGuard(todo,record);
+  const proof_issues=[];
+  let coverage;
+  if(effective.sections){
+    const lastProof=events.findLast(e=>e.correction||e.transfer||e.kind==='ruling'&&e.choice==='adopt'||
+      e.kind==='progress'&&(e.step||e.changes?.length||e.evidence?.length||e.intent==='implement'));
+    const {first,last:through,numbers}=effective.sections;
+    const entries=lastProof?.coverage||[];
+    const gaps=entries.filter(row=>row.gap).map(row=>row.section);
+    coverage={...effective.sections,entries,gaps,complete:entries.length===(numbers?.length??through-first+1)&&!gaps.length};
+    if(!ended&&!coverage.complete)proof_issues.push(gaps.length?'范围仍有缺口 · 第 '+gaps.join('、')+' 项':
+      '请按顺序提交第 '+(numbers?.join('、')??first+' 至 '+through)+' 项的逐项依据 coverage');
+  }
+  if(plan.task_stamp&&!ended){
+    const corrected=events.findLastIndex(e=>e.task_stamp);
+    if(corrected>=0&&!events.some((e,i)=>i>corrected&&e.kind==='progress'&&
+      (e.evidence?.some(outcomeEvidence)||e.handoffs?.some(h=>h.status==='done'&&outcomeEvidence(h.evidence)))))
+      proof_issues.push('请按纠正后的范围和验收目标重新提交实际依据');
+    if(route?.profile==='development'&&route.solo_basis){
+      const build=route.completed[0]?.revision;
+      const missing=effective.deliverables.flatMap((item,i)=>{
+        const proof=events.findLast((e,j)=>j+1>build&&e.deliverable===item&&e.step?.id==='check');
+        return proof&&effective.checks.every((_,k)=>outcomeEvidence(proof.evidence[k]))?[]:[i+1];
+      });
+      if(missing.length)proof_issues.push('当前实现版本缺少单人实测依据 · 第 '+missing.join('、')+' 项');
+      route.missing_deliverables=missing;
+    }
+  }
   if(route?.steps.length&&!ended){
     if(route.next?.id==='decide'&&current.state==='进行中'&&!decision_limits.length&&(!agreement||agreement.stage==='implement')){
       current.state='待本人选择';
@@ -161,14 +189,18 @@ export async function packet(todo,record,refs,history=false) {
     if(route.next)delivery_issues.push('工作流尚待完成 · '+route.next.name+' · '+route.next.help);
     else if(effective.checks.some((_,i)=>!outcomeEvidence(current.evidence[i])))
       delivery_issues.push('请按当前流程的交付问题逐项提供可回查的依据');
-    if(effective.deliverables.length>1){
-      route.missing_deliverables=deliveryRows(events,effective).flatMap((row,i)=>
-        effective.checks.some((_,j)=>!outcomeEvidence(row.evidence[j]))?[i+1]:[]);
-      if(route.missing_deliverables.length)
-        delivery_issues.push('缺少逐项交付依据 · 第 '+route.missing_deliverables.join('、')+' 项');
-    }
     if(current.state==='已暂停'&&!agreement)delivery_issues.push('请先核对并恢复暂停的工作');
   }
+  // A fallback profile has no ordered steps. It must still prove each
+  // promised result, including the common case of just one deliverable.
+  const fallback=plan.task_stamp&&route&&!route.steps.length;
+  if(!ended&&(fallback||effective.deliverables?.length>1&&(route?.steps.length||plan.task_stamp))){
+    const missing=deliveryRows(events,effective).flatMap((row,i)=>
+      !row.evidence.some(outcomeEvidence)||effective.checks.some((_,j)=>!outcomeEvidence(row.evidence[j]))?[i+1]:[]);
+    if(route)route.missing_deliverables??=missing;
+    if(missing.length)proof_issues.push('缺少逐项交付依据 · 第 '+missing.join('、')+' 项');
+  }
+  delivery_issues.push(...proof_issues);
   if(agreement){
     change.effective.agreement=agreement;
     change.effective.authorization=agreement.label;
@@ -189,6 +221,13 @@ export async function packet(todo,record,refs,history=false) {
     current.next='先核对已决定的行动 · '+unread.title;
   }
   if(discussion_only&&change)change.effective.authorization='只继续讨论，用户重新授权前暂停实施';
+  if(scope_guard){
+    delivery_issues.unshift(scope_guard.message);
+    if(current.state!=='已暂停')current.state='待核对目标';
+    current.next=scope_guard.message;
+  }else if(agreement?.revised&&agreement.stage==='align'&&!ended){
+    current.next='按用户纠正重新说明范围和验收条件，原确认与成果不能替代本次核对';
+  }
   if(last.kind!=='finish') {
     blockers.push(...delivery_issues);
     blockers.push(...collaborationNotices(team));
@@ -233,7 +272,7 @@ export async function packet(todo,record,refs,history=false) {
   const reviewInfo=request?{request,response:review&&events.lastIndexOf(review)>events.lastIndexOf(request)?review:null,
     stale:stale || !['pass','request','return','finish'].includes(last.kind)}:null;
   return {
-    closing:closing(events,pending),discussion_only,decision_limits,
+    closing:closing(events,pending),discussion_only,decision_limits,scope_guard,coverage,proof_issues,
     project_id:todo.project_id,work_id:todo.id,title:todo.title,head:await digest(record.run?[todo,refs,record.run.run_id,record.run.revision]:[todo,refs]),
     ...(record.run?{run_id:record.run.run_id,revision:record.run.revision,...change}:{}),
     plan,decided,pending,current,related:refs,blockers,agreement,last_operation,delivery_issues,

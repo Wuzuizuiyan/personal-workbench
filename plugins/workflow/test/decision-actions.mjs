@@ -109,7 +109,7 @@ if(!legacy)await session('recover-action',async({call,plugin})=>{
   const two=await plugin('ask',{...at(one),...detail,question:'材料缺失怎么提示'});
   const review=await plugin('wrapup',work);
   assert.equal(review.items.length,2);
-  assert.equal(review.delivery_issues.length,0);
+  assert.deepEqual(review.delivery_issues,['缺少逐项交付依据 · 第 1、2 项']);
   firstId=review.next.id;
   secondId=review.items.find(r=>r.id!==firstId).id;
   assert.deepEqual([firstId,secondId].sort(),[one.decision_id,two.decision_id].sort());
@@ -252,7 +252,9 @@ if(!legacy)await session('reconcile',async({plugin,call})=>{
   assert.equal(paused.discussion_only,true);
   const restored=await plugin('progress',progress(paused,{paused:false,resume_authorization:'已收齐反馈，继续实施'}));
   assert.equal((await check(plugin,restored,1)).allowed,true);
-  const ready=await plugin('progress',progress(restored,{deliverable:1,evidence:['已核对反馈和交接材料']}));
+  const first=await plugin('progress',progress(restored,{deliverable:1,evidence:['已核对认领入口和反馈']}));
+  await assert.rejects(plugin('finish',{...at(first),result:'尚未核对交接材料'}),/逐项/);
+  const ready=await plugin('progress',progress(first,{deliverable:2,evidence:['交接材料可通过任务详情回查']}));
   const done=await plugin('finish',{...at(ready),result:'完成可交付部分，材料提示仍等录像'});
   assert.equal(done.audit.delivered,true);
   assert.equal((await call('get_todo',{id:work.work_id})).done,true);

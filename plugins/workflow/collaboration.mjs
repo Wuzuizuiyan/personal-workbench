@@ -62,12 +62,14 @@ const pathsOf=paths=>paths?.length?JSON.stringify([...paths].sort()):'';
 
 export function collaboration(record){
   if(!record.plan.collaboration)return;
-  const {events,plan}=record;
+  const {events}=record;
   const start=events.findLastIndex(e=>e.transfer);
-  const route=events[start]?.transfer.route||plan.route;
+  const route=events[start]?.transfer.route||record.plan.route;
+  const plan=route?.source==='correction'&&route.profile==='development'&&record.plan.required_roles?
+    {...record.plan,required_roles:Object.keys(roles)}:record.plan;
   const choice=route?.collaboration||plan.collaboration;
   const latest=new Map();
-  let changed=0,updated=0,tested=0,ownChange=0,ownResult=0,lastPaths='';
+  let changed=0,material=0,updated=0,tested=0,ownChange=0,ownResult=0,lastPaths='';
   const staged=choice==='auto'&&plan.staged_handoffs;
   // A positive result from another participant before a rejection does
   // not resolve it, even if the original participant later withdraws.
@@ -75,6 +77,7 @@ export function collaboration(record){
   for(const [i,e] of events.entries()){
     if(i<=start)continue;
     if(e.correction||e.kind==='ruling'&&e.choice==='adopt'){changed=i+1;ownResult=0;}
+    if(plan.task_stamp&&(e.correction&&e.correction_scope!=='detail'||e.kind==='ruling'&&e.choice==='adopt'))material=i+1;
     // A handoff-only report can repeat the current paths. A new set of
     // changes, a fresh implementation result, or an explicit work update
     // with changed files calls for a check of prior tests and acceptance.
@@ -114,7 +117,7 @@ export function collaboration(record){
     const upstream=h.role==='accept'?Math.max(updated,tested):h.role==='test'?updated:ownChange;
     const invalidated=h.role!=='implement'&&h.status==='done'?Math.max(changed,upstream,h.role==='accept'?claim:0):
       staged?Math.max(changed,upstream):changed;
-    if(staged&&h.status!=='withdrawn'&&h.revision<upstream)h.obsolete=true;
+    if(staged&&h.status!=='withdrawn'&&h.revision<Math.max(upstream,material))h.obsolete=true;
     if(h.status!=='withdrawn'&&(h.retained?.revision??h.revision)<invalidated)h.recheck=true;
     h.verification=h.dispatch&&h.evidence&&['done','returned'].includes(h.status)&&!h.recheck?'reported':'unverified';
   }

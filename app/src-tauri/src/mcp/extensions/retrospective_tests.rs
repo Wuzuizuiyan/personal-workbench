@@ -42,7 +42,8 @@ async fn a_shared_todo_does_not_merge_independent_runs() -> Result<()> {
     }
     assert_eq!(opening["history_search"], "unavailable");
     assert_eq!(opening["user_corrections"], Value::Null);
-    let finish = json!({"head":begin["head"],"result":"已核对"});
+    let checked = check_handoff(&f, &task, &begin).await?;
+    let finish = json!({"head":checked["head"],"result":"已核对"});
     f.workflow("finish", &task, finish, true).await?;
     let outside = {
         let c = f.host.access()?;
@@ -170,6 +171,17 @@ fn handoff() -> Value {
     json!({"task_type":"handoff","goal":"整理交接","why":"换人可以接续","acceptance":"交接可查","next":"核对交接"})
 }
 
+async fn check_handoff(f: &Fixture, task: &Value, v: &Value) -> Result<Value> {
+    assert_eq!(v["can_finish"], false);
+    let read = f.workflow("resume", task, json!({}), false).await?;
+    assert_eq!(read["run_id"], v["run_id"]);
+    assert_eq!(read["effective"]["goal"], "整理交接");
+    let proof = json!({"head":read["head"],"summary":"复查交接记录","deliverable":1,
+        "alignment":"从原待办可找回接手所需记录","next":"交付",
+        "evidence":["从原待办重读后执行编号一致，仍可查到整理交接目标"]});
+    f.workflow("progress", task, proof, true).await
+}
+
 async fn review_delivery(f: &Fixture, task: &Value, v: &Value, findings: &str) -> Result<Value> {
     let ask = json!({"head":v["head"],"question":"本次交接能否使用？"});
     let request = f.workflow("request_review", task, ask, true).await?;
@@ -195,7 +207,8 @@ async fn adoption_is_scoped_and_does_not_rewrite_older_runs() -> Result<()> {
     let now = f.workflow("resume", &task, json!({}), false).await?;
     assert_eq!(now["quality"]["items"], json!([]));
     assert_eq!(now["head"], old["head"]);
-    let done = json!({"head":now["head"],"run_id":old["run_id"],"result":"已交接"});
+    let checked = check_handoff(&f, &task, &now).await?;
+    let done = json!({"head":checked["head"],"run_id":old["run_id"],"result":"已交接"});
     let first = f.workflow("finish", &task, done.clone(), true).await?;
     assert_eq!(first["audit"]["attempts_count"], 1);
     assert_ne!(
@@ -255,7 +268,8 @@ async fn adoption_is_scoped_and_does_not_rewrite_older_runs() -> Result<()> {
     retry["retry"] = json!(true);
     let missed = f.workflow("begin", &task, retry.clone(), true).await?;
     assert_eq!(missed["quality"]["status"], "unavailable");
-    let close = json!({"head":missed["head"],"result":"独立完成移交"});
+    let checked = check_handoff(&f, &task, &missed).await?;
+    let close = json!({"head":checked["head"],"result":"独立完成移交"});
     let closed = f.workflow("finish", &task, close, true).await?;
     assert_eq!(closed["current"]["state"], "已交付");
     assert_eq!(closed["retrospective"]["saved"], false);

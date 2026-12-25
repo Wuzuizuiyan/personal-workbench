@@ -7,11 +7,11 @@ import {instanceActions} from './launcher.mjs';
 import {methodActions,methodPlan,selector} from './methods.mjs';
 import {localPreference} from './options.mjs';
 import {choiceActions} from './decisions.mjs';
-import {catalog as validateCatalog,executionRoute,preferences,selectRoute,snapshot,today} from './rules.mjs';
+import {catalog as validateCatalog,executionRoute,preferences,selectRoute,snapshot,today,workScope} from './rules.mjs';
 
 import {connection,supportsRuns,readRecord,persist,identity,latest as latestRun,confirmDelivery} from './runs.mjs';
-import {promise,movement,stepUpdate,transferUpdate} from './direction.mjs';
-import {agreementFields,agreementGuide,initialAgreement,preflight,progressRules,stages} from './agreement.mjs';
+import {bindSolo,consentCovers,correctedRoute,promise,movement,revokeSolo,stepUpdate,transferUpdate} from './direction.mjs';
+import {agreementFields,agreementGuide,coverageProof,initialAgreement,preflight,progressRules,revisedSections,sectionRange,stages,taskStamp} from './agreement.mjs';
 import {actionEvidence,attachQuality,checkpointData,deliveryEvidence,intents,lastAction,matchQuality,
   outcomeEvidence,qualityIssue,qualityView,requireQuality,resultChecks,taskType,usableEvidence} from './quality.mjs';
 
@@ -35,6 +35,7 @@ function describe(row,t,r,view,detail,version){
   if(detail)row.detail={authorization:effective.authorization,original_authorization:r.plan.authorization,deliverable:s.deliverable,
     changes:view.changes,observation:view.observation,action:s.action,basis:r.plan.basis,why:r.plan.why,acceptance:effective.acceptance,boundaries:effective.boundaries,
     corrections:s.corrections,alignment:s.alignment,documents:s.documents,checks:effective.checks,route:view.route,
+    scope_guard:view.scope_guard,coverage:view.coverage,
     evidence:s.evidence,review:view.review,collaboration:view.collaboration,blockers:view.notices,
     deliverables:effective.deliverables,acceptance_basis:view.acceptance_basis,
     agreement:view.agreement,operation:view.last_operation,quality:view.quality,
@@ -123,6 +124,15 @@ export async function overview(port,p={},detail=false,version) {
           const status=history?.at(-1)?.details.data?.route_status;
           if(status)Object.assign(row,{profile:status.name,route:status,version:plan.version});
           if(run.state==='waiting'&&status?.state==='待本人选择')row.state=status.state;
+          if(plan.task_stamp&&['running','waiting'].includes(run.state)){
+            const t=await port.call('get_todo',{id:run.todo_id});
+            const prior=history?.at(-1)?.details.data?.bound_task||plan.task_stamp;
+            const now=await taskStamp(t);
+            if(!t.done&&(prior.title!==now.title||prior.note!==now.note)){
+              row.state='待核对目标';
+              row.next='标题或备注已变化，先用 resume 核对原目标和本次纠正';
+            }
+          }
           if(row.connection.conflict){row.state='待核对';row.next=row.connection.next;}
         }
       } catch(err){row.state='待核对';row.next=err.message;}
@@ -153,7 +163,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     return p;
   }
   async function catalog(p) {
-    keys(p,['project_id','work_id','goal','routing','profile','task_type','require_collaboration','collaboration']);
+    keys(p,['project_id','work_id','goal','acceptance','restatement','deliverables','routing','profile','task_type','require_collaboration','collaboration','solo_basis']);
     const owner=await project(p.project_id);
     const preference=localPreference(port,flows,owner) || await preferences(port,flows,owner);
     const todo=p.work_id===undefined?null:await task(p);
@@ -170,14 +180,25 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       }catch{return {...status(undefined,outside),...status(undefined,null)};}
     };
     const entry=await assess();
-    const selection=todo&&(entry.state!=='available'||entry.external_run_id||todo.done)?
-      {mode:['connected','legacy'].includes(entry.state)?'resume':'inspect',reason:entry.next}:
-      executionRoute(selectRoute(flows,preference,port.settings,p,todo?.title),
-        p.collaboration??port.settings?.collaboration,p.require_collaboration);
+    let selection;
+    if(todo&&(entry.state!=='available'||entry.external_run_id||todo.done))
+      selection={mode:['connected','legacy'].includes(entry.state)?'resume':'inspect',reason:entry.next};
+    else {
+      const brief=workScope(p,todo||{});
+      const route=selectRoute(flows,preference,port.settings,p,todo?.title,brief);
+      try{
+        selection=bindSolo(executionRoute(route,mode(p.collaboration),p.require_collaboration),p.solo_basis,
+          brief.goal?.trim(),brief);
+      }catch(err){
+        if(p.collaboration!=='solo')throw err;
+        selection={...executionRoute(route,'auto',p.require_collaboration),solo_blocked:err.message};
+      }
+      if(selection.mode==='use')selection.sections=sectionRange(...brief.facts);
+    }
     return {project_id:owner.id,project:owner.name,preference,version:flows.version,
       connection:entry,selection,
       common:flows.common,profiles:flows.profiles,method:selector(port,owner.id),
-      ...(supportsRuns(port)?{collaboration:mode(port.settings?.collaboration),agreement:agreementGuide}:{})};
+      ...(supportsRuns(port)?{collaboration:'auto',agreement:agreementGuide}:{})};
   }
 
   async function load(p,write=false,retryFinish=false) {
@@ -224,7 +245,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
 
   async function check(p) {
     keys(p,[...ids,'changes','deliverable','action','head','intent','role','step','switch_profile','can_continue','requested','on_topic','publication_source']);
-    const {view}=await load({project_id:p.project_id,work_id:p.work_id,run_id:p.run_id});
+    const {view,todo}=await load({project_id:p.project_id,work_id:p.work_id,run_id:p.run_id});
     const plan=view.effective||view.plan;
     const motion=view.run_id&&p.action?movement({...p,summary:p.action},{plan}):null;
     const violations=outside(plan,cleanPaths(p.changes));
@@ -235,7 +256,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
         requireThat(p.step===undefined||p.switch_profile===undefined,'切换流程和完成步骤需分开核对');
         if(p.switch_profile!==undefined){
           requireThat(!p.changes?.length,'切换流程和提交改动请分开核对');
-          const proposed=transferUpdate(p.switch_profile,view,flows);
+          const proposed=transferUpdate(p.switch_profile,view,flows,todo);
           verdict.proposed_route={...proposed.route,retained:proposed.retained};
         }
         else stepUpdate(p.step,view,[],true);
@@ -250,7 +271,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       deviation:motion?.warning??(motion?undefined:view.current.warning),
       corrections:view.current.corrections,acceptance:plan.acceptance,violations,decision_limits:view.decision_limits,discussion_only:view.discussion_only,
       pending:view.pending,assumptions:view.current.assumptions,next:view.current.next,acceptance_basis:view.acceptance_basis,
-      quality:view.quality,...(view.route?{route:view.route}:{}),
+      quality:view.quality,scope_guard:view.scope_guard,coverage:view.coverage,...(view.route?{route:view.route}:{}),
       ...(view.collaboration?{collaboration:view.collaboration}:{}),
       question:'即使下一步完全成功，能证明用户原目标的哪一部分？',
       instruction:verdict.reasons[0]||(view.agreement?'仅核对本次提交的事实，实际权限、目标关联和外部操作由客户端核实。':
@@ -271,7 +292,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
   }
 
   async function begin(p) {
-    keys(p,[...ids,'actor','goal','why','acceptance','boundaries','allowed_paths','profile','routing','task_type','assumptions','next','deliverables','authorization','basis','retry','method','parameters','collaboration','require_collaboration',...agreementFields,...groups]);
+    keys(p,[...ids,'actor','goal','why','acceptance','boundaries','allowed_paths','profile','routing','task_type','assumptions','next','deliverables','authorization','basis','retry','method','parameters','collaboration','require_collaboration','solo_basis',...agreementFields,...groups]);
     // Reuse a real deliverable. Creating and scheduling a new one remains the normal
     // workbench action, so an already registered task never needs a shadow task.
     const owner=await project(p.project_id,true);
@@ -279,7 +300,8 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     requireThat(!todo.done,'已完成的待办不能重复开工');
     const separate=supportsRuns(port);
     const pref=localPreference(port,flows,owner) || await preferences(port,flows,owner);
-    const route=separate?selectRoute(flows,pref,port.settings,p,todo.title):null;
+    const brief=separate?workScope(p,todo):null;
+    const route=separate?selectRoute(flows,pref,port.settings,p,todo.title,brief):null;
     requireThat(!route||route.mode==='use',route?.reason);
     requireThat(separate||p.routing===undefined,'按交付物选型需要支持独立执行记录的工作台');
     if(route?.requires_alignment&&p.stage===undefined)p={...p,stage:'align'};
@@ -287,7 +309,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       p={why:'完成已明确的小范围修改',acceptance:p.goal,next:'执行并核对实际结果',...p};
     }
     const agreement=initialAgreement(p,separate);
-    const collaboration=separate?mode(p.collaboration===undefined?port.settings?.collaboration:p.collaboration):undefined;
+    const collaboration=separate?mode(p.collaboration):undefined;
     const required=requiredRoles(p.require_collaboration,agreement,collaboration);
     const commitment=agreement&&p.authorization===undefined?{...p,authorization:stages[agreement.stage]}:p;
     requireThat(separate||p.collaboration===undefined,'选择分工方式需要支持独立执行记录的工作台');
@@ -312,14 +334,16 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       project_id:owner.id,work_id:todo.id,goal,why:text(p.why,'动机'),acceptance:text(p.acceptance,'验收场景'),
       boundaries:strings(p.boundaries,'已确认边界'),allowed_paths:cleanPaths(p.allowed_paths),
       ...snapshot(flows,pref,route?.profile??p.profile),...(agreement?{agreement}:{}),
-      ...(route?{route:executionRoute(route,collaboration,required.required_roles),extra_checks:pref.extra_checks}:{}),
+      ...(route?{route:bindSolo(executionRoute(route,collaboration,required.required_roles),p.solo_basis,goal,brief),
+        task_stamp:await taskStamp(todo),
+        sections:sectionRange(...brief.facts),extra_checks:pref.extra_checks}:{}),
       ...(separate?{entry_version:1,...promise(commitment),collaboration,...required}:{}),
-      ...(collaboration==='auto'?{staged_handoffs:true}:{}),
+      ...(separate?{staged_handoffs:true}:{}),
       ...await methodPlan(port,owner.id,p.method,p.parameters),
     },events:[{...event('begin',p),summary:'已登记目标',next:text(p.next,'下一步'),
       assumptions:strings(p.assumptions,'待验证假设'),...additions(p)}]};
     if(separate){
-      record.plan.task_type=taskType(p,record.plan);
+      record.plan.task_type=route.source==='content'?'design':taskType(p,record.plan);
       record.plan.quality=await matchQuality(port,record.plan);
     }
     const refs=await related(port,record);
@@ -339,7 +363,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     const {record,todo,refs}=state;
     const seal=record.events.at(-1);
     if(seal.kind==='finish') {
-      requireThat(!todo.done&&p.alignment&&await digest(refs)!==seal.basis,
+      requireThat(!todo.done&&p.alignment&&(await digest(refs)!==seal.basis||state.view.scope_guard),
         '已交付的记录只能回看。若仅完成备注，请先按原参数重试交付。');
       // A decision or evidence changed between sealing the note and completing the task.
       // Preserve the previous attempt and require fresh evidence and review.
@@ -347,6 +371,45 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     }
     requireThat(todo.status==='doing','请先核对并开始原待办');
     const next=await build(state);
+    if(state.view.scope_guard)requireThat(['stop','return'].includes(next.kind)||next.correction&&next.correction_scope!=='detail',
+      state.view.scope_guard.message);
+    if(record.plan.task_stamp&&next.correction&&next.correction_scope!=='detail'){
+      next.task_stamp=await taskStamp(todo);
+      // Unchanged task text can still describe the original, wider brief.
+      const changed=state.view.scope_guard?.changed||[];
+      next.sections=sectionRange(next.correction,...changed.map(key=>todo[key]));
+    }
+    if(state.view.route?.solo_basis&&(next.task_stamp||next.kind==='ruling'&&next.choice==='adopt'))
+      next.transfer=revokeSolo(state.view);
+    if(record.plan.task_stamp&&next.gate?.type==='restate'){
+      const fresh=workScope({...next.gate,restatement:p.gate}).facts;
+      requireThat(!(next.gate.clear_coverage&&sectionRange(...fresh)),'复述仍要求逐项覆盖，不能同时清除范围');
+      if(!next.gate.clear_coverage)
+        next.gate.sections=revisedSections(state.view.effective.sections,record.events,fresh,
+          state.view.agreement.revised===true);
+    }
+    if(record.plan.task_stamp&&next.gate?.type==='confirm'){
+      const revision=record.events.findLast(e=>e.gate?.type==='restate')?.gate;
+      const effective=state.view.effective;
+      const target=state.view.agreement.revised?{...revision,goal:revision.goal??effective.goal,acceptance:revision.restatement.outcome}:
+        {...effective,restatement:revision.restatement};
+      const brief=workScope(target,todo);
+      const transfer=correctedRoute(state.view,revision,todo.title,flows,brief);
+      if(transfer)next.transfer=transfer;
+      else if(state.view.route?.solo_basis&&!consentCovers(state.view.route.solo_basis,brief))
+        next.transfer=revokeSolo(state.view);
+    }
+    if(record.plan.task_stamp&&next.kind==='ruling'&&next.choice==='adopt'){
+      const change=record.events.findLast(e=>e.change?.decision_id===next.decision_id)?.change;
+      if(change&&['goal','acceptance','deliverables'].includes(change.field)){
+        const revised={[change.field]:change.proposed};
+        const brief=workScope({...state.view.effective,...revised},todo);
+        const transfer=correctedRoute(state.view,revised,todo.title,flows,brief);
+        if(transfer)next.transfer=transfer;
+        const fields=workScope(revised).facts;
+        next.sections=revisedSections(state.view.effective.sections,[],fields);
+      }
+    }
     if(state.view.quality?.recovery_pending)next.recovered={status:'matched',
       items:state.view.quality.items.map(({active,...r})=>r)};
     record.events.push(next);
@@ -380,12 +443,12 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
 
   async function progress(p) {
     keys(p,[...writing,'summary','alignment','next','correction','assumptions','verified','changes','step','switch_profile',
-      'evidence','paused','detach','reason','deliverable','action','blockers','handoffs','gate','correction_scope','resume_authorization','intent','publication_source',...groups]);
-    return append(p,({record,view})=>{
+      'evidence','coverage','paused','detach','reason','deliverable','action','blockers','handoffs','gate','correction_scope','resume_authorization','intent','publication_source',...groups]);
+    return append(p,({record,view,todo})=>{
       const previous=view.current;
       if(p.switch_profile!==undefined){
         keys(p,[...writing,'switch_profile','deliverable']);
-        const transfer=transferUpdate(p.switch_profile,view,flows);
+        const transfer=transferUpdate(p.switch_profile,view,flows,todo);
         requireThat(previous.state!=='已暂停','当前执行已暂停，请先核对并恢复');
         const summary='转入'+transfer.route.name+' · '+transfer.reason;
         const motion=movement({summary,deliverable:p.deliverable??(view.effective.deliverables.length===1?1:undefined)},
@@ -401,7 +464,17 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       const evidence=strings(p.evidence,'验收证据',16,1800);
       const changes=cleanPaths(p.changes);
       const ordinary=p.gate===undefined&&p.correction===undefined&&p.paused===undefined&&!p.handoffs;
+      if(view.route?.profile==='development'&&view.route.solo_basis&&ordinary&&(changes.length||evidence.length||p.intent==='implement')){
+        requireThat(p.step?.id==='build'||p.step?.id==='check','单人开发须先交回实现版本，再按同一版本单独实测');
+        if(p.step.id==='check')requireThat(!changes.length,'自查不能同时改动实现，请先登记新版本');
+      }
       const via=p.step??(view.route?.standalone&&ordinary&&evidence.length?'check':undefined);
+      let coverage;
+      if(p.coverage!==undefined){
+        requireThat(!p.gate&&!p.correction&&p.paused===undefined&&evidence.some(outcomeEvidence),
+          '请将逐项依据随本次实际成果一起交回');
+        coverage=coverageProof(p.coverage,view.effective.sections);
+      }
       let step;
       if(via!==undefined){
         requireThat(ordinary&&previous.state!=='已暂停','步骤交回须与分工、纠正、暂停和授权分开登记');
@@ -436,7 +509,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       if(checked)requireThat(checked.proposal===(stage==='plan'?update.gate.plan:update.gate.restatement.scope),
         '复述范围或提交计划已变化，请先用 checkpoint 核对本次原文');
       const paused=p.paused||view.agreement&&view.current.state==='已暂停'&&p.paused!==false;
-      if(view.agreement&&(p.gate||p.correction||p.paused!==undefined)&&p.deliverable===undefined)delete motion.warning;
+      if((view.agreement||view.plan.task_stamp&&p.correction)&&(p.gate||p.correction||p.paused!==undefined)&&p.deliverable===undefined)delete motion.warning;
       requireThat(p.paused===undefined||typeof p.paused==='boolean','暂停标记必须是真假值');
       const team=handoffUpdates(p,record,view.collaboration);
       const actual=evidence.some(usableEvidence);
@@ -452,7 +525,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
         alignment:text(p.alignment,'这一步如何证明目标或哪里偏离'),next:text(p.next,'下一步'),
         correction:p.correction===undefined?undefined:text(p.correction,'用户纠正'),assumptions,verified,
         ...motion,...update,...team,...actions,...(step?{step}:{}),intent:p.intent,publication_source:p.publication_source,
-        changes,evidence,...additions(p),...unlink(p)};
+        changes,evidence,coverage,...additions(p),...unlink(p)};
     });
   }
 
@@ -505,6 +578,10 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
       requireThat(typeof p.passed==='boolean','请明确复核是否通过');
       const result=event(p.passed?'pass':'return',p);
       requireReviewer(view,result.actor);
+      if(p.passed){
+        requireThat(!view.scope_guard,view.scope_guard?.message);
+        requireThat(!view.proof_issues.length,view.proof_issues.join('。'));
+      }
       if(view.route?.steps.length){
         requireThat(outcomeEvidence(text(p.findings,'复核依据')),'请说明实际核对的成果、结果或具体缺口，不能只写复核状态');
         if(p.passed)requireThat(!view.route.missing_deliverables?.length,'请先核对各交付项的依据，缺失时应退回');
@@ -530,6 +607,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     keys(p,[...writing,'result','documents']);
     const initial=await load(p,true,true);
     const {todo,record,view,refs}=initial;
+    requireThat(!view.scope_guard,view.scope_guard?.message);
     const result=text(p.result,'交付结果'), documents=text(p.documents??'未登记额外资料','文档复筛说明');
     const actor=text(p.actor,'参与者署名',80);
     let seal=record.events.at(-1);
@@ -549,6 +627,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
     }
     const id=identity(todo,record.run);
     let latest=await load(id);
+    requireThat(!latest.view.scope_guard,latest.view.scope_guard?.message);
     requireThat(await digest(latest.record.events.at(-1))===await digest(seal),'交付过程发生变化，请先重新核对');
     if(!latest.todo.done) {
       requireThat(latest.todo.status==='doing' && !latest.owner.archived,'请先核对工作台原待办状态');

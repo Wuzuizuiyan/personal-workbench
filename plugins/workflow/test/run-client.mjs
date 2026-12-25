@@ -16,7 +16,7 @@ const routes={list_runs:'desktop_query',read_run:'desktop_query',start_run:'desk
 
 export function isolatedSessions(executable) {
   const {exe,root,env}=isolated(executable);
-  return async function session(name,run) {
+  return async function session(name,run,settings={}) {
     const child=spawn(exe,['--mcp'],{cwd:root,env,windowsHide:true,stdio:['pipe','pipe','inherit']});
     const closed=once(child,'close');
     const lines=createInterface({input:child.stdout,crlfDelay:Infinity})[Symbol.asyncIterator]();
@@ -52,7 +52,7 @@ export function isolatedSessions(executable) {
         const value=response.structuredContent??JSON.parse(plain);
         return routes[action]?value.result:value;
       }
-      const port={provider:'client',call,supports:action=>Object.hasOwn(routes,action),
+      const port={provider:'client',call,settings,supports:action=>Object.hasOwn(routes,action),
         read:async uri=>(await request('resources/read',{uri})).contents[0].text};
       const plugin=(action,params,transport=call)=>invoke({...port,call:transport},assets,action,params);
       return await run({call,plugin,writes});
