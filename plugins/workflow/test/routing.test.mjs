@@ -30,6 +30,33 @@ test('增补累积到本轮确认，明确缩减后不再带回无关的旧章�
   assert.deepEqual(revisedSections(narrowed,[...both,{gate:{type:'confirm'}},{task_stamp:{},correction:'补充来源'}],[]),narrowed);
 });
 
+test('替换范围按全部并列编号去重后检查上限，纠正事件和复述沿用同一规则',()=>{
+  const before={first:1,last:10};
+  const revised=s=>revisedSections(before,[],[s]);
+  assert.deepEqual(revised('仅第三节'),{first:3,last:3});
+  for(const prefix of ['只覆盖','仅覆盖','改为覆盖','替换为','缩减至']){
+    const list=prefix+'第1节、第3至5节';
+    const expected={first:1,last:5,numbers:[1,3,4,5]};
+    assert.deepEqual(revised('原范围第1至10节，'+list),expected);
+    assert.deepEqual(revisedSections(before,[{task_stamp:{},correction:list}],[]),expected);
+    assert.deepEqual(revised(prefix+'第1至32章及第32至64章'),{first:1,last:64});
+    assert.throws(()=>revised(prefix+'第1节、第2至80节'),/64/);
+    assert.throws(()=>revised(prefix+'第1至33项与第40至71项'),/64/);
+  }
+});
+
+test('四位及更长的章节编号按完整数字解析，超限或失去精度时拒绝',()=>{
+  const revised=scope=>revisedSections({first:1,last:10},[],[scope]);
+  assert.deepEqual(revised('只覆盖第1节、第1000节'),{first:1,last:1000,numbers:[1,1000]});
+  assert.throws(()=>revised('只覆盖第1节、第2至1000节'),/64/);
+  assert.deepEqual(revised('只覆盖第1节、第999至1000节'),{first:1,last:1000,numbers:[1,999,1000]});
+  const max=Number.MAX_SAFE_INTEGER;
+  assert.deepEqual(sectionRange('覆盖第'+max+'节'),{first:max,last:max});
+  assert.throws(()=>sectionRange('覆盖第1至'+max+'节'),/64/);
+  assert.throws(()=>sectionRange('覆盖第9007199254740992节'),/安全整数/);
+  assert.throws(()=>sectionRange('覆盖第1至9007199254740992节'),/安全整数/);
+});
+
 test('验收、清单、确认范围和待办正文共同约束交付，分段范围不能只交第一段',()=>{
   const task={title:'制作写作 Skill',note:'完整覆盖第7至8节'};
   const brief=workScope({goal:task.title,deliverables:['第2至4节完整覆盖'],
@@ -152,7 +179,7 @@ test('整项单人执行要有明确肯定的原话，不从拒绝、反问或�
   for(const question of ['开发导出接口是否坚持独立测试，每个角色都单独派人？','开发导出接口是否由我单人测试？',
     '开发导出接口是否允许单人处理还是请同事验收？','这次能否由我自己完成开发另一个入口？'])
     assert.throws(()=>consent('可以',question),/本人/,question);
-  for(const quote of ['这次允许你单人完成','你自己做吧','这次你一个人做就行','我同意本次由你独自完成',
+  for(const quote of ['这个简单，你一个人做完就行','好的，走单人模式吧','这次允许你单人完成','你自己做吧','这次你一个人做就行','我同意本次由你独自完成',
     '可以用单人模式','开发导出接口，这次由你单人完成','本次同意单人执行'])
     assert.equal(consent(quote).solo_basis.quote,quote);
   for(const question of ['关于开发导出接口，是否允许本次由你单人执行？','开发导出接口可以由我一个人完成吗？'])
@@ -291,6 +318,10 @@ test('新改动和用户纠正使推演失效，不接受跳步或把工作台�
 
 test('工作流与复盘声明彼此真实版本，并遵守宿主的扩展容量',()=>{
   const flow=JSON.parse(file('manifest.json')),retro=JSON.parse(file('../retrospective/manifest.json'));
+  assert.deepEqual([flow.version,retro.version],['2.7.0','1.1.3']);
+  for(const s of [flow.extension.hint,flows.common.join(''),file(flow.extension.guide),file('README.md')]){
+    for(const word of ['端到端主路径','有出处','backlog','已核实事实、推断、示意例和未知项'])assert.ok(s.includes(word),word);
+  }
   assert.equal(flow.version,flows.version);
   for(const [source,target] of [[flow,retro],[retro,flow]]){
     const imports=source.extension.imports.filter(row=>row.plugin_id===target.name);
@@ -300,4 +331,131 @@ test('工作流与复盘声明彼此真实版本，并遵守宿主的扩展容�
   assert.ok(flow.extension.modules.length<=24&&flow.extension.actions.length<=32);
   assert.ok(Buffer.byteLength(flow.extension.hint)<=720);
   assert.ok(Buffer.byteLength(file(flow.extension.guide))<=65536);
+});
+
+test('审查对象和历史说明不算实施，显式只读目标保留，实际开发不能降级',()=>{
+  for(const verb of ['审查','审计','评估','核查','复盘','阅读','复核'])
+    assert.equal(select(verb+'工作流实现代码').profile,'research',verb);
+  const todo={title:'审查工作流实现',note:'此前由 Codex 实现导出功能'};
+  for(const [profile,target] of [['research'],['design','final'],['diagnosis','cause']]){
+    const p={goal:'查阅使用记录',routing:{kind:profile,target}};
+    const route=selectRoute(flows,pref,{},p,todo.title,workScope(p,todo));
+    assert.equal(route.profile,profile);
+    assert.equal(route.target,target);
+    assert.ok(route.diagnostics.matches.some(m=>m.field==='todo.note'&&m.rule==='history'));
+    const dev=select(p.goal,{profile,routing:{target},deliverables:['修改代码实现导出功能']});
+    assert.equal(dev.profile,'development');
+    assert.equal(dev.target,undefined);
+    assert.equal(dev.diagnostics.overridden,profile);
+    assert.equal(dev.diagnostics.matches[0].field,'deliverables[0]');
+  }
+  for(const goal of ['修复‘只讨论’误判','修复“仅讨论”误判','先讨论一下，然后实现导出','审查实现，并写代码','修改此前实现的代码'])
+    assert.equal(select(goal).profile,'development',goal);
+  for(const goal of ['审查现有工作流实现，此前由 Codex 实现','只读检查历史执行记录',
+    '之前由团队开发导出功能','原有实现','已有实现','历史审计'])
+    assert.equal(select(goal,{profile:'research'}).profile,'research',goal);
+});
+
+test('历史和测试作为业务对象时保留开发与部署信号',()=>{
+  for(const item of ['历史记录页面新增导出功能','历史订单重构','测试页面新增导出功能','测试订单重构',
+    '测试页面加入导出按钮','测试表单放置提交按钮','测试环境迁移数据库','测试环境部署新版本',
+    '此前的页面加入导出按钮','背景：历史记录页面新增导出功能']){
+    assert.equal(select(item,{profile:'research'}).profile,'development',item);
+    const route=select('修改按钮文案',{profile:'quick',deliverables:[item]});
+    assert.equal(route.profile,'development',item);
+    assert.ok(route.diagnostics.matches.some(m=>m.rule==='software_delivery'&&m.field==='deliverables[0]'));
+  }
+  for(const item of ['测试环境部署新版本','测试环境迁移数据库','历史数据库迁移']){
+    const deploy=select('修改按钮文案',{profile:'quick',routing:{risk:'low'},deliverables:[item]});
+    assert.equal(deploy.profile,'development');
+    assert.equal(deploy.risk,'high');
+    assert.equal(deploy.requires_alignment,true);
+    assert.ok(deploy.diagnostics.matches.some(m=>m.rule==='high_risk'&&m.field==='deliverables[0]'));
+  }
+  assert.equal(select('测试编辑器自动保存',{profile:'research'}).profile,'research');
+  assert.equal(select('测试部署脚本').requires_alignment,false);
+});
+
+test('纯讨论优先于客户端提示，引语与后续实施动作仍按实际任务判定',()=>{
+  for(const hint of [{profile:'quick'},{profile:'development'},{routing:{kind:'research'}},{task_type:'development'}]){
+    const topics='编辑器自动保存、编辑器一键导出';
+    for(const goal of ['只讨论编辑器自动保存','仅讨论方案','先聊聊不做改动','仅讨论实现方案',
+      '只讨论'+topics,'仅讨论'+topics,'只讨论'+topics+'，不做任何改动',
+      ...['不做任何改动','不改代码','暂不动手','只交流不实施'].map(stop=>topics+'，'+stop)])
+      assert.equal(select(goal,hint).mode,'skip',goal);
+    for(const goal of ['修复“只讨论”误判','先讨论一下，然后实现导出功能','先讨论再实现导出',
+      '暂不动手，先讨论方案，随后实现导出','先讨论，不改代码，然后给编辑器接入自动存档'])
+      assert.equal(select(goal,hint).profile,'development',goal);
+  }
+  assert.equal(select('先讨论一下，然后修改按钮文案').mode,'use');
+  assert.equal(select('先讨论一下，然后清空数据库').requires_alignment,true);
+  assert.equal(select('只讨论方案',{profile:'development',deliverables:['实现导出功能']}).mode,'skip');
+});
+
+test('发布风险扫描整个约定，读取生产资料和否定操作不触发高风险',()=>{
+  const p={goal:'整理文件',routing:{risk:'low'}};
+  for(const action of ['发布新版本','部署服务','上线','清空数据库','先查看生产环境再部署']){
+    const route=selectRoute(flows,pref,{},p,'',workScope(p,{note:action}));
+    assert.equal(route.requires_alignment,true,action);
+    assert.equal(route.diagnostics.matches.find(m=>m.rule==='high_risk').field,'todo.note');
+    assert.equal(select(p.goal,{deliverables:[action]}).risk,'high');
+  }
+  for(const goal of ['调研生产环境','查看生产环境','审查部署脚本','仅查看生产环境，不发布'])
+    assert.equal(select(goal).requires_alignment,false,goal);
+});
+
+test('否定的范围不触发上限，正向单节、分段和上限仍生效',()=>{
+  assert.equal(sectionRange('无需完整覆盖第1至100节'),undefined);
+  assert.equal(sectionRange('完整交付一项功能'),undefined);
+  assert.deepEqual(sectionRange('第5节'),{first:5,last:5});
+  assert.deepEqual(sectionRange('不用覆盖第1节至第100节，只核对第3节'),{first:3,last:3});
+  assert.deepEqual(sectionRange('完整覆盖第2章到第4章、第6～7章'),{first:2,last:7,numbers:[2,3,4,6,7]});
+  assert.throws(()=>sectionRange('完整覆盖第1至100节'),/64/);
+});
+
+test('否定覆盖延续到所有并列范围，转折和新句恢复正向核对',()=>{
+  assert.equal(sectionRange('无需覆盖第1节、第2节'),undefined);
+  assert.equal(sectionRange('无需覆盖第1至3节、第5至100节'),undefined);
+  assert.deepEqual(sectionRange('第1节，第2节'),{first:1,last:2});
+  for(const prefix of ['无需覆盖','不用核对','不必检查','不需要包含','不要求覆盖','跳过','排除']){
+    const excluded=prefix+'第1节，第2节和第3节及第4节与第5节,第6节';
+    assert.equal(sectionRange(excluded),undefined,prefix);
+    assert.deepEqual(sectionRange(excluded+'，但需要覆盖第8节、第10节'),{first:8,last:10,numbers:[8,10]});
+  }
+  for(const turn of ['但覆盖','仅核对','只检查','需要','改为','要求覆盖','。','；'])
+    assert.deepEqual(sectionRange('无需覆盖第1节、第2节'+turn+'第4节'),{first:4,last:4},turn);
+  assert.deepEqual(sectionRange('覆盖第1节、跳过第2节和第3节，改为覆盖第5节'),{first:1,last:5,numbers:[1,5]});
+  assert.throws(()=>sectionRange('无需覆盖第1节、第2节，但要求覆盖第5至100节'),/64/);
+});
+
+test('后置否定作用于整组编号，独立的肯定要求保留',()=>{
+  for(const join of ['、','和','及','与','以及','，']){
+    for(const suffix of ['无需覆盖','不用核对','不要求覆盖','跳过','排除']){
+      const excluded='第1至100节'+join+'第102节'+suffix;
+      assert.equal(sectionRange(excluded),undefined,excluded);
+      for(const boundary of ['。','；','，','、'])
+        assert.deepEqual(sectionRange('第7节需要覆盖'+boundary+excluded+'；覆盖第9节'),{first:7,last:9,numbers:[7,9]});
+    }
+  }
+  assert.deepEqual(sectionRange('第1节需要核对、第2节与第3节不用核对'),{first:1,last:1});
+  assert.deepEqual(sectionRange('第1至100节、第102节无需覆盖以及第3节需要覆盖'),{first:3,last:3});
+  assert.deepEqual(sectionRange('覆盖第1节和第2节跳过第3节'),{first:1,last:2});
+  assert.throws(()=>sectionRange('第1至100节需要覆盖、第102节无需覆盖'),/64/);
+});
+
+test('非开发单人设计可登记本人选择，细节纠正保留步骤，实质纠正重核',()=>{
+  const route=bindSolo({...select('设计玩法定稿'),collaboration:'solo'},undefined,'设计玩法定稿');
+  const plan={route},events=[];
+  const state=()=>routeState({plan,events},plan,{});
+  for(const {id} of route.steps){
+    const evidence=['样例第二段的操作结果'];
+    const raw=id==='decide'?{id,source:'本人选第二稿'}:id;
+    const {step}=stepUpdate(raw,{route:state()},evidence);
+    events.push({kind:'progress',step,evidence});
+  }
+  events.push({kind:'progress',correction:'标点统一',correction_scope:'detail'});
+  assert.equal(state().completed[3].source,'本人选第二稿');
+  assert.equal(state().next,null);
+  events.push({kind:'progress',correction:'更换受众'});
+  assert.equal(state().next.id,'explore');
 });

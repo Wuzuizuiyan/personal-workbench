@@ -1,5 +1,5 @@
 import {acceptanceBasis} from './assessment.mjs';
-import {deliveryChangedAt,deliveryRows,lastAction,outcomeEvidence} from './quality.mjs';
+import {activePaths,changed,deliveryChangedAt,deliveryRows,lastAction,outcomeEvidence} from './quality.mjs';
 // Project-bound views are rebuilt from the workbench on every read.
 import {closing,decisionLimits} from './decision-followup.mjs';
 import {direction,routeState} from './direction.mjs';
@@ -100,6 +100,7 @@ export function stateOf(record) {
   const events=record.events;
   const last=lastAction(events);
   const point=events.findLast(e=>['begin','pause','progress'].includes(e.kind));
+  const proof=events.findLast(e=>['begin','pause','progress'].includes(e.kind)&&e.correction_scope!=='detail');
   const sealed=last.kind==='finish';
   const stopped=last.kind==='stop';
   const [state,next]=({
@@ -113,7 +114,7 @@ export function stateOf(record) {
     action:point.action,deliverable:point.deliverable,warning:point.warning,blockers:point.blockers,
     reported_at:sealed?last.at:point.at,updated_at:last.at,
     alignment:point.alignment,corrections:events.filter(e=>e.correction).map(e=>e.correction),
-    assumptions:point.assumptions||[], evidence:point.evidence||[],changes:point.changes||[],
+    assumptions:point.assumptions||[], evidence:proof?.evidence||[],changes:activePaths(events),
     documents:sealed?last.documents:undefined,
   };
 }
@@ -141,9 +142,7 @@ export async function packet(todo,record,refs,history=false) {
   const stale=['pass','request'].includes(last.kind)&&(basis!==last.basis||
     request&&deliveryChangedAt(events)>events.lastIndexOf(request)+1);
   const reviewPending=request&&!['finish','stop'].includes(last.kind)&&(stale||last.kind!=='pass');
-  const delivery_issues=deliveryIssues(agreement,team,current,reviewPending);
-  if(!agreement&&!team?.sequence?.active&&reviewPending&&(plan.quality?.items.length||events.some(e=>e.recovered||e.transfer)||plan.route?.steps.length))
-    delivery_issues.push('已发起的复核尚未通过或依据已失效，请先取得针对当前成果的复核');
+  const delivery_issues=deliveryIssues(agreement,team,current,reviewPending,outside(plan,current.changes));
   for(const limit of decision_limits)delivery_issues.push((limit.unconfirmed?'待核对已决定的行动 · ':'交付依赖未决定 · ')+limit.title);
   if(discussion_only)delivery_issues.push('按用户决定只继续讨论');
   if(todo.done&&!['finish','stop'].includes(last.kind))
@@ -157,7 +156,7 @@ export async function packet(todo,record,refs,history=false) {
   const proof_issues=[];
   let coverage;
   if(effective.sections){
-    const lastProof=events.findLast(e=>e.correction||e.transfer||e.kind==='ruling'&&e.choice==='adopt'||
+    const lastProof=events.findLast(e=>changed(e)||
       e.kind==='progress'&&(e.step||e.changes?.length||e.evidence?.length||e.intent==='implement'));
     const {first,last:through,numbers}=effective.sections;
     const entries=lastProof?.coverage||[];
@@ -189,7 +188,6 @@ export async function packet(todo,record,refs,history=false) {
     if(route.next)delivery_issues.push('工作流尚待完成 · '+route.next.name+' · '+route.next.help);
     else if(effective.checks.some((_,i)=>!outcomeEvidence(current.evidence[i])))
       delivery_issues.push('请按当前流程的交付问题逐项提供可回查的依据');
-    if(current.state==='已暂停'&&!agreement)delivery_issues.push('请先核对并恢复暂停的工作');
   }
   // A fallback profile has no ordered steps. It must still prove each
   // promised result, including the common case of just one deliverable.
@@ -241,8 +239,6 @@ export async function packet(todo,record,refs,history=false) {
     if(current.state==='已暂停')blockers.push('这项工作已暂停，请先重新核对目标');
     if(current.assumptions.length)blockers.push('还有未验证的假设');
     if(current.evidence.length!==effective.checks.length)blockers.push('请按验收问题逐项给出证据');
-    const extra=outside(plan,current.changes);
-    if(extra.length) blockers.push('核对范围外的改动 · '+extra.join('、'));
     if(plan.allowed_paths?.length&&!current.changes.length)blockers.push('请列明本次实际改动路径');
     for(const r of refs) {
       if(r.status==='missing') blockers.push('请核对失效的关联 '+r.id);

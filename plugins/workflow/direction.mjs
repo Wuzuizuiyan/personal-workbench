@@ -33,6 +33,12 @@ function explicitConsent(goal,source,quote,question,brief){
   const short=/^(?:可以|同意|好|好的|允许|确认|是|是的|yes|ok)[。！.!]*$/i.test(quote);
   if(short&&(!question||source===quote))return;
   let statement=compact(short?question:quote);
+  if(!short){
+    // Strip only conversational lead-ins. A refusal or a restriction on
+    // one stage must never disappear when matching the final instruction.
+    statement=statement.replace(/^(?:(?:好[的啊吧]?|可以|行啊?|没问题|(?:这[个项次]|本次)(?:任务|工作)?(?:很|比较|挺)?简单)[，,。！!]+)+/,'');
+    if(/^(?:走|采用|使用|用|按|改用|切换到)(?:单人|solo)模式/i.test(statement))statement='本次'+statement;
+  }
   const named=statement.includes(label);
   const names=[...new Set([...items,...extra,...(items.length<2||independent(label)?[label]:[])])]
     .filter(s=>s&&!items.concat(extra).some(other=>other!==s&&other.includes(s)));
@@ -56,7 +62,7 @@ function explicitConsent(goal,source,quote,question,brief){
 }
 
 export function bindSolo(route,basis,goal,context={}){
-  if(route?.mode!=='use'||route.collaboration!=='solo'||route.profile==='quick'){
+  if(route?.mode!=='use'||route.collaboration!=='solo'||route.profile!=='development'){
     requireThat(basis===undefined,'只有单人开发需要提供 solo_basis');
     return route;
   }
@@ -203,11 +209,11 @@ export function routeState(record,effective,team){
       segment=t.route;
       worked=false;
     }
-    if(e.transfer||e.correction||e.kind==='ruling'&&e.choice==='adopt'){
+    if(e.transfer||e.correction&&e.correction_scope!=='detail'||e.kind==='ruling'&&e.choice==='adopt'){
       completed.splice(e.transfer?.retained||0);
       since=i+1;
     }
-    if(e.kind==='progress'&&(e.step||e.changes?.length||e.intent==='implement'||e.evidence?.length))worked=true;
+    if(e.kind==='progress'&&(e.step||e.changes?.length||['implement','write'].includes(e.intent)||e.evidence?.length))worked=true;
     if(!e.step&&completed.length&&e.kind==='progress'&&(e.changes?.length||e.intent==='implement')){
       // A reported edit without a new outcome cannot leave prior validation current.
       const redo=segment.profile==='design'?'sample':segment.profile==='diagnosis'?'fix':'crosscheck';
@@ -241,12 +247,13 @@ export function stepUpdate(input,view,evidence,preview=false){
   requireThat(flow?.steps.length,'当前工作没有分步流程，请按原约定接续');
   requireThat(flow.profile!=='development'||flow.standalone,'开发分工由实际派发、交回和独立签回推进');
   const raw=typeof input==='string'?{id:input}:input;
-  keys(raw,flow.solo_basis?['id','version','procedure','limits']:['id','source']);
+  const solo=flow.profile==='development'&&flow.solo_basis;
+  keys(raw,solo?['id','version','procedure','limits']:['id','source']);
   const index=flow.steps.findIndex(s=>s.id===raw.id);
   requireThat(index>=0,'当前流程没有该步骤，请核对 route.steps');
   requireThat(index<=flow.completed.length,'请先完成'+flow.next?.name);
   const step={id:raw.id};
-  if(flow.solo_basis&&!preview){
+  if(solo&&!preview){
     step.version=text(raw.version,'本次实际复测的版本 step.version',240);
     requireThat(outcomeEvidence(step.version)&&!/^(?:最新版?|当前|同上|本次|latest|head)$/i.test(step.version),'请指定固定版本或可定位的成果');
     if(step.id==='check'){
@@ -283,10 +290,14 @@ export function transferUpdate(raw,view,flows,todo={title:view.title,note:view.o
   requireThat(!team?.missing_roles.length&&!team?.handoffs.some(h=>h.status!=='withdrawn'&&
     (h.status!=='done'||h.verification!=='reported')),'请先结清分工、退回和必需回传');
   requireThat(!view.plan.required_roles,'已明确要求的独立分工沿用原约定，不能通过切换变更');
+  const brief=workScope(view.effective,todo);
   if(view.plan.task_stamp&&flow.profile==='development'&&flow.next&&!soloBeforeWork){
     requireThat(to!=='quick'||!flow.requires_alignment,'风险或范围不允许切入轻量执行');
     requireThat(!view.agreement||view.agreement.stage==='implement','请先对齐需求并核对授权');
-    throw Error('不能通过切换跳过已约定的开发、独立测试或验收');
+    requireThat(!flow.worked&&!flow.completed.length&&!team?.handoffs.some(h=>h.status!=='withdrawn'||h.dispatch)&&
+      !brief.facts.some(engineering),'不能通过切换跳过已约定的开发、独立测试或验收');
+    requireThat(outcomeEvidence(text(raw.source,'纠正误选流程的用户原话或位置',800)),
+      '请提供用户纠正误选流程的具体依据');
   }
   const extending=to===flow.profile&&!soloBeforeWork;
   if(extending)requireThat(flow.target==='draft'&&raw.target==='final'||flow.target==='cause'&&raw.target==='repair',
@@ -299,7 +310,6 @@ export function transferUpdate(raw,view,flows,todo={title:view.title,note:view.o
   const prefs={default_profile:to,extra_checks:view.plan.extra_checks||[]};
   if(raw.collaboration!==undefined)
     requireThat(to==='development'&&raw.collaboration==='solo','切换只允许在开发阶段明确选择单人自查');
-  const brief=workScope(view.effective,todo);
   const route=bindSolo(executionRoute(selectRoute(flows,prefs,{},{
     profile:to,routing:{risk:flow.risk,complexity:flow.complexity,target:raw.target}
   },view.effective.goal,brief),raw.collaboration??'auto'),raw.solo_basis,brief.goal,brief);

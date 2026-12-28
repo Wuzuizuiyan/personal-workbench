@@ -112,9 +112,9 @@ await withMcp(resolve(process.argv[2]),isolatedWorkspace('wb-collaboration-'),as
   console.log('通过 · 分工与接手、实质纠正后重新派发、独立验收直接交回并交付');
 
   const solo=await task('单人核对');
-  await assert.rejects(open('solo').begin({...initial,...solo,goal:'单人核对',collaboration:'solo'}),/本人/);
-  const single=await w.begin({...initial,...solo,goal:'单人核对',collaboration:'solo',
-    solo_basis:{scope:'单人核对',reason:'仅试读记录',source:'这次你自己完成就行'}});
+  const soloPlan={...initial,...solo,goal:'单人核对',collaboration:'solo'};
+  await assert.rejects(open('solo').begin({...soloPlan,profile:'development'}),/本人/);
+  const single=await w.begin({...soloPlan,profile:'general'});
   await assert.rejects(w.progress({...progress,...solo,head:single.head,handoffs:assigned}),/单人/);
   await assert.rejects(w.finish({...solo,actor,head:single.head,result:'仅自查'}),/逐项交付依据/);
   const resumed=await open().resume(solo);

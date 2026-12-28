@@ -2,7 +2,7 @@
 // revision protects the sequence, not the authenticity of those statements.
 import {digest,keys,requireThat,text,strings,unique} from './record.mjs';
 import {executionLimit} from './decision-followup.mjs';
-import {dispatchIssue,roles} from './collaboration.mjs';
+import {dispatchIssue,roles,reusesArtifact} from './collaboration.mjs';
 import {intents,outcomeEvidence} from './quality.mjs';
 
 // Bind only the two fields that describe the job. Scheduling, status,
@@ -24,27 +24,68 @@ export async function scopeGuard(todo,record){
 
 // Read only explicit, bounded requests for full numbered coverage.
 // This never grants permission, nor does it infer requirements from a file.
+const sectionToken=/第?((?<!\d)\d+|[一二三四五六七八九十])(?:[节章项]?[至到–—~～-]第?(\d+|[一二三四五六七八九十]))?[节章项]/g;
+const joined=/^(?:、|和|及|与|以及)+$/;
+const excludedBefore=/(?:无需|不用|不必|不要|不再|不需要|不能|不可|不允许|不|别|没|禁止|拒绝|反对|排除|跳过|除外)[^、]{0,14}$/;
+const excludedAfter=/^(?:(?:无需|不用|不必|不要求|不需要)(?:覆盖|核对|检查|交付)?|不覆盖|除外|不在范围|跳过|排除)/;
+
+// A predicate on either side governs the whole coordinated list. Any
+// intervening predicate starts a new group, even within the same sentence.
+function* includedSections(value){
+  const tokens=[...value.matchAll(sectionToken)];
+  let end=0;
+  for(let i=0;i<tokens.length;){
+    const start=i;
+    const prefix=value.slice(end,tokens[i].index);
+    do {
+      const token=tokens[i++];
+      end=token.index+token[0].length;
+    }while(i<tokens.length&&joined.test(value.slice(end,tokens[i].index)));
+    // Consume a trailing predicate once. A verb immediately introducing
+    // another number (e.g. 跳过第3节) belongs to that next group instead.
+    const gap=value.slice(end,tokens[i]?.index);
+    const suffix=gap.match(excludedAfter);
+    if(suffix&&(i===tokens.length||suffix[0].length<gap.length)){
+      end+=suffix[0].length;
+      continue;
+    }
+    if(excludedBefore.test(prefix))continue;
+    yield* tokens.slice(start,i);
+  }
+}
+
 export function sectionRange(...inputs){
   const required=new Set();
+  const number=s=>Number(s)||'一二三四五六七八九十'.indexOf(s)+1;
   for(const input of inputs){
-    const value=(input||'').replace(/\s+/g,'');
-    for(const single of value.matchAll(/(?:仅|只|缩[减小][至到]|改为|替换为|追加|增加|新增|加上|补充)(?:保留|交付|覆盖|核对|做|需|要)?第?(\d{1,3}|[一二三四五六七八九十])[节章项](?![至到–—~～-])/g)){
-      if(/(?:不|别|没|禁止|拒绝|反对)[^，。；！？]{0,8}$/.test(value.slice(0,single.index)))continue;
-      const index=Number(single[1])||'一二三四五六七八九十'.indexOf(single[1])+1;
-      if(index>0)required.add(index);
-    }
-    if(!/逐节|逐项|每一?节|全文|完整|覆盖|全量|全部|追加|增加|新增|加上|补充|缩[减小][至到]|改为|替换为|只保留|仅保留|只做|仅做/.test(value))continue;
-    for(const match of value.matchAll(/(?:第)?(\d{1,3})(?:至|到|[-–—~～])第?(\d{1,3})[节章项]/g)){
-      if(+match[1]<1||+match[2]<+match[1])continue;
-      for(let i=+match[1];i<=+match[2];i++)required.add(i);
+    // Keep commas joining numbered items inside the same phrase.
+    const line=(input||'').replace(/[\r\n]+/g,'。').replace(/\s+/g,'')
+      .replace(/([节章项])[，,](?=第?[\d一二三四五六七八九十])/g,'$1、');
+    for(const value of line.split(/[，,。；;！？]|但(?:是)?/)){
+      const rest=value.replace(sectionToken,'');
+      const explicit=value.startsWith('第')&&(!rest||joined.test(rest));
+      if(!explicit&&!/逐节|逐项|每一?节|全文|完整|覆盖|全量|全部|追加|增加|新增|加上|补充|缩[减小][至到]|改为|替换为|[只仅](?:保留|交付|核对|检查|需|要|做|第)|核对第|检查第|交付第|需要第|[节章项]需(?:要)?(?:核对|检查|交付)/.test(value))continue;
+      for(const match of includedSections(value)){
+        if(!match[2]&&!match[0].startsWith('第')&&match[0].endsWith('项'))continue;
+        const first=number(match[1]),last=number(match[2]??match[1]);
+        requireThat(Number.isSafeInteger(first)&&Number.isSafeInteger(last),'章节或项目编号超出安全整数范围');
+        if(first>0)for(let i=first;i<=last;i++){
+          required.add(i);
+          checkSectionLimit(required);
+        }
+      }
     }
   }
   return packSections(required);
 }
 
+function checkSectionLimit(required){
+  requireThat(required.size<=64,'本次逐项核对超过 64 项，请按可核对的范围拆分工作');
+}
+
 function packSections(required){
   if(!required.size)return;
-  requireThat(required.size<=64,'本次逐项核对超过 64 项，请按可核对的范围拆分工作');
+  checkSectionLimit(required);
   const numbers=[...required].sort((a,b)=>a-b);
   const first=numbers[0],last=numbers.at(-1);
   return numbers.length===last-first+1?{first,last}:{first,last,numbers};
@@ -56,11 +97,17 @@ const unionOf=(...ranges)=>packSections(new Set(ranges.filter(Boolean).flatMap(n
 // A fresh request can narrow a previous obligation, but descriptive text,
 // an inherited restatement and an edited todo cannot revoke it by themselves.
 function replacement(value){
-  const s=(value||'').replace(/\s+/g,'');
+  const s=(value||'').replace(/[\r\n]+/g,'。').replace(/\s+/g,'');
   if(/原范围保留|保留原|新增|增加|追加|加上|同时覆盖|一并覆盖/.test(s))return;
-  const match=s.match(/(?:缩[减小][至到]|改为|替换为|仅|只)(?:保留|交付|完整覆盖|覆盖|核对|检查|做|需|要)?第?(?:\d{1,3}|[一二三四五六七八九十])(?:[至到–—~～-]第?\d{1,3})?[节章项]/);
-  if(!match||/(?:不|别|没|禁止|拒绝|反对|原先|原本|此前|过去|之前)[^，。；！？]{0,8}$/.test(s.slice(0,match.index)))return;
-  return sectionRange('覆盖'+match[0]);
+  const change=/(?:缩[减小][至到]|改为|替换为|仅|只)(?:保留|交付|完整覆盖|覆盖|核对|检查|做|需|要)?$/;
+  for(const token of s.matchAll(sectionToken)){
+    const prefix=s.slice(0,token.index);
+    const match=prefix.match(change);
+    if(!match)continue;
+    if(/(?:无需|不|别|没|禁止|拒绝|反对|原先|原本|此前|过去|之前)[^，。；！？]{0,8}$/.test(prefix.slice(0,match.index)))return;
+    // Only discard the superseded text before the new scope.
+    return sectionRange('覆盖'+s.slice(token.index));
+  }
 }
 
 export function revisedSections(previous,events,fields,canReplace=true){
@@ -218,7 +265,8 @@ function transition(g,a,plan){
 
 function implementationIssue(p,view){
   if(!view.plan.task_stamp||view.route?.profile!=='development'||view.collaboration?.mode!=='auto')return;
-  if(p.switch_profile!==undefined||!p.changes?.length&&!['implement','write'].includes(p.intent))return;
+  if(p.switch_profile!==undefined||!['implement','write'].includes(p.intent)&&
+    (!p.changes?.length||reusesArtifact(p,view.collaboration)))return;
   const active=view.collaboration.handoffs.some(h=>h.role==='implement'&&h.dispatch&&!h.obsolete&&!h.recheck&&
     ['assigned','dispatched'].includes(h.status));
   if(!active)return '请先独立派发实现并登记派发依据，协调者不能直接实施或修改成果';
@@ -227,6 +275,7 @@ function implementationIssue(p,view){
 export function progressRules(p,view,motion,violations){
   const a=view.agreement;
   if(view.scope_guard)requireThat(p.correction&&p.correction_scope!=='detail',view.scope_guard.message);
+  requireThat(!violations.length,'改动超出已确认的路径范围，请先停止越界分支');
   if(!a||a.stage==='implement'){
     const issue=implementationIssue(p,view);
     if(issue)throw Error(issue);
@@ -248,10 +297,6 @@ export function progressRules(p,view,motion,violations){
   }
   const blocked=executionLimit(view,motion.deliverable);
   if(blocked&&!p.paused&&!p.correction)requireThat(false,blocked);
-  if(!a){
-    requireThat(p.gate===undefined&&p.correction_scope===undefined,'本次未登记确认阶段，按开工时的原约定接续');
-    return {};
-  }
   const paused=view.current.state==='已暂停';
   const resume=paused&&p.paused===false;
   if(paused)requireThat(p.gate===undefined&&
@@ -261,6 +306,7 @@ export function progressRules(p,view,motion,violations){
     requireThat(!p.handoffs&&!p.changes?.length&&!p.todo_ids?.length&&!p.evidence?.length&&!p.detach,
       '确认、纠正或暂停时请单独登记，不可同时分工、回传、关联实施任务或提交改动');
     requireThat(p.deliverable===undefined||!motion.warning,motion.warning);
+    requireThat(a||p.gate===undefined,'本次未登记确认阶段，按开工时的原约定接续');
     if(p.gate!==undefined){
       requireThat(p.correction===undefined&&p.correction_scope===undefined&&!p.paused,'阶段确认与用户纠正、暂停须分开登记');
       return {gate:transition(p.gate,a,view.effective)};
@@ -272,16 +318,15 @@ export function progressRules(p,view,motion,violations){
     }
   }
   requireThat(p.correction_scope===undefined,'请先填写用户纠正');
-  if(p.paused||resume)return {};
+  if(!a||p.paused||resume)return {};
   requireThat(a.stage==='implement',a.label+'，暂不能登记实施、派发或交付，请先核对授权阶段');
   requireThat(!motion.warning,motion.warning);
-  requireThat(!violations.length,'改动超出已确认的路径范围，请先停止越界分支');
   return {};
 }
 
-export function deliveryIssues(a,team,current,reviewPending){
-  if(!a&&!team?.sequence?.active)return [];
+export function deliveryIssues(a,team,current,reviewPending,violations=[]){
   const issues=[];
+  if(violations.length)issues.push('改动路径越界 · '+violations.join('、'));
   if(a&&a.stage!=='implement')issues.push(a.label+'，尚未获准实施或交付');
   if(current.state==='已暂停')issues.push('当前工作已暂停，请核对后恢复');
   if(reviewPending)issues.push('已发起的复核尚未通过或依据已失效，请先取得针对当前成果的复核');
@@ -337,7 +382,7 @@ export function preflight(p,view,motion,violations){
       if(limit)reasons.push(limit);
     }
     if(intent==='deliver')reasons.push(...view.delivery_issues);
-    else if(a&&view.current.state==='已暂停'&&intent!=='question')
+    else if(view.current.state==='已暂停'&&intent!=='question')
       reasons.push('当前工作已暂停，请核对后恢复');
   }
   if(a){

@@ -54,7 +54,9 @@ export function deliveryChangedAt(events){
   }
   return revision;
 }
-const changed=e=>e.transfer||e.correction||e.kind==='ruling'&&e.choice==='adopt';
+export const changed=e=>e.transfer||e.correction&&e.correction_scope!=='detail'||e.kind==='ruling'&&e.choice==='adopt';
+export const activePaths=events=>[...new Set(events.slice(events.findLastIndex(changed)+1)
+  .flatMap(e=>e.changes||[]))];
 const endOf=e=>e.kind==='finish'||e.kind==='stop';
 const selected=(q,intent)=>q.checkpoints.findLast(c=>c.intent===intent);
 const snapshot=record=>record.events.find(e=>e.recovered)?.recovered||record.plan.quality;

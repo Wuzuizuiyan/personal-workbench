@@ -1,14 +1,14 @@
 {
   "name": "workflow",
   "title": "工作流",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "entry": "index.html",
   "description": "按交付物选择轻量执行、软件开发、策划设计、调研或诊断。保留目标与授权，按实际成果接续、复核和交付。",
   "extension": {
     "api": 2,
     "settings": true,
     "guide": "工作台协作.md",
-    "hint": "普通问答直接回复。list 找原工作，catalog 核对交付物，已有执行 resume，新工作获准才 begin。目标或范围变化时先用 progress.correction 单独登记，scope_guard 未解除不得实施或交付。按 quality 用 checkpoint 和 check 核对目标与授权。开发时主会话只协调，必须独立实现、实测和验收。本人明确许可本次单人例外才可代录 solo_basis。派发前 check 传 role，先交回实现再派实测，最后独立验收签回。仅在目标变化、受阻或需要决定时提醒。",
+    "hint": "问答直接回复。list 查原工作，catalog 核对交付，已有执行 resume，获准才 begin。变更单记 progress.correction，scope_guard 未解除不得实施或交付。按 quality 用 checkpoint 和 check 核对。开发由主会话协调，派发前 check 传 role，独立实现交回后再实测、独立验收签回。本人明确许可本次单人例外才录 solo_basis。单人和双 Agent 都先交端到端主路径真实体验，单测和孤立边界仅补充。正文只写已确认或有出处内容，想法单列提案。次要问题记 backlog 不顺手改。区分已核实事实、推断、示意例和未知项。",
     "module": "entry.mjs",
     "modules": [
       "entry.mjs",
@@ -194,7 +194,7 @@
           "outputs": ["head", "agreement", "current", "route?", "collaboration?", "can_finish", "delivery_issues"]
         },
         "write": true,
-        "description": "带最新 head。用 step、summary、evidence 交回当前成果，单独用 switch_profile 换流程或 gate 记授权。开发 handoffs 分阶段登记，实现附 artifact，实测附 procedure，均附 evidence。验收者用 submit_review 签回。发布须附本次 publication_source 和 evidence。"
+        "description": "带最新 head。用 step、summary、evidence 交回当前成果，单独用 switch_profile 换流程或 gate 记授权。开发 handoffs 分阶段登记，实现附 artifact，实测附 procedure，均附 evidence。可传 version 核对实现版本。验收者用 submit_review 签回。发布须附本次 publication_source 和 evidence。"
       },
       {
         "name": "ask",
@@ -239,7 +239,7 @@
       {
         "name": "submit_review",
         "write": true,
-        "description": "由独立参与者按用户确认的完整目标登记结论。需要最新 head、passed 和 findings，说明各项证据与缺口。"
+        "description": "由独立参与者按用户确认的完整目标登记结论。需要最新 head、passed 和 findings，说明各项证据与缺口。可传 version 核对实现版本。"
       },
       {
         "name": "finish",
@@ -420,9 +420,9 @@
     ],
     "storage_version": 1,
     "imports": [
-      {"plugin_id":"retrospective","version":"1.1.2","action":"match","write":false},
-      {"plugin_id":"retrospective","version":"1.1.2","action":"observation","write":false},
-      {"plugin_id":"retrospective","version":"1.1.2","action":"observe_run","write":true}
+      {"plugin_id":"retrospective","version":"1.1.3","action":"match","write":false},
+      {"plugin_id":"retrospective","version":"1.1.3","action":"observation","write":false},
+      {"plugin_id":"retrospective","version":"1.1.3","action":"observe_run","write":true}
     ],
     "controls": [
       {

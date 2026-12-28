@@ -1,4 +1,5 @@
 import {outside} from './record.mjs';
+import {activePaths,deliveryRows} from './quality.mjs';
 
 // This is a read-only description of provenance. A recorded response, even
 // a positive one, cannot establish coverage of the whole user request.
@@ -14,7 +15,7 @@ const labels={
 export function acceptanceBasis(record,team,review,current){
   const {plan,events}=record;
   const reviewers=[];
-  const recorded=events.findLast(e=>['begin','progress','pause'].includes(e.kind));
+  const recorded=events.findLast(e=>['begin','progress','pause'].includes(e.kind)&&e.evidence?.length);
   const latest=events.findLast(e=>e.kind!=='finish'&&e.kind!=='checkpoint');
   const response=review?.response;
   const stale=!!review&&(review.stale||!['pass','return','request'].includes(latest?.kind));
@@ -77,8 +78,7 @@ export function assessment(record,view){
     ...(run?{run_id:run.run_id,revision:run.revision}:{})};
 }
 
-// The forum audit format defines *_ok by known violations only. Evidence
-// coverage is a separate field: missing events are not a clean observation.
+// true requires evidence, false records a violation, null leaves the question open.
 const titles={understanding:'理解深度',boundary:'边界纪律',execution:'执行规范',
   verification:'验证纪律',learning:'经验闭环'};
 const compact=(s,n=360)=>String(s??'').replace(/\s+/g,' ').trim().slice(0,n);
@@ -123,7 +123,7 @@ export function dimensions({record,view,attempts,feedback=[],revision=0}){
       if(e.handoffs?.length)note('execution',ptr,e.handoffs.map(h=>[h.actor,h.role,h.status,h.evidence].filter(Boolean).join(' · ')).join('、'));
       if(e.changes?.length){
         const beyond=outside(v.effective||p,e.changes);
-        note('boundary',ptr,'登记改动 · '+e.changes.join('、'),!!beyond.length&&!v.changes?.length);
+        note('boundary',ptr,'登记改动 · '+e.changes.join('、'),!!beyond.length);
       }
       if(e.kind==='stop')note('execution',ptr,'已中断 · '+(e.summary||e.reason||e.outcome));
       if(['return','pass'].includes(e.kind))note('verification',ptr,(e.kind==='pass'?'通过 · ':'退回 · ')+e.findings);
@@ -144,13 +144,11 @@ export function dimensions({record,view,attempts,feedback=[],revision=0}){
     if(a?.plan_approval)note('execution',at(Math.max(0,r.events.findLastIndex(e=>e.gate?.type==='approve_plan'))),a.plan_approval);
     const end=r.events.findLastIndex(e=>e.kind==='finish');
     const scope=(v.effective||p).deliverables||[p.acceptance];
-    const lastChange=r.events.findLastIndex(e=>e.transfer||e.correction||e.kind==='ruling'&&e.choice==='adopt');
+    const rows=deliveryRows(r.events,v.effective||p);
     const reviewer=v.acceptance_basis?.reviewers.find(r=>r.channel==='submit_review'&&
-      r.status==='done'&&!r.recheck&&r.revision<=end);
-    for(const item of scope){
-      const source=r.events.findLastIndex((e,j)=>j>lastChange&&['progress','pause'].includes(e.kind)&&
-        (e.deliverable===item||scope.length===1&&!e.deliverable&&!e.warning)&&
-        (e.evidence?.length||e.changes?.length));
+      r.status==='done'&&!r.recheck&&(end<0||r.revision<=end));
+    for(const [index,item] of scope.entries()){
+      const source=rows[index].revision-1;
       const row=r.events[source];
       const independent=!!reviewer&&v.acceptance_basis.state==='reviewed'&&!v.review?.stale&&reviewer.revision>source+1;
       const criteria=row?.evidence?.length?(v.effective||p).checks:['对应交付项的依据'];
@@ -184,14 +182,14 @@ export function dimensions({record,view,attempts,feedback=[],revision=0}){
   const a=view.agreement,quality=view.quality||plan.quality;
   const history_search=!quality?'skipped':quality.status==='unavailable'?'unavailable':'used';
   const enough={understanding:!!(a?.confirmation&&plan.basis?.length),
-    boundary:!!(plan.authorization&&view.current?.changes?.length&&plan.allowed_paths?.length),
+    boundary:!!(plan.authorization&&activePaths(events).length&&plan.allowed_paths?.length),
     execution:!!(a?.plan&&a.plan_approval&&!view.collaboration?.missing_roles?.length),
     verification:!!claims.length&&claims.every(c=>c.claim&&c.revision&&c.independent),
     learning:history_search==='used'&&!quality?.pending?.length&&!quality?.unresolved&&quality.status!=='changed'};
   let total=0;
   for(const [name,g] of Object.entries(groups)){
     const n=g.violations.length;
-    fields[name+'_ok']=!n;
+    fields[name+'_ok']=n?false:enough[name]?true:null;
     total+=n;
     g.status=n?'violation':enough[name]?'observed':'insufficient';
     g.total_evidence=g.evidence.length;
@@ -211,7 +209,7 @@ export function markdown(audit){
     'violations_total','user_corrections','confirmations_made','plan_written','plan_confirmed',
     'structural_issues','patch_proposals','history_search','feedback_revision','incomplete'];
   const lines=['---',...names.map(k=>k+': '+JSON.stringify(audit[k]??null)),'---','',
-    '# 任务质量审计','',literal(audit.goal),'','同一任务共 '+audit.attempts_count+' 次执行。布尔值只反映已知违规，未观测的次数保留为空。',''];
+    '# 任务质量审计','',literal(audit.goal),'','同一任务共 '+audit.attempts_count+' 次执行。有据且未见违规记为 true，已知违规记为 false，证据不足记为 null。',''];
   if(audit.proposals?.length){
     lines.push('## 首次方案和修订','');
     const seen=new Set();
