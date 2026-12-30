@@ -30,6 +30,8 @@ pub struct ListTodosParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct CreateTodoParams {
+    /// 开工日晚于截止日时，明确确认保留截止日与逾期信息。
+    pub allow_after_due: Option<bool>,
     /// 待办标题（必填）
     pub title: String,
     /// 所属板块 id（可空）
@@ -48,6 +50,8 @@ pub struct CreateTodoParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct UpdateTodoParams {
+    /// 开工日晚于截止日时，明确确认保留截止日与逾期信息。
+    pub allow_after_due: Option<bool>,
     /// 待办 id
     pub id: String,
     /// 可传 get_todo 返回的完整快照。内容已变更时本次更新会被拒绝。
@@ -90,7 +94,7 @@ pub struct CompleteTodoParams {
     /// true=完成（默认），false=取消完成
     pub done: Option<bool>,
     /// 完成时间（可选，回填「昨天做完了忘了勾」）：YYYY-MM-DD HH:MM:SS 或 YYYY-MM-DD（补 12:00:00）；
-    /// 仅允许过去/当前时刻，省略 = 当前时间
+    /// 仅允许过去或当前时刻。省略时首次完成取当前时间，重复完成保留原时间
     pub done_at: Option<String>,
 }
 
@@ -162,6 +166,8 @@ pub struct ListBacklogParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct ScheduleParams {
+    /// 开工日晚于截止日时，明确确认保留截止日与逾期信息。
+    pub allow_after_due: Option<bool>,
     /// 待办 id
     pub id: String,
     /// 排期日期 YYYY-MM-DD

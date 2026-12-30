@@ -1,7 +1,7 @@
 # MCP Server 接口参考
 
 > status: active
-> updated: 2026-12-21
+> updated: 2026-12-29
 
 本文工具和资源属于个人工作台 `--mcp`。另有独立入口 `--team-mcp <委托编号>`，仅包含 team_snapshot、team_material 和 team_change 三项团队工具。它不载入个人资源和工具，也不能用个人插件权限代替委托。使用方式见[团队资料、工作流与 AI 委托](./team-materials.md)。
 
@@ -11,7 +11,7 @@
 
 个人 MCP 可以协助接入团队。先用 `list_desktop_operations` 确认当前连接支持以下两项操作。
 
-- 调用 `desktop_query({"action":"team_connection"})` 查看本机登录。`status` 取 `signed_in`、`signed_out`、`expired` 或 `unavailable`。返回 `signed_in`、UTC 格式的 `expires_at` 和下一步提示 `next`，无法核实的字段为 `null`。查询不联网、不清理过期登录，`server_verified` 固定为 `false`。服务器是否接受登录须在团队页查看。
+- 调用 `desktop_query({"action":"team_connection"})` 查看本机登录。`status` 取 `signed_in`、`signed_out`、`expired` 或 `unavailable`。返回 `signed_in`、UTC 格式的 `expires_at` 和下一步提示 `next`，登录无固定期限时 `expires_at` 为 `null`，可通过 `status=signed_in` 区别于未登录或无法核实。查询不联网、不清理过期登录，`server_verified` 固定为 `false`。服务器是否接受登录须在团队页查看。
 - 需要本人操作时，可用 `desktop_action({"action":"open_team","params":{"server":"https://team.example:9466"}})` 申请打开团队页。可省略 `server`，填写时限 HTTPS 根地址。每次申请都由本人在主窗口确认。`awaiting_user` 表示仍在等待，用 `desktop_query` 的 `review_status` 按 `request_id` 回查。`completed` 仅表示打开了页面。地址只预填未登录时的空白栏，保留现有输入和登录。
 
 团队地址核对、论坛登录和按项目委托 AI 均由本人完成。项目授权后，使用「我的 AI 授权」提供的独立 `--team-mcp` 参数。个人 MCP 不接收团队令牌。
@@ -82,12 +82,12 @@
 1. **单边区间报错**：`list_todos` 的 `from` / `to` 必须**同时提供或同时省略**；只给一个 → 报错「from 与 to 必须同时提供」（不做静默降级，避免 AI 拿到非预期数据）。
 2. **局部更新**　`update_todo` 的 `board_id`、`milestone_id`、`project_id`、`start_date`、`due_date` 省略或传 `null` 时保留当前值，传 `""` 时清除。清除 `start_date` 会把任务退回未排期。
 3. **写后联动导出**　本机 MCP 与 GUI 在提交后共用 `markdown::refresh`，按日、周、月、季、年去重导出，个别文件失败只记日志并继续。服务端 MCP 不生成桌面文件。
-   - `create_todo`、`update_todo`、`complete_todo`、`set_todo_status`、`schedule_todo`、`unschedule_todo` 通过 `todos::export_dates` 收集修改前后的开工日、截止日、完成日和今天。
+   - `create_todo`、`update_todo`、`complete_todo`、`set_todo_status`、`schedule_todo`、`unschedule_todo` 通过 `todos::export_dates` 收集修改前后的开工日、截止日、完成日，另刷新今天。历史变动同时刷新后继周、月、季、年报的环比，只更新已有且生成摘要匹配的报告。手改和来源不明的报告保留，不创建未来报告。
    - `add_quick_note`、`update_quick_note` 按手记日期，`resolve_decision`、`drop_decision` 按决定日期，`complete_milestone` 按变更前后的达成日期刷新。取消达成也刷新原达成日。 暂留、恢复、复验只记本机事实，不触发报告导出。
    - `write_report_section` 写入日报时刷新当天所属的五种周期，写入周、月、季或年报时只刷新 `period_key` 指定的文件。
 4. **B 层只追加**：`write_report_section` 永不覆盖已有内容。
 5. **日期 / 完成时间格式**：`start_date` / `due_date` 只收规范 `YYYY-MM-DD`；周 key `YYYY-Www`（ISO）；月 key `YYYY-MM`。**全部周期 key 只收补零规范形**（评审修复批 2026-10-13 起）：`2026-1-5`、`2026-W1`、`2026-1`（月）、`2026-Q04`、`26`（短年）等非规范形一律 `invalid_params` 拒绝——全库日期比较与分组依赖补零字符串序，非规范形入库即静默错位。`complete_todo.done_at`（V7/R6）额外接受无歧义写法并归一为 `YYYY-MM-DD HH:MM:SS`：`YYYY-M-D` / `YYYY/M/D` / `YYYY.M.D` / `YYYY年M月D日` / `T` 分隔 / 省略秒，日期简写补 `12:00:00`；`MM/DD/YYYY`、`DD/MM/YYYY`、带时区偏移（`Z` / `+08:00`）、自然语言等歧义值 **一律拒绝、不猜**（历史迁移中此类值原样保留并写入 `migration.v7_report.issues`）。
-6. **三态语义**　`set_todo_status` 仅接受 `todo`、`doing`、`done`。进入 `done` 同步写入 `done_at`，回到 `todo` 或 `doing` 清除完成时间。与 GUI 看板共用 `todos::transition`。MCP 以新请求重复设为完成时，未指定时间会使用当前时间。 可传 `expected` 为 `get_todo` 原样返回的整份快照。检查和变更在同一事务内完成，快照过期且目标状态尚未满足时拒绝写入。
+6. **三态语义**　`set_todo_status` 仅接受 `todo`、`doing`、`done`。进入 `done` 同步写入 `done_at`，回到 `todo` 或 `doing` 清除完成时间。与 GUI 看板共用 `todos::transition`。重复完成即使跨日或换用新的请求编号，也保留原完成时间。只有明确补录，或先重开再完成，才改变完成日期。可传 `expected` 为 `get_todo` 原样返回的整份快照。检查和变更在同一事务内完成，快照过期且目标状态尚未满足时拒绝写入。
 7. **project_id 维度**（批 1 起读写对齐）：`list_todos / search_notes / list_backlog / list_decisions` 的 `project_id` 可选过滤，省略 = 全部（旧行为不变）；`create_todo / update_todo / add_quick_note / create_decision` 写工具均可携带 `project_id`（后端校验存在性）。V2 前数据 `project_id` 全 `NULL`，过滤「无项目」请用 GUI 全局视图。
 8. **历史助理记录**　`list_agents / list_agent_tasks / get_agent_task` 只读，`cancel_task` 只用于取消存量任务，不触发联动导出。历史名册摘要中的 `enabled` 恒为 `false`。状态过滤接受 `queued|awaiting_approval|running|done|failed|timeout|cancelled|interrupted`。
 9. **错误码分流（S4 / C9 起）**：工具调用错误按性质区分 JSON-RPC 错误码——参数/状态校验失败（空标题、非法日期/周/月 key、`status`/任务状态、颜色、URL、`done_at`、单边 `from`/`to`、不存在 id、**归档板块 `board_id`**、终态取消、嵌套超 3 层、父文件夹跨项目等）返回 **`invalid_params`（-32602）**，AI 可据此修正参数后重试；数据库、时间换算等真内部错返回 **`internal_error`（-32603）**。错误消息文本与领域层完全一致（GUI 侧展示亦不变）。
@@ -136,19 +136,20 @@
 
 ### `create_todo`
 创建待办；`start_date` 省略时进入 **backlog**（已决定、未排期）。
-- 参数：`CreateTodoParams` → `title`（必填）、`board_id?`、`milestone_id?`、`project_id?`（可空，校验存在性）、`note?`、`start_date?`、`due_date?`。
+- 参数：`CreateTodoParams` → `title`（必填）、`board_id?`、`milestone_id?`、`project_id?`（可空，校验存在性）、`note?`、`start_date?`、`due_date?`、`allow_after_due?`。
 - 返回：`Todo`。联动导出 ✅ 变更后 start/due/done_at + today（`todos::export_dates(None, after)`）。
-- `board_id` 归档口径：指向**已归档板块**时拒绝——`invalid_params`（-32602），与「读不到」（板块列表默认滤除归档）对齐；取消归档后恢复可写。GUI 命令走同一 `todos::create`，行为一致。
+- `board_id` 归档口径：指向**已归档板块**时拒绝——`invalid_params`（-32602），与「读不到」（板块列表默认滤除归档）对齐；取消归档后恢复可写。GUI 命令走同一 `todos::create_confirmed`，行为一致。
 
 ### `update_todo`
 更新待办字段（只改传入字段；`board_id`/`milestone_id`/`project_id`/`start_date`/`due_date` 传空串清除）。
-- 参数：`UpdateTodoParams` → `id`（必填）、`title?`、`note?`、`board_id?`、`milestone_id?`、`project_id?`、`start_date?`、`due_date?`、`expected?`。
+- 参数：`UpdateTodoParams` → `id`（必填）、`title?`、`note?`、`board_id?`、`milestone_id?`、`project_id?`、`start_date?`、`due_date?`、`allow_after_due?`、`expected?`。
+- 新建、更新和 `schedule_todo` 在开工日晚于截止日时返回校验提示，确认后传 `allow_after_due: true`。相等无需确认。逾期改期保留原截止日，不可同时清除或替换它。原日期未动的其他编辑无需再次确认。软删里程碑不解除历史关联，只有未删除的里程碑可新挂。
 - 多窗口或助理并行编辑建议传入 `expected`，值为最近一次 `get_todo` 得到的完整 `Todo`。写入事务会逐字段比对。发生冲突时原任务不变，调用方需重新读取并核对。同一秒的修改也能识别。省略此参数兼容旧调用。
 - 返回：`Todo`。联动导出 ✅ 变更前后 start/due/done_at + today（改期覆盖旧/新日、周、月、季、年）。
 
 ### `complete_todo`
 勾选/取消完成待办（写/清 `done_at`）；支持回填 `done_at`（C2 / 开放问题 #10）。
-- 参数：`CompleteTodoParams` → `id`（必填）、`done?: bool`（默认 `true`）、`done_at?: String`（可选，回填完成时间：先经 `db::normalize_timestamp` 无歧义归一为 `YYYY-MM-DD HH:MM:SS`——接受 `YYYY-M-D`、`YYYY/M/D`、`YYYY.M.D`、`YYYY年M月D日`、`T` 分隔、省略秒等，日期简写补 `12:00:00`；`MM/DD/YYYY`、带时区、自然语言等歧义写法拒绝；**仅允许过去/当前时刻**；省略 = 当前时间）。
+- 参数：`CompleteTodoParams` → `id`（必填）、`done?: bool`（默认 `true`）、`done_at?: String`（可选，回填完成时间：先经 `db::normalize_timestamp` 无歧义归一为 `YYYY-MM-DD HH:MM:SS`——接受 `YYYY-M-D`、`YYYY/M/D`、`YYYY.M.D`、`YYYY年M月D日`、`T` 分隔、省略秒等，日期简写补 `12:00:00`；`MM/DD/YYYY`、带时区、自然语言等歧义写法拒绝；**仅允许过去/当前时刻**；省略时首次完成或重开后完成取当前时间，重复完成保留原时间和日报归属）。
 - 返回：`Todo`。联动导出 ✅ 变更前后 start/due/done_at + today（完成撤销 / 改完成日同口径）。异常/不可解析的旧日期只记 stderr 并跳过，不会短路今天或其他有效周期。
 - 场景：「昨天做完了忘了勾」的补录——回填后 A 层完成数按 `done_at` 落入对应周期（聚合口径不变）。
 
@@ -174,6 +175,8 @@
 
 ### `create_board`
 
+本机 `desktop_action` 的 `update_board`、`archive_board`、`set_board_manual_progress`、`delete_board` 需要 `expected`，传最近读取的板块记录。`reorder_boards` 需带 `list_boards(include_archived=true)` 返回的原序 `items` 作为 `expected` 及完整目标 `ids`。同秒修改也会触发冲突。创建时在事务内分配顺序，调用参数不变。
+
 `CreateBoardParams { name: string, color: string }` → `Board`。与桌面共用 `boards::create`，名称去除两端空白后必须非空，颜色为 `#rrggbb`。调用前用 `list_boards` 复核。创建后可直接用返回的 `id` 指定任务或里程碑所属板块。
 
 ### `list_boards`
@@ -189,7 +192,7 @@
 |---|---|---|---|---|
 | `set_todo_status` | `SetTodoStatusParams` | `Todo` | ✅ | `{id, status: todo\|doing\|done, expected?: Todo}` 三态切换（V2，S5 入 MCP）；与 GUI 看板拖列同入口 |
 | `list_backlog` | `ListBacklogParams` | `{ items: Todo[] }` | — | 已决定、未排期的待办（`board_id?` + `project_id?`） |
-| `schedule_todo` | `ScheduleParams` | `Todo` | ✅ | 把 backlog 排期到某日（`{id, date}`） |
+| `schedule_todo` | `ScheduleParams` | `Todo` | ✅ | 把 backlog 排期到某日（`{id, date, allow_after_due?}`） |
 | `unschedule_todo` | `IdParam` | `Todo` | ✅ | 取消排期退回 backlog |
 | `list_milestones` | `BoardIdParam` | `{ items: Milestone[] }` | — | 里程碑列表 |
 | `create_milestone` | `CreateMilestoneParams` | `Milestone` | — | `{board_id, title, target_date?}` |
@@ -205,7 +208,7 @@
 | `update_quick_note` | `UpdateNoteParams` | `QuickNote` | ✅ | `{id, content}`（G4）：只改内容（自纠写错/写重），日期与归属不变；**删除不开**（MCP 无删除类） |
 | `get_setting` | `GetSettingParams` | `{ value: String? }` | — | 白名单只读（G10）：`skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray`；`value: null` = 未设置（用默认）；白名单外（含 internal 键）报 -32602。其他偏好见桌面操作目录 |
 
-> `search_notes` 结果上限 **500 条**（C4 口径说明：`quick_notes::search` 的 `LIMIT 500`，**超出静默截断**、响应里没有截断信号——全量翻阅请用 `from`/`to` 日期区间分批）。**与 E1 的 `keyword` 面口径有意不同**：`list_todos` / `list_decisions` 带关键词时上限 200 条且恒定下发 `truncated`（不无声截断）。
+> `search_notes` 结果上限 **500 条**（C4 口径说明：`quick_notes::search` 默认 500 条，桌面 `search_notes` 的游标参数不适用于 MCP，**超出静默截断**、响应里没有截断信号——全量翻阅请用 `from`/`to` 日期区间分批）。**与 E1 的 `keyword` 面口径有意不同**：`list_todos` / `list_decisions` 带关键词时上限 200 条且恒定下发 `truncated`（不无声截断）。
 >
 > **看未排期清单请用 `list_backlog`**：`list_todos` 的 `include_backlog=true` 与 `list_backlog` 语义重叠（都取 `start_date IS NULL`），但**排序不同**（`list_todos` 按 `start_date, done, sort_order, created_at`——backlog 行 start 全 NULL 故退化为 `done, sort_order, created_at`；`list_backlog` 无板块过滤时按 `board_id, sort_order, created_at`、带板块过滤时按 `sort_order, created_at`），且 `list_backlog` 不接受关键词/区间。
 
@@ -247,6 +250,8 @@
 ---
 
 ## 6. P2 项目 / 链接工具（V2，8；C6 起区块更名「项目相关」、文件夹真嵌套）
+
+归档项目资料可查。新建文件夹或链接与桌面新建、编辑、删除共用事务内归档检查。撤销误删和同步回放保留。
 
 | 工具 | 参数结构 | 返回 | 联动导出 | 说明 |
 |---|---|---|---|---|
@@ -328,15 +333,15 @@
 |---|---|---|---|
 | 1 | `DateParam` | date: String | get_day |
 | 2 | `ListTodosParams` | from?, to?, board_id?, project_id?, session_id?（G5）, include_backlog?, keyword?（E1 关键词检索） | list_todos |
-| 3 | `CreateTodoParams` | title, board_id?, milestone_id?, project_id?, note?, start_date?, due_date? | create_todo |
-| 4 | `UpdateTodoParams` | id, title?, note?, board_id?, milestone_id?, project_id?, start_date?, due_date?, expected?: Todo | update_todo |
+| 3 | `CreateTodoParams` | title, board_id?, milestone_id?, project_id?, note?, start_date?, due_date?, allow_after_due? | create_todo |
+| 4 | `UpdateTodoParams` | id, title?, note?, board_id?, milestone_id?, project_id?, start_date?, due_date?, allow_after_due?, expected?: Todo | update_todo |
 | 5 | `IdParam` | id: String | get_todo / unschedule_todo |
 | 6 | `CompleteTodoParams` | id, done?（默认 true）, done_at?（批 3 起，回填完成时间） | complete_todo / complete_milestone |
 | 7 | `AddNoteParams` | date, content, board_id?, project_id? | add_quick_note |
 | 8 | `ReportParam` | period_type, period_key | read_report, list_report_completions |
 | 9 | `WriteReportParams` | period_type, period_key, content | write_report_section |
 | 10 | `BoardIdParam` | board_id? | list_milestones |
-| 11 | `ScheduleParams` | id, date | schedule_todo |
+| 11 | `ScheduleParams` | id, date, allow_after_due? | schedule_todo |
 | 12 | `CreateMilestoneParams` | board_id, title, target_date?, phase?（V6 阶段/期次，省略/空串 = 未分期） | create_milestone |
 | 13 | `EventStreamParams` | days?（默认 7，最大 90） | get_event_stream |
 | 14 | `ListDecisionsParams` | status?, project_id?, keyword?（E1 关键词检索） | list_decisions |
@@ -417,7 +422,7 @@
 | get_todo | `todos::get` | get_todo |
 | get_day | `report::get_day` | get_day_bundle |
 | list_todos | `todos::TodoQuery::list`，支持日期、项目、板块、会话和关键词过滤。关键词命中超过 200 条时返回截断标记 | list_todos_range / list_todos_page（桌面区间必填，无会话筛选） |
-| create_todo | `todos::create` | create_todo |
+| create_todo | `todos::create_confirmed` | create_todo |
 | update_todo | `todos::update_checked` | update_todo（桌面快照必填，MCP 可选） |
 | complete_todo | `todos::transition`，`StatusChange::Completion` | complete_todo（桌面另需快照） |
 | set_todo_status | `todos::transition`，`StatusChange::Column` | set_todo_status（桌面必须提供快照，MCP 可选） |

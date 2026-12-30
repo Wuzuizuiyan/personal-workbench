@@ -20,7 +20,7 @@ try {
   for (const [, css] of html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)) {
     await page.addStyleTag({ path: join(ui, css) });
   }
-  for (const js of ['util','icons','api','revision','workspace','catalog','app','task-panel']) {
+  for (const js of ['util','icons','api','revision','workspace','catalog','app','dialog','task-panel']) {
     await page.addScriptTag({ path: join(ui,'js',js+'.js') });
   }
   await page.evaluate(async () => {
@@ -242,12 +242,16 @@ try {
   await field('due_date').fill('2026-12-19');
   await change({start_date:'2026-12-21'});
   await click('save');
-  assert.match(await loc('.tp-validation').innerText(),/合并后/);
-  assert.equal(await field('start_date').inputValue(),'2026-12-21');
+  // Another editor moved the start. The confirmation must use the merged dates.
+  assert.match(await loc('.dlg-message').innerText(),/2026-12-21.*2026-12-19/);
+  await loc('.dlg-actions [data-act=cancel]').click();
+  assert.equal((await writes()).length,0);
+  assert.equal(await page.evaluate(()=>fixture.tasks.a.start_date),'2026-12-21');
   assert.equal(await field('due_date').inputValue(),'2026-12-19');
   await field('due_date').fill('');
   await click('save');
   assert.deepEqual((await writes())[0].patch,{due_date:''});
+  assert.equal((await writes())[0].expected.start_date,'2026-12-21');
   await press('Escape');
   await page.evaluate(()=>TaskPanel.open('z',{edit:true}));
   assert.match(await loc('.tp-body').innerText(),/只读/);

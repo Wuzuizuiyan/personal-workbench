@@ -8,7 +8,7 @@ window.TeamDecisions = (h,detail) => {
   const version=m=>'第 '+m.version+' 版';
   const taskTitle=(c,t)=>esc(t.title)+' · '+esc(c.name(t.assignee_id));
   const label=a=>a.material_title+' · 第 '+a.material_version+' 版';
-  const stamp=a=>esc(a.actor_name)+' 本人 · '+esc(new Date(a.at).toLocaleString('zh-CN',{hour12:false}));
+  const stamp=a=>esc(a.actor_name)+(a.via==='ai'?' 委托的 AI':' 本人')+' · '+esc(new Date(a.at).toLocaleString('zh-CN',{hour12:false}));
   function links(rows) {
     return rows.map(a=>`<div class="team-line">
       ${button('decision-record','核对落实前后','sm',a.id)}<span>${esc(label(a))} · ${stamp(a)}</span>
@@ -35,7 +35,7 @@ window.TeamDecisions = (h,detail) => {
       ${rows.length?links(rows):'<p>本版尚无关联更新记录。发布决定不会自动修改阶段条件或任务。</p>'}
       ${apply?`<div class="team-line">${button('apply-decision','落实到阶段和任务','primary sm',m.id)}
          <small>选择受影响的内容，核对前后差异后再确认。</small></div>`:
-         '<small>仅项目负责人本人可将最新且可用的决定落实到阶段条件或任务。</small>'}
+         '<small>仅项目负责人或其获授权的 AI 可将最新且可用的决定落实到阶段条件或任务。</small>'}
     </section>`;
   }
   function diff(title,before,after,from,current) {

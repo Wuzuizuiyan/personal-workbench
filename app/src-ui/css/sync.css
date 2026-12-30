@@ -34,7 +34,8 @@
 .replica-form, .replica-merge { display:grid; gap:14px 22px; margin-top:18px; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr); }
 .replica-form label, .replica-merge label { display:grid; gap:6px; font-weight:600; font-size:13px; }
 .replica-form label:nth-child(3), .replica-form .replica-actions, .replica-merge > * { grid-column:1/-1; margin-top:0; }
-.replica-form input, .replica-merge textarea {
+#replica-panel .replica-box > label, .replica-box details label { display:grid; gap:6px; margin-top:12px; }
+.replica-box select, .replica-form input, .replica-merge textarea {
   min-width:0; width:100%; box-sizing:border-box; padding:9px 11px; font:400 14px/1.55 var(--font-sans);
   color:var(--t1); border:1px solid var(--line); border-radius:var(--r-sm); background:var(--bg); resize:vertical;
 }

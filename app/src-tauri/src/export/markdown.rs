@@ -4,6 +4,7 @@ use rusqlite::Connection;
 use std::path::PathBuf;
 pub use workbench_core::markdown::{render_report, Change};
 
+mod managed;
 mod refresh;
 pub use refresh::{export_after_dates, refresh};
 
@@ -41,12 +42,8 @@ pub fn export_period(
     period_type: &str,
     period_key: &str,
 ) -> anyhow::Result<PathBuf> {
-    let md = render_report(conn, period_type, period_key)?;
-    let dir = export_root(conn).join("reports").join(subdir(period_type)?);
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("{period_key}.md"));
-    std::fs::write(&path, md)?;
-    Ok(path)
+    managed::write(conn, period_type, period_key, false)?
+        .ok_or_else(|| anyhow::anyhow!("报告可能经过手改或缺少生成记录，已保留原文件"))
 }
 
 /// 导出某日及其所在周、月三个文件（`export_today` / 提醒兜底专用；不含季/年）

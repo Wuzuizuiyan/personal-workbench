@@ -109,7 +109,7 @@ pub fn with_immediate_tx<T>(
     f: impl FnOnce(&Connection) -> anyhow::Result<T>,
 ) -> anyhow::Result<T> {
     if conn.is_autocommit() {
-        conn.execute_batch("BEGIN IMMEDIATE")?;
+        crate::db::retry_locked(|| Ok(conn.execute_batch("BEGIN IMMEDIATE")?))?;
         match f(conn) {
             Ok(v) => {
                 if let Err(err) = conn.execute_batch("COMMIT") {

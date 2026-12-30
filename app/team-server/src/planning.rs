@@ -1,4 +1,4 @@
-//! Shared schedules belong only to the member-facing team service.
+//! Shared schedules belong to one project in the team service.
 //! All operations run inside the caller's authenticated change transaction.
 use super::*;
 use db::Identity;
@@ -6,16 +6,23 @@ use projects::{one, patch, rows, text, version, Change, PROJECT};
 const PHASE: &str = "SELECT id,project_id,title,goal,exit_criteria,start_date,end_date,due_date,version,updated_at FROM phases";
 const MILESTONE: &str = "SELECT id,project_id,phase_id,title,owner_id,target_date,acceptance,result,done_at,version,updated_at FROM milestones";
 
-pub fn attach(c: &Connection, data: &mut V) -> Api<()> {
+const BOARD: &str = "SELECT id,project_id,name,color,sort_order,manual_progress,version,deleted,created_at,updated_at FROM team_boards";
+
+pub fn attach(c: &Connection, data: &mut V, scope: Option<&str>) -> Api<()> {
+    data["boards"] = json!(rows(
+        c,
+        &format!("{BOARD} WHERE ?1 IS NULL OR project_id=?1 ORDER BY sort_order,rowid"),
+        [scope]
+    )?);
     data["phases"] = json!(rows(
         c,
-        &format!("{PHASE} ORDER BY start_date IS NULL,start_date,rowid"),
-        []
+        &format!("{PHASE} WHERE ?1 IS NULL OR project_id=?1 ORDER BY start_date IS NULL,start_date,rowid"),
+        [scope]
     )?);
     data["milestones"] = json!(rows(
         c,
-        &format!("{MILESTONE} ORDER BY target_date IS NULL,target_date,rowid"),
-        []
+        &format!("{MILESTONE} WHERE ?1 IS NULL OR project_id=?1 ORDER BY target_date IS NULL,target_date,rowid"),
+        [scope]
     )?);
     Ok(())
 }
@@ -76,12 +83,13 @@ pub fn link(c: &Connection, project: &str, n: &mut V, b: &V, key: &str) -> Api<(
     if let Some(v) = b.get(key) {
         if !v.is_null() {
             let sql = match key {
+                "board_id" => BOARD,
                 "phase_id" => PHASE,
                 "milestone_id" => MILESTONE,
                 _ => return Err(INVALID),
             };
             let row = one(c, sql, &id(b, key)?)?;
-            if row["project_id"] != project {
+            if row["project_id"] != project || (row["deleted"] == 1 && n[key] != *v) {
                 return Err(INVALID);
             }
         }
@@ -92,10 +100,113 @@ pub fn link(c: &Connection, project: &str, n: &mut V, b: &V, key: &str) -> Api<(
 
 fn owner(c: &Connection, me: &Identity, project: &str) -> Api<V> {
     let p = one(c, PROJECT, project)?;
-    if p["owner_id"] != me.id || me.agent.is_some() {
+    me.check_project(project)?;
+    me.scope("manage")?;
+    if p["owner_id"] != me.id {
         return Err(DENIED);
     }
     Ok(p)
+}
+
+pub fn board(
+    c: &Connection,
+    me: &Identity,
+    b: &V,
+    now: &str,
+    op: &str,
+    out: &mut V,
+) -> Api<Change> {
+    let new = op == "board_create";
+    let delete = op == "board_delete";
+    let (key, project, mut n, next) = if new {
+        check_fields(
+            b,
+            &[
+                "op",
+                "request_id",
+                "project_id",
+                "name",
+                "color",
+                "sort_order",
+                "manual_progress",
+            ],
+        )?;
+        (
+            uuid(),
+            id(b, "project_id")?,
+            json!({"color":"#5263c4","sort_order":0,"manual_progress":null}),
+            1,
+        )
+    } else {
+        if delete {
+            check_fields(b, &["op", "request_id", "board_id", "expected_version"])?;
+        } else {
+            check_fields(
+                b,
+                &[
+                    "op",
+                    "request_id",
+                    "board_id",
+                    "expected_version",
+                    "name",
+                    "color",
+                    "sort_order",
+                    "manual_progress",
+                ],
+            )?;
+        }
+        let key = id(b, "board_id")?;
+        let row = one(c, BOARD, &key)?;
+        let next = version(&row, b)?;
+        if row["deleted"] == 1 {
+            return Err(CONFLICT);
+        }
+        (key, id(&row, "project_id")?, row, next)
+    };
+    owner(c, me, &project)?;
+    let prior = n.clone();
+    patch(&mut n, b, &["name"], true)?;
+    for field in ["color", "sort_order", "manual_progress"] {
+        if let Some(value) = b.get(field) {
+            n[field] = value.clone();
+        }
+    }
+    let name = text(&n, "name", true)?;
+    let color = n["color"].as_str().ok_or(INVALID)?;
+    let order = n["sort_order"]
+        .as_i64()
+        .and_then(|v| i32::try_from(v).ok())
+        .ok_or(INVALID)?;
+    let manual = &n["manual_progress"];
+    if (!delete && prior == n)
+        || name.chars().count() > 80
+        || name.chars().any(char::is_control)
+        || color.len() != 7
+        || !color.starts_with('#')
+        || !color[1..].bytes().all(|b| b.is_ascii_hexdigit())
+        || !(manual.is_null() || manual.as_i64().is_some_and(|v| (0..=100).contains(&v)))
+    {
+        return Err(INVALID);
+    }
+    c.execute("INSERT INTO team_boards(id,project_id,name,color,sort_order,manual_progress,version,deleted,created_at,updated_at)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)
+        ON CONFLICT(id) DO UPDATE SET name=excluded.name,color=excluded.color,sort_order=excluded.sort_order,
+        manual_progress=excluded.manual_progress,version=excluded.version,deleted=excluded.deleted,updated_at=excluded.updated_at",
+        params![key,project,name,color,order,manual.as_i64(),next,delete,now])?;
+    out["board_id"] = json!(key);
+    let action = if delete {
+        "删除"
+    } else if new {
+        "新增"
+    } else {
+        "更新"
+    };
+    Ok(Change {
+        project,
+        task: None,
+        version: next,
+        summary: format!("{action}板块 {name}"),
+    })
 }
 
 pub fn phase(
@@ -192,8 +303,7 @@ pub fn phase(
       start_date=excluded.start_date,end_date=excluded.end_date,due_date=excluded.due_date,version=excluded.version,updated_at=excluded.updated_at",
       params![key,project,title,text(&n,"goal",true)?,criteria,n["start_date"].as_str(),n["end_date"].as_str(),n["due_date"].as_str(),next,now])?;
     if activate || current {
-        // The legacy reason is visible to delegated clients. A scheduling-only
-        // edit must not replace it or expose the member's planning rationale.
+        // A scheduling-only edit must not replace the current stage rationale.
         let stage_reason = if activate || p["stage"] != title || p["exit_criteria"] != criteria {
             reason.as_str()
         } else {

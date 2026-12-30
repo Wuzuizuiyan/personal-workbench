@@ -90,6 +90,13 @@ fn check_parent(conn: &Connection, start: &str) -> anyhow::Result<()> {
     }
 }
 
+fn require_writable(conn: &Connection, project_id: &str) -> anyhow::Result<()> {
+    if super::projects::get(conn, project_id)?.archived {
+        return Err(super::validation("项目已归档，资料仅供查看。请先取消归档再修改"));
+    }
+    Ok(())
+}
+
 pub fn create_folder(
     conn: &db::Context<'_>,
     project_id: &str,
@@ -97,7 +104,7 @@ pub fn create_folder(
     parent_id: Option<&str>,
 ) -> anyhow::Result<LinkFolder> {
     conn.write(|conn| {
-        super::projects::get(conn, project_id)?;
+        require_writable(conn, project_id)?;
         let name = name.trim();
         if name.is_empty() {
             return Err(super::validation("文件夹名称不能为空"));
@@ -128,19 +135,22 @@ pub fn create_folder(
 }
 
 pub fn update_folder(conn: &db::Context<'_>, id: &str, name: Option<&str>) -> anyhow::Result<LinkFolder> {
-    let f = get_folder(conn, id)?;
-    let new_name = name.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or(&f.name);
-    conn.execute(
-        "UPDATE link_folders SET name=?2, updated_at=?3 WHERE id=?1",
-        rusqlite::params![id, new_name, conn.now_ts()],
-    )?;
-    get_folder(conn, id)
+    conn.write(|conn| {
+        let f = get_folder(conn, id)?;
+        require_writable(conn, &f.project_id)?;
+        let new_name = name.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or(&f.name);
+        conn.execute(
+            "UPDATE link_folders SET name=?2, updated_at=?3 WHERE id=?1",
+            rusqlite::params![id, new_name, conn.now_ts()],
+        )?;
+        get_folder(conn, id)
+    })
 }
 
 /// 软删除：文件夹下还有未删除链接或子文件夹时拒绝（先删链接 / 子文件夹）
 pub fn delete_folder(conn: &db::Context<'_>, id: &str) -> anyhow::Result<()> {
     conn.write(|conn| {
-        get_folder(conn, id)?;
+        require_writable(conn, &get_folder(conn, id)?.project_id)?;
         let links: i64 = conn.query_row(
             "SELECT COUNT(*) FROM links WHERE folder_id=?1 AND deleted=0",
             [id],
@@ -228,7 +238,7 @@ pub fn create_link(
     note: Option<&str>,
 ) -> anyhow::Result<Link> {
     conn.write(|conn| {
-        get_folder(conn, folder_id)?;
+        require_writable(conn, &get_folder(conn, folder_id)?.project_id)?;
         let title = title.trim();
         if title.is_empty() {
             return Err(super::validation("链接标题不能为空"));
@@ -273,6 +283,7 @@ pub fn update_link_checked(
 ) -> anyhow::Result<Link> {
     conn.write(|tx| {
         let link = get_link(tx, id)?;
+        require_writable(tx, &get_folder(tx, &link.folder_id)?.project_id)?;
         if expected.is_some_and(|old| {
             old.id != link.id || old.folder_id != link.folder_id || old.created_at != link.created_at
         }) {
@@ -303,12 +314,15 @@ pub fn update_link_checked(
 }
 
 pub fn delete_link(conn: &db::Context<'_>, id: &str) -> anyhow::Result<()> {
-    get_link(conn, id)?;
-    conn.execute(
-        "UPDATE links SET deleted=1, updated_at=?2 WHERE id=?1",
-        rusqlite::params![id, conn.now_ts()],
-    )?;
-    Ok(())
+    conn.write(|conn| {
+        let link = get_link(conn, id)?;
+        require_writable(conn, &get_folder(conn, &link.folder_id)?.project_id)?;
+        conn.execute(
+            "UPDATE links SET deleted=1, updated_at=?2 WHERE id=?1",
+            rusqlite::params![id, conn.now_ts()],
+        )?;
+        Ok(())
+    })
 }
 
 /// 撤销删除（C1：删除 toast 内嵌「撤销」入口）：翻回 deleted 位；对未删除行是幂等空操作
@@ -324,6 +338,29 @@ mod tests {
         let conn = crate::db::test_conn();
         let p = crate::domain::projects::create(&crate::db::context(&conn), "星屑旅人", "#c2843a", None).unwrap();
         (conn, p.id)
+    }
+
+    #[test]
+    fn archive_blocks_all_user_edits_inside_the_transaction_but_not_undo() {
+        let (conn, pid) = setup();
+        let ctx = crate::db::context(&conn);
+        let root = create_folder(&ctx, &pid, "目录", None).unwrap();
+        let empty = create_folder(&ctx, &pid, "空", None).unwrap();
+        let add = || create_link(&ctx, &root.id, "资料", "https://example.org", None);
+        let link = add().unwrap();
+        let gone = add().unwrap();
+        delete_link(&ctx, &gone.id).unwrap();
+        crate::domain::projects::set_archived(&ctx, &pid, true).unwrap();
+        let writes = conn.total_changes();
+        assert!(create_folder(&ctx, &pid, "拒绝", None).is_err());
+        assert!(update_folder(&ctx, &root.id, Some("重命名")).is_err());
+        assert!(delete_folder(&ctx, &empty.id).is_err());
+        assert!(add().is_err());
+        assert!(update_link(&ctx, &link.id, Some("重命名"), None, None).is_err());
+        assert!(delete_link(&ctx, &link.id).is_err());
+        assert_eq!(conn.total_changes(), writes);
+        restore(&ctx, &gone.id).unwrap();
+        assert_eq!(list_project_links(&conn, &pid).unwrap().len(), 2);
     }
 
     #[test]

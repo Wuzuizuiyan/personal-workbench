@@ -179,6 +179,33 @@ pub fn search_with_id(
     project_id: Option<&str>,
     note_id: Option<&str>,
 ) -> anyhow::Result<Vec<QuickNote>> {
+    search_page(conn, keyword, board_id, from, to, project_id, note_id, None)
+}
+
+#[derive(serde::Deserialize)]
+pub struct NoteCursor {
+    pub date: String,
+    pub created_at: String,
+    pub id: String,
+}
+
+#[derive(serde::Deserialize)]
+pub struct NotePage {
+    pub cursor: Option<NoteCursor>,
+    pub limit: usize,
+}
+
+/// 交互页多取一条判断是否可续读。MCP 和来源回查保留原有数组及上限。
+pub fn search_page(
+    conn: &Connection,
+    keyword: Option<&str>,
+    board_id: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+    project_id: Option<&str>,
+    note_id: Option<&str>,
+    page: Option<&NotePage>,
+) -> anyhow::Result<Vec<QuickNote>> {
     let mut sql = String::from("SELECT * FROM quick_notes WHERE deleted=0");
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
     if let Some(id) = note_id {
@@ -206,7 +233,26 @@ pub fn search_with_id(
         sql.push_str(" AND project_id = ?");
         params.push(Box::new(p.to_string()));
     }
-    sql.push_str(" ORDER BY date DESC, created_at DESC LIMIT 500");
+    let limit = if let Some(page) = page {
+        if !(1..=100).contains(&page.limit) {
+            return Err(super::validation("随手记每页须为 1 到 100 条"));
+        }
+        // 项目详情允许回查归档项目。灵感池全局查询须在 LIMIT 前排除归档项目。
+        if project_id.is_none() {
+            sql.push_str(" AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=quick_notes.project_id AND p.deleted=0 AND p.archived=1)");
+        }
+        if let Some(cursor) = &page.cursor {
+            sql.push_str(" AND (date, created_at, id) < (?, ?, ?)");
+            params.push(Box::new(cursor.date.clone()));
+            params.push(Box::new(cursor.created_at.clone()));
+            params.push(Box::new(cursor.id.clone()));
+        }
+        page.limit + 1
+    } else {
+        500
+    };
+    sql.push_str(" ORDER BY date DESC, created_at DESC, id DESC LIMIT ?");
+    params.push(Box::new(limit as i64));
     let mut stmt = conn.prepare(&sql)?;
     let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
     let rows = stmt.query_map(param_refs.as_slice(), row_to_note)?;
@@ -216,6 +262,42 @@ pub fn search_with_id(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_pages_keep_equal_times_filters_and_archive_scope() {
+        let (c, board) = setup();
+        let ctx = crate::db::context(&c);
+        let project = crate::domain::projects::create(&ctx, "记录", "#abcdef", None).unwrap();
+        c.execute(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<507)
+             INSERT INTO quick_notes (id, date, created_at, updated_at, board_id, project_id, content)
+             SELECT printf('%04d',x), '2025-12-01', '2025-12-01 12:00:00', '2025-12-01 12:00:00',
+                    ?1, ?2, CASE WHEN x=507 THEN '无关' ELSE '100%' END FROM n",
+            [&board, &project.id],
+        ).unwrap();
+        let read = |page: &NotePage, pid: Option<&str>| search_page(
+            &c, Some("100%"), Some(&board), None, None, pid, None, Some(page)
+        ).unwrap();
+        let mut page = NotePage { cursor: None, limit: 50 };
+        let mut ids = Vec::new();
+        loop {
+            let mut rows = read(&page, Some(&project.id));
+            assert!(rows.len() <= 51);
+            let more = rows.len() > page.limit;
+            rows.truncate(page.limit);
+            let last = rows.last().unwrap();
+            page.cursor = Some(NoteCursor {
+                date: last.date.clone(), created_at: last.created_at.clone(), id: last.id.clone()
+            });
+            ids.extend(rows.into_iter().map(|n| n.id));
+            if !more { break; }
+        }
+        assert_eq!(ids, (1..=506).rev().map(|i| format!("{i:04}")).collect::<Vec<_>>());
+        crate::domain::projects::set_archived(&ctx, &project.id, true).unwrap();
+        page.cursor = None;
+        assert!(read(&page, None).is_empty());
+        assert_eq!(read(&page, Some(&project.id)).len(), 51);
+    }
 
     fn setup() -> (Connection, String) {
         let conn = crate::db::test_conn();

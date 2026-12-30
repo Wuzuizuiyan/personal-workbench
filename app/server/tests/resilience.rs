@@ -159,3 +159,64 @@ fn an_empty_first_device_is_safe_and_does_not_create_phantom_data() {
     assert!(collect(&c, false).unwrap().is_empty());
     assert_eq!(store::page(&c, 0, None).unwrap()["until"], 0);
 }
+
+#[test]
+fn primary_move_releases_unique_source_first_and_replays_exact_receipt() {
+    use workbench_server::records::{current, validate_links};
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("primary.db");
+    store::initialize(&path, true).unwrap();
+    let mut c = db::connect(&path).unwrap();
+    let tx = c.transaction().unwrap();
+    tx.execute_batch("INSERT INTO quick_notes(id,date,content,created_at,updated_at)
+        VALUES('n','2026-10-18','原文','t','t');
+        INSERT INTO decisions(id,title,status,source_note_id,resolution,source_ref,created_date,created_at,updated_at)
+        VALUES('z','历史','dropped','n','原结论','原说明','2026-10-18','t','t')").unwrap();
+    let initial = Upload {
+        op: db::new_id(),
+        after: Some(0),
+        initial: false,
+        rows: collect(&tx, false).unwrap(),
+    };
+    store::upload(&tx, "desktop", &initial).unwrap();
+    tx.commit().unwrap();
+    let tx = c.transaction().unwrap();
+    let mut old = collect(&tx, false)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.kind == "decisions")
+        .unwrap();
+    let mut new = old.clone();
+    new.rev = 0;
+    new.row["id"] = "a".into();
+    new.row["status"] = "decided".into();
+    old.row["source_note_id"] = serde_json::Value::Null;
+    let mut req = Upload {
+        op: db::new_id(),
+        after: Some(1),
+        initial: false,
+        rows: vec![new, old],
+    };
+    let ack = store::upload(&tx, "desktop", &req).unwrap();
+    assert_eq!(ack["seq"], 2);
+    assert_eq!(store::upload(&tx, "desktop", &req).unwrap(), ack);
+    req.rows[1].row["resolution"] = "不可改写".into();
+    assert!(store::upload(&tx, "desktop", &req).is_err());
+    validate_links(&tx).unwrap();
+    assert_eq!(
+        current(&tx, "decisions", "a").unwrap().unwrap().row["source_note_id"],
+        "n"
+    );
+    let z = current(&tx, "decisions", "z").unwrap().unwrap();
+    assert!(z.row["source_note_id"].is_null());
+    assert_eq!(z.row["resolution"], "原结论");
+    assert_eq!(z.row["source_ref"], "原说明");
+    assert_eq!(
+        store::page(&tx, 1, None).unwrap()["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    tx.commit().unwrap();
+}

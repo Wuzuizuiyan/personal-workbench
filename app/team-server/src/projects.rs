@@ -9,7 +9,7 @@ pub(super) const PROJECT: &str = "SELECT id,title,goal,stage,exit_criteria,stage
     owner_id,version,updated_at,current_phase_id FROM projects";
 const TASK: &str = "SELECT id,project_id,title,purpose,acceptance,assignee_id,
     assignment,status,blocked_reason,help_needed,progress,result,due_date,
-    version,updated_at,done_at,completed_by,completed_via,planned_start,planned_end,milestone_id,
+    version,updated_at,done_at,completed_by,completed_via,planned_start,planned_end,milestone_id,board_id,
     p.actor_id AS progress_by,p.actor_name AS progress_name,p.via AS progress_via,
     r.actor_id AS result_by,r.actor_name AS result_name,r.via AS result_via
     FROM tasks
@@ -57,13 +57,29 @@ fn edges(c: &Connection, target: &str) -> Api<Vec<String>> {
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(data)
 }
-pub fn snapshot(c: &Connection, s: &Service, me: &Identity) -> Api<V> {
+pub fn snapshot(c: &Connection, team_id: &str, team_name: &str, me: &Identity) -> Api<V> {
     let scope = me.project();
+    let (show_plan, show_management) = match &me.agent {
+        Some(g) => {
+            let v5 = g.reads_planning();
+            (v5, v5 && g.can_manage(c, &me.id)?)
+        }
+        None => (true, true),
+    };
     let mut projects = rows(
         c,
         &format!("{PROJECT} WHERE ?1 IS NULL OR id=?1 ORDER BY updated_at DESC,rowid DESC"),
         [scope],
     )?;
+    for project in &mut projects {
+        let fields = project.as_object_mut().ok_or(INTERNAL)?;
+        if !show_plan {
+            fields.remove("current_phase_id");
+        }
+        if !show_management {
+            fields.remove("stage_reason");
+        }
+    }
     let mut tasks = rows(
         c,
         &format!(
@@ -86,18 +102,10 @@ pub fn snapshot(c: &Connection, s: &Service, me: &Identity) -> Api<V> {
     for t in &mut tasks {
         let deps = dependencies.remove(&id(t, "id")?).unwrap_or_default();
         t["depends_on"] = json!(deps);
-    }
-    if me.agent.is_some() {
-        for p in &mut projects {
-            if let Some(obj) = p.as_object_mut() {
-                obj.remove("current_phase_id");
-            }
-        }
-        for t in &mut tasks {
-            if let Some(obj) = t.as_object_mut() {
-                for k in ["planned_start", "planned_end", "milestone_id"] {
-                    obj.remove(k);
-                }
+        if !show_plan {
+            let fields = t.as_object_mut().ok_or(INTERNAL)?;
+            for key in ["planned_start", "planned_end", "milestone_id", "board_id"] {
+                fields.remove(key);
             }
         }
     }
@@ -105,21 +113,30 @@ pub fn snapshot(c: &Connection, s: &Service, me: &Identity) -> Api<V> {
     let events = rows(
         c,
         "SELECT id,project_id,task_id,actor_id,actor_name,via,kind,summary,at
-         FROM events WHERE ?1 IS NULL OR (project_id=?1 AND kind NOT GLOB 'phase_*' AND kind NOT GLOB 'milestone_*') ORDER BY seq DESC LIMIT 200",
-        [scope],
+         FROM events WHERE (?1 IS NULL OR project_id=?1)
+         AND (?2 OR (kind NOT GLOB 'phase_*' AND kind NOT GLOB 'milestone_*'
+              AND kind NOT GLOB 'board_*' AND kind NOT IN ('project_update','decision_apply')))
+         ORDER BY seq DESC LIMIT 200",
+        params![scope, show_management],
     )?;
     let mut data = json!({
-        "team_id":s.team_id, "team_name":s.team_name,
+        "team_id":team_id, "team_name":team_name,
         "me":{"id":me.id,"name":me.name,"username":me.username},
         "projects":projects, "tasks":tasks, "members":members, "events":events
     });
     data["materials"] = json!(materials::list(c, me)?);
     data["uses"] = json!(materials::uses(c, me)?);
-    data["decision_actions"] = json!(decisions::list(c, me)?);
+    data["decision_actions"] = if show_management {
+        json!(decisions::list(c, me)?)
+    } else {
+        json!([])
+    };
+    if show_plan {
+        planning::attach(c, &mut data, scope)?;
+    }
     if let Some(g) = &me.agent {
         data["grant"] = g.public()?
     } else {
-        planning::attach(c, &mut data)?;
         data["delegations"] = json!(delegation::list(c, me)?)
     }
     Ok(data)
@@ -296,8 +313,9 @@ fn assign(c: &Connection, next: &mut V, value: &V, claimed: bool) -> Api<()> {
     });
     Ok(())
 }
-fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change> {
-    let new = op == "task_create";
+fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str, out: &mut V) -> Api<Change> {
+    let batch = op == "task_batch_create";
+    let new = batch || op == "task_create";
     let (target, project, version, base) = if new {
         check_fields(
             b,
@@ -308,7 +326,8 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
                 "title",
                 "purpose",
                 "acceptance",
-                "assignee_id",
+                if batch { "assignee_ids" } else { "assignee_id" },
+                "board_id",
                 "depends_on",
                 "due_date",
                 "planned_start",
@@ -352,10 +371,8 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
             )?;
             assign(c, &mut n, b.get("assignee_id").ok_or(INVALID)?, false)?;
         }
-        "task_create" | "task_update" => {
-            if new {
-                assign(c, &mut n, &b["assignee_id"], false)?;
-            } else {
+        "task_create" | "task_batch_create" | "task_update" => {
+            if !new {
                 check_fields(
                     b,
                     &[
@@ -376,6 +393,7 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
                         "planned_start",
                         "planned_end",
                         "milestone_id",
+                        "board_id",
                     ],
                 )?;
             }
@@ -396,6 +414,7 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
             }
             planning::dates(&mut n, b, &["planned_start", "planned_end", "due_date"])?;
             planning::link(c, &project, &mut n, b, "milestone_id")?;
+            planning::link(c, &project, &mut n, b, "board_id")?;
             if let Some(deps) = b.get("depends_on") {
                 n["depends_on"] = deps.clone()
             }
@@ -413,14 +432,85 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
     {
         return Err(WAIT);
     }
-    c.execute("INSERT INTO tasks(id,project_id,title,purpose,acceptance,assignee_id,assignment,status,blocked_reason,help_needed,progress,result,due_date,version,updated_at,planned_start,planned_end,milestone_id)
- VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)
+    // Validate the shared schedule and dependency graph once. Every insert,
+    // edge, event and receipt belongs to the caller's single write transaction.
+    if new {
+        let members = if batch {
+            let members = b["assignee_ids"]
+                .as_array()
+                .filter(|a| (1..=64).contains(&a.len()))
+                .ok_or(INVALID)?;
+            let mut seen = HashSet::new();
+            for m in members {
+                if !seen.insert(m.as_str().filter(|s| identifier(s)).ok_or(INVALID)?) {
+                    return Err(INVALID);
+                }
+            }
+            members.as_slice()
+        } else {
+            std::slice::from_ref(&b["assignee_id"])
+        };
+        let mut ids = Vec::with_capacity(members.len());
+        for member in members {
+            assign(c, &mut n, member, false)?;
+            let key = if ids.is_empty() {
+                target.clone()
+            } else {
+                uuid()
+            };
+            save_task(c, me, &project, &key, version, now, &base, &n, &deps)?;
+            ids.push(key);
+        }
+        let (task, summary) = if batch {
+            out["task_ids"] = json!(ids);
+            (None, format!("为 {} 位成员分别新增任务 {title}", ids.len()))
+        } else {
+            (ids.pop(), format!("新增任务 {title}"))
+        };
+        return Ok(Change {
+            project,
+            task,
+            version,
+            summary,
+        });
+    }
+    save_task(c, me, &project, &target, version, now, &base, &n, &deps)?;
+    let action = match op {
+        "claim" => "认领",
+        "assign" if n["assignee_id"].is_null() => "取消分配",
+        "assign" => "分配",
+        _ if n["status"] == "done" && base["status"] != "done" => "完成",
+        _ if n["status"] != "done" && base["status"] == "done" => "重开",
+        _ => "更新",
+    };
+    Ok(Change {
+        project,
+        task: Some(target),
+        version,
+        summary: format!("{action}任务 {title}"),
+    })
+}
+
+fn save_task(
+    c: &Connection,
+    me: &Identity,
+    project: &str,
+    target: &str,
+    version: i64,
+    now: &str,
+    base: &V,
+    n: &V,
+    deps: &[String],
+) -> Api<()> {
+    let title = text(n, "title", true)?;
+    c.execute("INSERT INTO tasks(id,project_id,title,purpose,acceptance,assignee_id,assignment,status,blocked_reason,help_needed,progress,result,due_date,version,updated_at,planned_start,planned_end,milestone_id,board_id)
+ VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)
  ON CONFLICT(id) DO UPDATE SET title=excluded.title,purpose=excluded.purpose,acceptance=excluded.acceptance,
  assignee_id=excluded.assignee_id,assignment=excluded.assignment,status=excluded.status,blocked_reason=excluded.blocked_reason,
  help_needed=excluded.help_needed,progress=excluded.progress,result=excluded.result,due_date=excluded.due_date,
- planned_start=excluded.planned_start,planned_end=excluded.planned_end,milestone_id=excluded.milestone_id,version=excluded.version,updated_at=excluded.updated_at",
- params![target,project,title,text(&n,"purpose",true)?,text(&n,"acceptance",true)?,n["assignee_id"].as_str(),n["assignment"].as_str(),
- n["status"].as_str(),n["blocked_reason"].as_str(),n["help_needed"].as_str(),n["progress"].as_str(),n["result"].as_str(),n["due_date"].as_str(),version,now,n["planned_start"].as_str(),n["planned_end"].as_str(),n["milestone_id"].as_str()])?;
+ planned_start=excluded.planned_start,planned_end=excluded.planned_end,milestone_id=excluded.milestone_id,board_id=excluded.board_id,version=excluded.version,updated_at=excluded.updated_at",
+ params![target,project,title,text(n,"purpose",true)?,text(n,"acceptance",true)?,n["assignee_id"].as_str(),n["assignment"].as_str(),
+ n["status"].as_str(),n["blocked_reason"].as_str(),n["help_needed"].as_str(),n["progress"].as_str(),n["result"].as_str(),n["due_date"].as_str(),version,now,n["planned_start"].as_str(),n["planned_end"].as_str(),n["milestone_id"].as_str(),n["board_id"].as_str()])?;
     if n["status"] == "done" && base["status"] != "done" {
         c.execute(
             "UPDATE tasks SET done_at=?1, completed_by=?2,completed_via=?4 WHERE id=?3",
@@ -460,21 +550,7 @@ fn task(c: &Connection, me: &Identity, b: &V, now: &str, op: &str) -> Api<Change
             )?;
         }
     }
-    let action = match op {
-        "claim" => "认领",
-        "assign" if n["assignee_id"].is_null() => "取消分配",
-        "assign" => "分配",
-        "task_create" => "新增",
-        _ if n["status"] == "done" && base["status"] != "done" => "完成",
-        _ if n["status"] != "done" && base["status"] == "done" => "重开",
-        _ => "更新",
-    };
-    Ok(Change {
-        project,
-        task: Some(target),
-        version,
-        summary: format!("{action}任务 {title}"),
-    })
+    Ok(())
 }
 // Receipt lookup has no write path. Successful responses are scoped to an
 // authenticated actor and the complete original body, not just an action ID.
@@ -498,17 +574,49 @@ pub fn receipt(c: &Connection, me: &Identity, b: &V) -> Api<Option<V>> {
     Ok(None)
 }
 
-pub fn change(c: &rusqlite::Transaction<'_>, me: &Identity, b: &V) -> Api<V> {
+pub fn change(
+    c: &rusqlite::Transaction<'_>,
+    me: &Identity,
+    b: &V,
+    allowed: Option<&HashSet<String>>,
+) -> Api<V> {
     let request = id(b, "request_id")?;
     let op = b["op"].as_str().ok_or(INVALID)?;
     me.check_change(c, op, b)?;
     if let Some(previous) = receipt(c, me, b)? {
         return Ok(previous);
     }
+    // The member table retains historical authors even after the administrator
+    // removes them from the allowlist. Do not give them new assignments.
+    if let Some(allowed) = allowed {
+        let targets = match op {
+            "task_batch_create" => b["assignee_ids"]
+                .as_array()
+                .filter(|a| a.len() <= 64)
+                .ok_or(INVALID)?
+                .as_slice(),
+            "task_create" | "assign" => std::slice::from_ref(&b["assignee_id"]),
+            "milestone_create" | "milestone_update" => std::slice::from_ref(&b["owner_id"]),
+            _ => &[],
+        };
+        for member in targets.iter().filter_map(V::as_str) {
+            let sub: Option<String> = c
+                .query_row("SELECT forum_sub FROM members WHERE id=?1", [member], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if sub.is_none_or(|s| !allowed.contains(&s)) {
+                return Err(MISSING);
+            }
+        }
+    }
     let digest = hash(b.to_string().as_bytes());
     let now = timestamp(Utc::now());
     let mut response = json!({});
     let result = match op {
+        "board_create" | "board_update" | "board_delete" => {
+            planning::board(c, me, b, &now, op, &mut response)?
+        }
         "phase_create" | "phase_update" | "phase_activate" => {
             planning::phase(c, me, b, &now, op, &mut response)?
         }
@@ -519,7 +627,9 @@ pub fn change(c: &rusqlite::Transaction<'_>, me: &Identity, b: &V) -> Api<V> {
         "material_create" | "material_update" => materials::publish(c, me, b, &now, &mut response)?,
         "workflow_use" | "workflow_outcome" => materials::workflow(c, me, b, &now, &mut response)?,
         "project_create" | "project_update" => project(c, me, b, &now, op == "project_create")?,
-        "task_create" | "task_update" | "assign" | "claim" => task(c, me, b, &now, op)?,
+        "task_create" | "task_batch_create" | "task_update" | "assign" | "claim" => {
+            task(c, me, b, &now, op, &mut response)?
+        }
         _ => return Err(INVALID),
     };
     me.check_project(&result.project)?;

@@ -1,4 +1,4 @@
-// node scripts/team-overview-service-test.mjs <V4 server> [V3 server]
+// node scripts/team-overview-service-test.mjs <V5 server> [V3 or V4 server]
 // Set WORKBENCH_DESKTOP_TEST_BIN to the Rust library test executable to include the bridge.
 // The temporary server and OAuth accounts are loopback-only. Use the API even during migration.
 import assert from 'node:assert/strict';
@@ -9,8 +9,8 @@ import {tmpdir} from 'node:os';
 import {startTeam} from './team-fixture.mjs';
 import {desktop} from './team-desktop-fixture.mjs';
 
-const [, ,v4,v3]=process.argv;
-assert.ok(v4,'请指定支持团队排期的团队服务测试程序');
+const [, ,v5,oldServer]=process.argv;
+assert.ok(v5,'请指定 V5 团队服务测试程序');
 const project={op:'project_create',title:'冬季试玩',goal:'试玩包可独立启动',stage:'原型',exit_criteria:'提交试玩包'};
 const task={op:'task_create',title:'提交配置',purpose:'支持联调',acceptance:'可以载入',due_date:'2027-01-13'};
 const empty={planned_start:null,planned_end:null,milestone_id:null};
@@ -22,7 +22,7 @@ const row=(list,id)=>{
 function matches(record,fields){
   for(const [k,v] of Object.entries(fields))assert.deepEqual(record[k],v,k);
 }
-const t=await startTeam(v3||v4);
+const t=await startTeam(oldServer||v5);
 const request=(session,body)=>t.request(typeof session==='string'?'/v1/agent/change':'/v1/change',
   {session,body:{request_id:randomUUID(),...body}});
 async function reject(session,body,status){
@@ -34,7 +34,7 @@ async function upgrade(){
   const root=resolve(t.sandbox);
   assert.equal(dirname(root),resolve(tmpdir()));
   assert.match(basename(root),/^wb-team-fixture-[\w-]+$/);
-  const binary=readFileSync(v4);
+  const binary=readFileSync(v5);
   for(const name of ['WORKBENCH_TEAM_DB','WORKBENCH_TEAM_BIND','WORKBENCH_FORUM_ORIGIN'])
     assert.ok(binary.includes(name),'只支持隔离团队服务');
   await t.stopServer();
@@ -53,8 +53,9 @@ try{
   const agent=grant.body.agent_token;
   assert.ok(agent);
   const old=await t.snapshot(b);
-  if(v3){
-    assert.ok(!('phases' in old)&&!('planned_start' in old.tasks[0]));
+  if(oldServer){
+    assert.ok(!('boards' in old),'升级起点须为 V3 或 V4');
+    assert.equal('phases' in old,'planned_start' in old.tasks[0]);
     await upgrade();
   }
   assert.deepEqual(await t.change(a,oldProject),receipt);
@@ -64,11 +65,12 @@ try{
   matches(row(initial.tasks,task_id),{...old.tasks[0],...empty});
   assert.equal(initial.phases.length,1);
   assert.deepEqual(initial.milestones,[]);
+  assert.deepEqual(initial.boards,[]);
   assert.deepEqual(initial.events,old.events);
   const previous=current.current_phase_id;
   matches(row(initial.phases,previous),{project_id,title:project.stage,goal:project.goal,exit_criteria:project.exit_criteria,
     start_date:null,end_date:null,due_date:null,version:1,updated_at:current.updated_at});
-  console.log(v3?'通过 · V3 → V4 旧项目、原截止、旧回执、空排期、会话与历史':'跳过 V3 升级 · 未指定旧服务');
+  console.log(oldServer?`通过 · ${'phases' in old?'V4':'V3'} → V5 旧项目、原截止、旧回执、空排期、会话与历史`:'跳过升级 · 未指定旧服务');
   const other=(await t.change(a,{...project,title:'另一项目'})).project_id;
   const otherPhase=row((await t.snapshot(c)).projects,other).current_phase_id;
   assert.ok(otherPhase&&otherPhase!==previous);
@@ -161,6 +163,7 @@ try{
   matches(row((await t.snapshot(a)).tasks,spare.task_id),{...empty,due_date:null});
   console.log('通过 · 三成员读取、并发改期一成一冲突、保留约定、闰日、单端、清空和旧端改进展');
 
+  await t.change(a,{op:'board_create',project_id,name:'联调'});
   const prior=row((await t.snapshot(a)).projects,project_id);
   const dateReason='尚待协调内部排期';
   await t.change(a,{op:'phase_update',phase_id,expected_version:5,due_date:'2027-01-18',reason:dateReason});
@@ -168,13 +171,33 @@ try{
   assert.ok(rescheduled.events.some(e=>e.kind==='phase_update'&&e.summary.includes(dateReason)));
   const restricted=await t.request('/v1/agent/snapshot',{session:agent});
   assert.equal(restricted.status,200);
-  assert.ok(!JSON.stringify(restricted.body).includes(dateReason),'纯排期调整依据不能进入原有委托');
   matches(row(rescheduled.projects,project_id),{stage_reason:prior.stage_reason});
-  assert.deepEqual(restricted.body.projects.map(x=>x.id),[project_id]);
-  for(const k of ['phases','milestones'])assert.ok(!(k in restricted.body));
-  assert.ok(!('current_phase_id' in restricted.body.projects[0]));
-  for(const x of restricted.body.tasks)for(const k of Object.keys(empty))assert.ok(!(k in x));
-  assert.ok(!restricted.body.events.some(x=>/^(phase|milestone)_/.test(x.kind)));
+  const fresh=await t.request('/v1/delegate',{session:a,body:{project_id,label:'重新授权',scopes:['read','progress']}});
+  assert.equal(fresh.status,200);
+  const renewed=await t.request('/v1/agent/snapshot',{session:fresh.body.agent_token});
+  assert.equal(renewed.status,200);
+  for(const view of [restricted.body,renewed.body]){
+    assert.deepEqual(view.projects.map(x=>x.id),[project_id]);
+    assert.ok(!('stage_reason' in view.projects[0]));
+    assert.deepEqual(view.decision_actions,[]);
+    assert.ok(!view.events.some(x=>/^(phase_|milestone_|board_|project_update$|decision_apply$)/.test(x.kind)));
+    for(const reason of [dateReason,prior.stage_reason,reopen.reason])
+      assert.ok(!JSON.stringify(view).includes(reason),'普通读取不能返回管理依据');
+    assert.equal(row(view.tasks,task_id).due_date,task.due_date);
+  }
+  for(const k of ['phases','milestones','boards','tasks']){
+    assert.deepEqual(renewed.body[k],rescheduled[k].filter(x=>x.project_id===project_id));
+    if(!oldServer)assert.deepEqual(restricted.body[k],renewed.body[k]);
+  }
+  assert.equal(renewed.body.projects[0].current_phase_id,prior.current_phase_id);
+  if(oldServer){
+    for(const k of ['phases','milestones','boards'])assert.ok(!(k in restricted.body));
+    assert.ok(!('current_phase_id' in restricted.body.projects[0]));
+    for(const item of restricted.body.tasks)
+      for(const k of ['planned_start','planned_end','milestone_id','board_id'])assert.ok(!(k in item));
+  }else{
+    assert.equal(restricted.body.projects[0].current_phase_id,prior.current_phase_id);
+  }
   await reject(agent,phase,403);
   await reject(agent,milestone,403);
   await reject(agent,{...plan,expected_version:4,progress:'顺带调整'},403);
@@ -183,7 +206,12 @@ try{
   await t.startServer();
   assert.deepEqual(await t.snapshot(b),saved);
   assert.deepEqual(await t.change(a,milestone),m);
-  console.log('通过 · 原委托不获得新增排期读写权，服务重启快照及回执一致');
+  const reopenedAgent=await t.request('/v1/agent/snapshot',{session:agent});
+  assert.equal(reopenedAgent.status,200);
+  assert.deepEqual(reopenedAgent.body.tasks,restricted.body.tasks);
+  assert.equal('boards' in reopenedAgent.body,!oldServer);
+  console.log('通过 · V5 新委托可读排期，普通读取不含管理依据，服务重启快照及回执一致');
+  if(oldServer)console.log('通过 · 旧委托在升级、另行授权及重启后仍不可读排期和板块');
 
   if(process.env.WORKBENCH_DESKTOP_TEST_BIN)await bridge(project_id,task_id,milestone_id,schedule);
   else console.log('跳过 Rust 桌面桥接 · 未指定工作台测试程序');

@@ -68,7 +68,8 @@ try {
   for(const [i,s] of team.entries()){
     assert.equal(s.member.username,['alice','bob','carol'][i]);
     assert.equal(s.team_id,info.team_id);
-    assert.ok(s.session_token&&Date.parse(s.expires_at)>Date.now());
+    assert.ok(s.session_token);
+    assert.equal(s.expires_at,'9999-12-31T00:00:00.000Z','成员登录不应再按小时过期');
     const n=t.forum.stats.status;
     const v=await snapshot(s);
     assert.ok(t.forum.stats.status>n,'每次读都须向论坛核实授权');

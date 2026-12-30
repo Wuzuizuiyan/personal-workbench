@@ -1,7 +1,7 @@
 // One durable reservation for each item, and one independent run per item.
 // Re-reading a group finds successes by their explicit keys, even after a crash.
 import {text,strings,digest,keys,requireThat,unique} from './record.mjs';
-import {pin,selector,readMethod} from './methods.mjs';
+import {pin,selector,readMethod,singleChoice} from './methods.mjs';
 import {compile,frontier} from './program.mjs';
 import {entry,snapshot,tag,instance,advance} from './instances.mjs';
 import {values} from './transitions.mjs';
@@ -28,7 +28,7 @@ async function launch(port,p){
   keys(p,['project_id','project','method','method_id','revision','goal','authorization','key','actor',
     'parameters','items','boundaries','work_id','recovery']);
   const project_id=await resolveProject(port,p);
-  let choice=p.method_id?{id:p.method_id,revision:p.revision}:p.method;
+  let choice=singleChoice(p),continuing=false;
   if(p.work_id&&choice===undefined){
     const history=await port.call('list_runs',{project_id,todo_id:p.work_id,provider:port.provider,active:true,limit:1});
     if(history.items.length){
@@ -36,16 +36,17 @@ async function launch(port,p){
       const selected=current.origin.method;
       requireThat(selected?.object?.kind==='method'&&selected.object.source===port.provider,
         '该任务未选择个人方法，需先明确本次要用的版本');
-      choice={id:selected.object.id,revision:Number(selected.version)};
+      choice=pin({id:selected.object.id,revision:selected.version});
+      continuing=true;
     }
   }
   const key=selector(port,project_id,choice);
-  const root=await readMethod(port,{...pin(key),project_id});
+  const root=await readMethod(port,{...pin(key,true),project_id},continuing);
   const method={...pin(root),title:root.title};
   const goal=text(p.goal,'目标',500),actor=text(p.actor,'发起人',100),authorization=text(p.authorization,'本次已确认的授权范围',400);
   const work_id=p.work_id;
   const boundaries=strings(p.boundaries,'边界',12,360);
-  const {steps,refs}=await compile(port,root,project_id);
+  const {steps,refs,method_checks}=await compile(port,root,project_id,continuing);
   const common={project_id,work_id,goal,method,authorization,boundaries};
   if(work_id){
     const t=await port.call('get_todo',{id:work_id});
@@ -73,13 +74,13 @@ async function launch(port,p){
       if(!p.recovery){queue.push({key,unconfirmed:true});continue;}
       text(p.recovery,'核对过原请求和执行记录的依据',500);
     }
-    const plan={...common,key,steps,parameters};
+    const plan={...common,key,steps,parameters,method_checks};
     const s={plan,attempts:{},results:{},extra:{},...await frontier(tools,plan,{})};
     requireThat(s.status!=='completed','没有可执行步骤，请核对分支和输入');
     const origin={goal,authorization,boundaries,parameters,why:'按固定版本接续 · '+root.title,
       deliverables:steps.map(x=>x.acceptance),basis:[root.source],
       method:{object:{source:port.provider,kind:'method',id:root.id},version:String(root.revision)},
-      data:{tag,key,method,steps,work_id}};
+      data:{tag,key,method,steps,work_id,method_checks}};
     const event=entry(s,actor,'launch',root.title+' · '+key,[...refs,{object,relation:'instance'}]);
     const body={fingerprint,project_id,method:pin(root),recovery:p.recovery};
     records.push({collection,key:token,title:key,expected_revision:prior?.revision??0,body});
@@ -98,6 +99,7 @@ async function launch(port,p){
     }catch(e){items.push({key:q.key,status:'unconfirmed',reason:String(e.message||e)});}
   }
   const message=items.map(v=>v.message||v.key+' · '+(v.run_id||v.reason)).join('\n');
-  return {items,message};
+  return {items,method,method_checks,message:queue.length===1&&items[0].message?message:
+    [message,...method_checks.map(c=>c.warning)].join('\n')};
 }
 export const instanceActions=port=>({launch:p=>launch(port,p),instance:p=>instance(port,p),advance:p=>advance(port,p)});

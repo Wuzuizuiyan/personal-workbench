@@ -515,7 +515,7 @@ mod tests {
                 .to_string()
         };
         let mk = |title: &str, start: Option<String>, due: Option<String>| {
-            todos::create(
+            todos::create_confirmed(
                 &ctx,
                 &todos::NewTodo {
                     title: title.into(),
@@ -524,6 +524,7 @@ mod tests {
                     due_date: due,
                     ..Default::default()
                 },
+                true, // 倒挂样本已明确确认
             )
             .unwrap()
             .id

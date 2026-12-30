@@ -4,7 +4,7 @@ import {additions,groups,items,packet,related,stateOf,unlink} from './context.mj
 import {auditFacts,auditFor,observation,recoverObservation,reserveObservation,saveFeedback,withAudit} from './audit.mjs';
 import {checkedVersion,handoffUpdates,mode,requiredRoles,requireReviewer,reusesArtifact} from './collaboration.mjs';
 import {instanceActions} from './launcher.mjs';
-import {methodActions,methodPlan,selector} from './methods.mjs';
+import {methodActions,methodPlan,selector,singleChoice} from './methods.mjs';
 import {localPreference} from './options.mjs';
 import {choiceActions} from './decisions.mjs';
 import {catalog as validateCatalog,executionRoute,preferences,selectRoute,snapshot,today,workScope} from './rules.mjs';
@@ -32,7 +32,7 @@ function describe(row,t,r,view,detail,version){
   Object.assign(row,{state:s.state,goal:effective.goal,original_goal:r.plan.goal,profile:effective.name,version:r.plan.version,
     authorization:effective.authorization,stage:view.agreement?.stage,actor:s.actor,latest:s.latest,
     next:s.next,reported_at:s.updated_at,pending:view.pending.map(d=>d.title),assumptions:s.assumptions});
-  if(detail)row.detail={authorization:effective.authorization,original_authorization:r.plan.authorization,deliverable:s.deliverable,
+  if(detail)row.detail={method:r.plan.method,method_checks:r.plan.method_checks,authorization:effective.authorization,original_authorization:r.plan.authorization,deliverable:s.deliverable,
     changes:view.changes,observation:view.observation,action:s.action,basis:r.plan.basis,why:r.plan.why,acceptance:effective.acceptance,boundaries:effective.boundaries,
     corrections:s.corrections,alignment:s.alignment,documents:s.documents,checks:effective.checks,route:view.route,
     scope_guard:view.scope_guard,coverage:view.coverage,
@@ -293,7 +293,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
   }
 
   async function begin(p) {
-    keys(p,[...ids,'actor','goal','why','acceptance','boundaries','allowed_paths','profile','routing','task_type','assumptions','next','deliverables','authorization','basis','retry','method','parameters','collaboration','require_collaboration','solo_basis',...agreementFields,...groups]);
+    keys(p,[...ids,'actor','goal','why','acceptance','boundaries','allowed_paths','profile','routing','task_type','assumptions','next','deliverables','authorization','basis','retry','method','method_id','revision','parameters','collaboration','require_collaboration','solo_basis',...agreementFields,...groups]);
     // Reuse a real deliverable. Creating and scheduling a new one remains the normal
     // workbench action, so an already registered task never needs a shadow task.
     const owner=await project(p.project_id,true);
@@ -340,7 +340,7 @@ export function createWorkflow(port, input, clock=()=>new Date()) {
         sections:sectionRange(...brief.facts),extra_checks:pref.extra_checks}:{}),
       ...(separate?{entry_version:1,...promise(commitment),collaboration,...required}:{}),
       ...(separate?{staged_handoffs:true}:{}),
-      ...await methodPlan(port,owner.id,p.method,p.parameters),
+      ...await methodPlan(port,owner.id,singleChoice(p),p.parameters),
     },events:[{...event('begin',p),summary:'已登记目标',next:text(p.next,'下一步'),
       assumptions:strings(p.assumptions,'待验证假设'),...additions(p)}]};
     if(separate){

@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Board {
     pub id: String,
     pub name: String,
@@ -51,6 +51,7 @@ pub struct Todo {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, schemars::JsonSchema)]
 pub struct TodoPatch {
+    pub allow_after_due: Option<bool>,
     pub title: Option<String>,
     pub note: Option<String>,
     pub board_id: Option<Option<String>>,

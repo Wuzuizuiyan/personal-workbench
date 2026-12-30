@@ -34,9 +34,11 @@ fn open(path: &Path, create: bool) -> anyhow::Result<Connection> {
     c.execute_batch("PRAGMA foreign_keys=ON; PRAGMA trusted_schema=OFF;")?;
     Ok(c)
 }
-pub fn init(path: &Path, origin: &str, client: &str) -> anyhow::Result<String> {
-    let mut c = open(path, true)?;
-    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+pub(super) fn migrate_through_v4(
+    tx: &rusqlite::Transaction<'_>,
+    origin: &str,
+    client: &str,
+) -> anyhow::Result<(String, i64)> {
     let app: i64 = tx.pragma_query_value(None, "application_id", |r| r.get(0))?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if app == 0 && version == 0 {
@@ -51,7 +53,7 @@ pub fn init(path: &Path, origin: &str, client: &str) -> anyhow::Result<String> {
         tx.pragma_update(None, "user_version", 1)?;
     } else {
         ensure!(
-            app == APP_ID && (1..=4).contains(&version),
+            app == APP_ID && (1..=5).contains(&version),
             "此文件不是支持的团队库"
         )
     }
@@ -99,9 +101,39 @@ pub fn init(path: &Path, origin: &str, client: &str) -> anyhow::Result<String> {
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         for project in projects {
-            planning::seed(&tx, &project)?;
+            planning::seed(tx, &project)?;
         }
         tx.pragma_update(None, "user_version", 4)?;
+    }
+    Ok((team, version))
+}
+pub fn init(path: &Path, origin: &str, client: &str) -> anyhow::Result<String> {
+    let mut c = open(path, true)?;
+    let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (team, version) = migrate_through_v4(&tx, origin, client)?;
+    if version < 5 {
+        tx.execute_batch(include_str!("v5.sql"))?;
+        tx.pragma_update(None, "user_version", 5)?;
+    }
+    // Early V5 databases also lack a record of which grants predate V5.
+    // Only an explicit new grant can opt in to the planning snapshot.
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('delegations') WHERE name='snapshot_version')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute_batch(
+            "ALTER TABLE delegations ADD COLUMN snapshot_version INTEGER NOT NULL
+             DEFAULT 4 CHECK(snapshot_version IN (4,5));",
+        )?;
+    }
+    // Also cover an early database in which decision_actions had to be recreated above.
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('decision_actions') WHERE name='via')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        tx.execute_batch("ALTER TABLE decision_actions ADD COLUMN via TEXT NOT NULL DEFAULT 'member' CHECK(via IN ('member','ai'));")?;
     }
     tx.commit()?;
     c.pragma_update(None, "journal_mode", "WAL")?;

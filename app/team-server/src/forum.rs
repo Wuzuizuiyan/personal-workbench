@@ -9,7 +9,9 @@ pub struct Portal {
     pub client: String,
     secret: String,
     http: Client,
-    allowed: Option<HashSet<String>>,
+    pub(super) allowed: Option<HashSet<String>>,
+    #[cfg(test)]
+    test_session: Option<(String, String)>,
 }
 pub struct Profile {
     pub sub: String,
@@ -47,6 +49,18 @@ fn name(v: &V, k: &str) -> Api<String> {
         .ok_or(PORTAL)
 }
 impl Portal {
+    #[cfg(test)]
+    pub(super) fn for_test(origin: &str, client: &str, sub: &str, grant: &str) -> Self {
+        Self {
+            origin: origin.into(),
+            client: client.into(),
+            secret: String::new(),
+            http: Client::new(),
+            allowed: None,
+            test_session: Some((sub.into(), grant.into())),
+        }
+    }
+
     pub fn load(test: bool) -> anyhow::Result<Self> {
         let client = env_value("WORKBENCH_FORUM_CLIENT_ID")?;
         ensure!(identifier(&client), "论坛 client_id 无效");
@@ -72,6 +86,8 @@ impl Portal {
             http,
             origin: origin(&env_value("WORKBENCH_FORUM_ORIGIN")?, test)?,
             secret: env_value("WORKBENCH_FORUM_CLIENT_SECRET")?,
+            #[cfg(test)]
+            test_session: None,
         })
     }
     fn post(&self, path: &str, extra: &[(&str, &str)]) -> RequestBuilder {
@@ -163,6 +179,10 @@ impl Portal {
     pub async fn active(&self, sub: &str, grant: &str) -> Api<bool> {
         if self.allowed.as_ref().is_some_and(|s| !s.contains(sub)) {
             return Err(DENIED);
+        }
+        #[cfg(test)]
+        if let Some((subject, id)) = &self.test_session {
+            return Ok(subject == sub && id == grant);
         }
         let status = Self::fetch(
             self.post(

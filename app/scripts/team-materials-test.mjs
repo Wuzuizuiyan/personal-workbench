@@ -52,7 +52,8 @@ async function grant(who,project_id,label,scopes){
   assert.equal(g.label,label);
   assert.deepEqual([...g.scopes].sort(),[...scopes].sort());
   assert.equal(g.revoked,false);
-  assert.ok(Date.parse(g.expires_at)>Date.now()&&Date.parse(g.expires_at)<=Date.parse(who.expires_at));
+  assert.equal(g.expires_at,who.expires_at,'委托沿用签发它的成员会话期限');
+  assert.equal(g.expires_at,'9999-12-31T00:00:00.000Z','新委托不应单独限时');
   excludes(g,secrets,'授权清单不得带出令牌');
   return data;
 }
@@ -339,6 +340,7 @@ try {
   await team.stopServer();
   await team.startServer();
   const after=await snapshot(helper);
+  assert.equal(after.grant.expires_at,helper.grant.expires_at);
   assert.equal(byId(after.uses,aiUse.use_id).outcome,answer);
   assert.equal(byId(after.uses,use.use_id).material_title,workflow.title);
   fieldSource(byId(after.tasks,build),'progress',bob,'ai');

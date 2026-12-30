@@ -64,6 +64,17 @@ fn uuid() -> String {
 fn timestamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(SecondsFormat::Millis, true)
 }
+// V1 desktops require an RFC 3339 value for both member and agent credentials.
+// Keep the wire marker inside year 9999 even when rendered in UTC+8.
+const NO_EXPIRY: i64 = i64::MAX;
+fn expiry_timestamp(expires: i64) -> Api<String> {
+    if expires == NO_EXPIRY {
+        return Ok("9999-12-31T00:00:00.000Z".into());
+    }
+    Ok(timestamp(
+        DateTime::from_timestamp(expires, 0).ok_or(INTERNAL)?,
+    ))
+}
 fn hash(raw: &[u8]) -> Vec<u8> {
     Sha256::digest(raw).to_vec()
 }
@@ -119,7 +130,7 @@ async fn login(State(s): State<App>, input: Input) -> Api<Json<V>> {
     let p = s.forum.exchange(&body).await?;
     let token = token()?;
     let digest = hash(token.as_bytes());
-    let until = Utc::now() + chrono::Duration::hours(8);
+    let until = expiry_timestamp(NO_EXPIRY)?;
     let member = db::run(&s, move |c| {
         let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute(
@@ -137,14 +148,14 @@ async fn login(State(s): State<App>, input: Input) -> Api<Json<V>> {
             })?;
         tx.execute(
             "INSERT INTO sessions(token_hash,member_id,grant_id,expires_at) VALUES(?1,?2,?3,?4)",
-            params![digest, m, p.grant, until.timestamp()],
+            params![digest, m, p.grant, NO_EXPIRY],
         )?;
         tx.commit()?;
         Ok(json!({"id":m,"name":p.name,"username":p.username}))
     })
     .await?;
     Ok(Json(
-        json!({"session_token":token,"team_id":s.team_id,"member":member,"expires_at":timestamp(until)}),
+        json!({"session_token":token,"team_id":s.team_id,"member":member,"expires_at":until}),
     ))
 }
 fn bearer(h: &HeaderMap) -> Api<Vec<u8>> {
@@ -219,7 +230,9 @@ async fn authorized(s: App, h: HeaderMap, agent: bool, action: MemberAction) -> 
             return Err(AUTH);
         }
         let result = match action {
-            MemberAction::Change(body) => projects::change(&tx, &me, &body)?,
+            MemberAction::Change(body) => {
+                projects::change(&tx, &me, &body, service.forum.allowed.as_ref())?
+            }
             MemberAction::Receipt(body) => match projects::receipt(&tx, &me, &body)? {
                 Some(response) => json!({"found":true,"receipt":response}),
                 None => json!({"found":false}),
@@ -227,7 +240,9 @@ async fn authorized(s: App, h: HeaderMap, agent: bool, action: MemberAction) -> 
             MemberAction::Material(body) => materials::get(&tx, &me, &body)?,
             MemberAction::Delegate(body) => delegation::issue(&tx, &me, &digest, &body)?,
             MemberAction::Revoke(body) => delegation::revoke(&tx, &me, &body)?,
-            MemberAction::Snapshot => projects::snapshot(&tx, &service, &me)?,
+            MemberAction::Snapshot => {
+                projects::snapshot(&tx, &service.team_id, &service.team_name, &me)?
+            }
         };
         tx.commit()?;
         Ok(Json(result))

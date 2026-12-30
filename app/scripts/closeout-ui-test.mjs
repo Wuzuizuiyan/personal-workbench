@@ -446,6 +446,31 @@ await test('api.js 严格契约：命令名 / 参数 / 旧数组接口兼容 / N
   assert.deepEqual(plain(calls.at(-1)), { cmd: 'update_todo', args: { id: 'one', patch: { title: 'edit' }, expected: snapshot } });
   await api.scheduleTodo(snapshot, null);
   assert.deepEqual(plain(calls.at(-1)), { cmd: 'schedule_todo', args: { id: 'one', date: null, expected: snapshot } });
+  const scheduled = { ...snapshot, start_date: '2026-10-01', due_date: '2026-10-02' };
+  let confirmations = 0, approved = false;
+  ctx.window.Dialog = { confirm: async ({ message }) => {
+    assert.match(message, /2026-10-02/);
+    confirmations++;
+    return approved;
+  }};
+  await api.scheduleTodo(scheduled, scheduled.due_date);
+  assert.equal(confirmations, 0);
+  const beforeCancel = calls.length;
+  assert.equal(await api.scheduleTodo(scheduled, '2026-10-03'), null);
+  assert.equal(await api.updateTodo('one', { start_date: '2026-10-03' }, scheduled), null);
+  assert.equal(calls.length, beforeCancel);
+  approved = true;
+  await api.scheduleTodo(scheduled, '2026-10-03');
+  assert.equal(calls.at(-1).args.allowAfterDue, true);
+  await api.updateTodo('one', { start_date: '2026-10-03' }, scheduled);
+  assert.deepEqual(plain(calls.at(-1).args.patch), { start_date: '2026-10-03', allow_after_due: true });
+  assert.equal(confirmations, 4);
+  await api.searchNotes('笔记', 'b', null, null, 'p', null, {
+    limit: 50, after: { date: '2026-10-01', created_at: '2026-10-01 12:00:00', id: 'n', content: '正文' },
+  });
+  assert.deepEqual(plain(calls.at(-1).args.page), {
+    limit: 50, cursor: { date: '2026-10-01', created_at: '2026-10-01 12:00:00', id: 'n' },
+  });
   await api.deleteTodo(snapshot);
   assert.deepEqual(plain(calls.at(-1)), { cmd: 'delete_todo', args: { id: 'one', expected: snapshot } });
   await api.reorderTodos('doing', [snapshot], 'b1');
@@ -1520,6 +1545,48 @@ function poolEnv(options) {
   return { ...env, scopeBtns };
 }
 
+await test('项目详情与灵感池续读同秒随手记，游标停在可见页末，保留原项目范围', async () => {
+  for (const project of [false, true]) {
+    const env = project ? makeEnv({ view: 'project' }) : poolEnv();
+    const { Views, api, doc, U, App, run } = env;
+    const samples = Array.from({ length: 58 }, (_, i) => ({
+      id: 'n' + (58 - i), date: '2026-10-01', created_at: '2026-10-01 12:00:00',
+      content: '手记' + i, project_id: 'p', board_id: null,
+    }));
+    api.listDecisions = api.listTodosRange = async () => [];
+    const reads = [];
+    api.searchNotes = async (kw, board, from, to, pid, id, page) => {
+      reads.push([pid, page.limit, page.after?.id]);
+      const offset = page.after ? samples.findIndex(n => n.id === page.after.id) + 1 : 0;
+      return samples.slice(offset, offset + page.limit + 1);
+    };
+    if (project) {
+      U.collapsible = () => ({ set() {} });
+      api.listProjects = async () => [{ id: 'p', name: '项目' }];
+      api.getProjectMaterials = async () => ({ folders: [], links: [] });
+      run('js/views/project.js');
+      Views.project.init();
+      App.openProject('p');
+      await Views.project.render();
+    } else {
+      await Views.pool.render();
+    }
+    const wrap = doc.getElementById(project ? 'proj-notes' : 'pool-list');
+    const more = () => wrap.children.find(el => el.textContent === '加载更多');
+    assert.equal(reads.length, 1);
+    const first = project ? 5 : 50;
+    assert.equal(reads[0][1], first);
+    await more().onclick();
+    assert.equal(reads[1][2], samples[first - 1].id);
+    if (project) await more().onclick();
+    assert.ok(reads.every(([pid]) => project ? pid === 'p' : !pid));
+    assert.equal(more(), undefined);
+    const rows = wrap.children.filter(el => el.classList.contains(project ? 'pj-note' : 'n-row'));
+    assert.equal(rows.length, samples.length);
+    assert.ok(rows.every((row, i) => row.innerHTML.includes(samples[i].content)));
+  }
+});
+
 await test('灵感池截断只信 truncated 旗标；切换范围清掉旧提示（200 条不猜）', async () => {
   const { Views, api, doc, scopeBtns } = poolEnv();
   void Views;
@@ -2562,6 +2629,59 @@ await test('设置页挂载备份恢复并显式注入5个API/Dialog；旧JSON�
   assert.deepEqual(created, ['json']);
   await doc.getElementById('backup-now-btn').onclick();
   assert.deepEqual(created, ['json', 'full']);
+});
+
+await test('设置更新只读本机状态，检查不下载，逐次确认并区分平台与插件', async () => {
+  const { Views, api, win, Dialog, doc, run } = makeEnv({view:'settings'});
+  const el = id => doc.getElementById(id);
+  let event, checks = 0;
+  win.__TAURI__ = {event:{listen(name, fn) { assert.equal(name, 'workbench:updates'); event = fn; }}};
+  const data = { current_version:'0.8.1', enabled_plugins:{workflow:'2.7.0'}, auto_check:true,
+    last_checked_at:null, desktop_update:null, plugin_updates:[], platform:'windows' };
+  api.getUpdateStatus = async () => data;
+  api.setUpdateAutoCheck = async enabled => ({...data, auto_check:enabled});
+  api.checkForUpdates = async () => { checks++; return data; };
+  const downloads = [];
+  api.downloadDesktopUpdate = async (...args) => { downloads.push(args); throw Error('SHA-256 校验失败'); };
+  api.downloadPluginUpdate = async (...args) => {
+    downloads.push(args);
+    return {path:'download/workflow-2.8.0.zip',message:'请手动导入并审批启用'};
+  };
+  run('js/views/settings.js');
+  Views.settings.init();
+  await sleep();
+  assert.equal(el('update-dot').hidden,true);
+  assert.match(el('update-plugins').textContent,/工作流 2.7.0/);
+  await el('update-auto').onclick();
+  assert.equal(el('update-auto').getAttribute('aria-checked'),'false');
+  assert.equal(checks,0);
+  data.desktop_update = {version:'0.9.0',current_version:'0.8.1',notes:'<script>BAD</script>',file_name:'setup.exe'};
+  data.plugin_updates = [{plugin_id:'workflow',version:'2.8.0',current_version:'2.7.0',notes:'新版',file_name:'workflow-2.8.0.zip'}];
+  await el('update-check').onclick();
+  assert.equal(checks,1);
+  assert.equal(el('update-dot').hidden,false);
+  const [desktop,plugin] = el('update-list').children;
+  assert.equal(desktop.children[1].textContent,'<script>BAD</script>');
+  assert.equal(desktop.children[1].innerHTML,'');
+  assert.equal(desktop.children[2].textContent,'下载并安装');
+  await desktop.children[2].onclick();
+  await plugin.children[2].onclick();
+  assert.deepEqual(downloads,[]);
+  Dialog.confirm = async () => true;
+  await desktop.children[2].onclick();
+  assert.match(el('update-result').textContent,/SHA-256 校验失败/);
+  await plugin.children[2].onclick();
+  assert.match(el('update-result').textContent,/审批启用.*\n.*workflow-2.8.0.zip/);
+  assert.deepEqual(downloads,[['0.9.0','setup.exe'],['workflow','2.8.0','workflow-2.8.0.zip']]);
+  data.platform='linux';
+  data.desktop_update.file_name='workbench.deb';
+  await event();
+  assert.equal(el('update-list').children[0].children[2].textContent,'下载安装包');
+  data.desktop_update=null;
+  data.plugin_updates=[];
+  await event();
+  assert.equal(el('update-tab-dot').hidden,true);
+  assert.equal(checks,1);
 });
 
 await test('设置页板块未完成数消费后端统计命令（不前端拼口径）', async () => {

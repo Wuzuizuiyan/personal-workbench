@@ -31,6 +31,11 @@ fn approved(conn: &Connection, db: &Path) -> Vec<Package> {
         .collect()
 }
 
+/// Only installed packages matching this database's local approval fingerprint.
+pub(crate) fn enabled_versions(conn: &Connection, db: &Path) -> std::collections::BTreeMap<String, String> {
+    approved(conn, db).into_iter().map(|p| (p.id, p.version)).collect()
+}
+
 fn info(p: &Package) -> Value {
     json!({"plugin_id":p.id,"title":p.title,"version":p.version,
         "uri":format!("workbench://plugin/{}",p.id),"hint":p.definition.hint,"actions":p.definition.actions})

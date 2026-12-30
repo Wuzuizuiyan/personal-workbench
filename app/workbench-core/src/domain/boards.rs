@@ -19,9 +19,9 @@ fn row_to_board(r: &rusqlite::Row) -> rusqlite::Result<Board> {
 
 pub fn list(conn: &Connection, include_archived: bool) -> anyhow::Result<Vec<Board>> {
     let sql = if include_archived {
-        "SELECT * FROM boards WHERE deleted=0 ORDER BY sort_order, created_at"
+        "SELECT * FROM boards WHERE deleted=0 ORDER BY sort_order, created_at, id"
     } else {
-        "SELECT * FROM boards WHERE deleted=0 AND archived=0 ORDER BY sort_order, created_at"
+        "SELECT * FROM boards WHERE deleted=0 AND archived=0 ORDER BY sort_order, created_at, id"
     };
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map([], row_to_board)?;
@@ -38,26 +38,28 @@ pub fn get(conn: &Connection, id: &str) -> anyhow::Result<Board> {
 }
 
 pub fn create(conn: &db::Context<'_>, name: &str, color: &str) -> anyhow::Result<Board> {
-    let name = name.trim();
-    if name.is_empty() {
-        return Err(super::validation("板块名称不能为空"));
-    }
-    if !is_valid_color(color) {
-        return Err(super::validation(format!("无效颜色: {color}（期望 #rrggbb）")));
-    }
-    let id = db::new_id();
-    let now = conn.now_ts();
-    let next_order: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM boards WHERE deleted=0",
-        [],
-        |r| r.get(0),
-    )?;
-    conn.execute(
-        "INSERT INTO boards (id, name, color, sort_order, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-        rusqlite::params![id, name, color, next_order, now],
-    )?;
-    get(conn, &id)
+    conn.write(|conn| {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(super::validation("板块名称不能为空"));
+        }
+        if !is_valid_color(color) {
+            return Err(super::validation(format!("无效颜色: {color}（期望 #rrggbb）")));
+        }
+        let id = db::new_id();
+        let now = conn.now_ts();
+        let next_order: i64 = conn.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM boards WHERE deleted=0",
+            [],
+            |r| r.get(0),
+        )?;
+        conn.execute(
+            "INSERT INTO boards (id, name, color, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
+            rusqlite::params![id, name, color, next_order, now],
+        )?;
+        get(conn, &id)
+    })
 }
 
 fn is_valid_color(c: &str) -> bool {
@@ -66,55 +68,90 @@ fn is_valid_color(c: &str) -> bool {
         && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
+/// 桌面以渲染时快照提交，比较和嵌套的领域修改共用同一写锁。
+pub fn edit_checked<T>(
+    conn: &db::Context<'_>,
+    id: &str,
+    expected: &Board,
+    edit: impl FnOnce(&db::Context<'_>, &str) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    conn.write(|tx| {
+        if &get(tx, id)? != expected {
+            return Err(super::validation("板块已被更新，请刷新后核对"));
+        }
+        edit(tx, id)
+    })
+}
+
 pub fn update(
     conn: &db::Context<'_>,
     id: &str,
     name: Option<&str>,
     color: Option<&str>,
 ) -> anyhow::Result<Board> {
-    let b = get(conn, id)?;
-    let new_name = name.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or(&b.name);
-    let new_color = color.unwrap_or(&b.color);
-    if !is_valid_color(new_color) {
-        return Err(super::validation(format!("无效颜色: {new_color}")));
-    }
-    conn.execute(
-        "UPDATE boards SET name=?2, color=?3, updated_at=?4 WHERE id=?1",
-        rusqlite::params![id, new_name, new_color, conn.now_ts()],
-    )?;
-    get(conn, id)
+    conn.write(|conn| {
+        let b = get(conn, id)?;
+        let new_name = name.map(|s| s.trim()).filter(|s| !s.is_empty()).unwrap_or(&b.name);
+        let new_color = color.unwrap_or(&b.color);
+        if !is_valid_color(new_color) {
+            return Err(super::validation(format!("无效颜色: {new_color}")));
+        }
+        conn.execute(
+            "UPDATE boards SET name=?2, color=?3, updated_at=?4 WHERE id=?1",
+            rusqlite::params![id, new_name, new_color, conn.now_ts()],
+        )?;
+        get(conn, id)
+    })
 }
 
 pub fn set_archived(conn: &db::Context<'_>, id: &str, archived: bool) -> anyhow::Result<Board> {
-    get(conn, id)?;
-    conn.execute(
-        "UPDATE boards SET archived=?2, updated_at=?3 WHERE id=?1",
-        rusqlite::params![id, archived as i64, conn.now_ts()],
-    )?;
-    get(conn, id)
+    conn.write(|conn| {
+        get(conn, id)?;
+        conn.execute(
+            "UPDATE boards SET archived=?2, updated_at=?3 WHERE id=?1",
+            rusqlite::params![id, archived as i64, conn.now_ts()],
+        )?;
+        get(conn, id)
+    })
 }
 
 /// 手动校准进度：Some(0-100) 设置；None 恢复自动
 pub fn set_manual_progress(conn: &db::Context<'_>, id: &str, pct: Option<i64>) -> anyhow::Result<Board> {
-    get(conn, id)?;
-    if let Some(p) = pct {
-        if !(0..=100).contains(&p) {
-            return Err(super::validation("进度必须在 0-100 之间"));
+    conn.write(|conn| {
+        get(conn, id)?;
+        if let Some(p) = pct {
+            if !(0..=100).contains(&p) {
+                return Err(super::validation("进度必须在 0-100 之间"));
+            }
         }
-    }
-    conn.execute(
-        "UPDATE boards SET manual_progress=?2, updated_at=?3 WHERE id=?1",
-        rusqlite::params![id, pct, conn.now_ts()],
-    )?;
-    get(conn, id)
+        conn.execute(
+            "UPDATE boards SET manual_progress=?2, updated_at=?3 WHERE id=?1",
+            rusqlite::params![id, pct, conn.now_ts()],
+        )?;
+        get(conn, id)
+    })
 }
 
 pub fn reorder(conn: &db::Context<'_>, ids: &[String]) -> anyhow::Result<()> {
+    reorder_checked(conn, ids, None)
+}
+
+pub fn reorder_checked(
+    conn: &db::Context<'_>, ids: &[String], expected: Option<&[Board]>,
+) -> anyhow::Result<()> {
     conn.write(|tx| {
+        let current = list(tx, true)?;
+        let mut remaining: std::collections::HashSet<_> = current.iter().map(|b| &b.id).collect();
+        if expected.is_some_and(|old| old != current)
+            || current.len() != ids.len() || !ids.iter().all(|id| remaining.remove(id))
+        {
+            return Err(super::validation("板块列表或顺序已变化，请刷新后重排"));
+        }
         let now = tx.now_ts();
         for (i, id) in ids.iter().enumerate() {
             tx.execute(
-                "UPDATE boards SET sort_order=?2, updated_at=?3 WHERE id=?1 AND deleted=0",
+                "UPDATE boards SET sort_order=?2, updated_at=?3
+                 WHERE id=?1 AND deleted=0 AND sort_order<>?2",
                 rusqlite::params![id, i as i64, now],
             )?;
         }
@@ -231,6 +268,35 @@ mod tests {
 
     fn setup() -> Connection {
         crate::db::test_conn()
+    }
+
+    #[test]
+    fn snapshots_reject_stale_edits_and_partial_reorders_even_in_one_second() {
+        let c = setup();
+        let ctx = crate::db::context(&c);
+        let first = create(&ctx, "一", "#123456").unwrap();
+        let second = create(&ctx, "二", "#123456").unwrap();
+        let mut stale = list(&c, true).unwrap();
+        let renamed = edit_checked(&ctx, &first.id, &first, |tx, id| {
+            update(tx, id, Some("改名"), None)
+        }).unwrap();
+        stale[0].updated_at = renamed.updated_at.clone();
+        assert!(edit_checked(&ctx, &first.id, &stale[0], |tx, id| {
+            update(tx, id, Some("覆盖"), None)
+        }).is_err());
+        let progress = set_manual_progress(&ctx, &first.id, Some(52)).unwrap();
+        let old = Board { updated_at: progress.updated_at.clone(), ..renamed };
+        assert!(edit_checked(&ctx, &first.id, &old, |tx, id| set_manual_progress(tx, id, None)).is_err());
+        assert_eq!(get(&c, &first.id).unwrap(), progress);
+        let snapshot = list(&c, true).unwrap();
+        let ids = [second.id.clone(), first.id.clone()];
+        assert!(reorder_checked(&ctx, &ids, Some(&stale)).is_err());
+        assert!(reorder_checked(&ctx, &ids[..1], Some(&snapshot)).is_err());
+        assert!(reorder_checked(&ctx, &[first.id.clone(), first.id], Some(&snapshot)).is_err());
+        assert_eq!(list(&c, true).unwrap(), snapshot);
+        reorder_checked(&ctx, &ids, Some(&snapshot)).unwrap();
+        assert!(reorder_checked(&ctx, &ids, Some(&snapshot)).is_err());
+        assert_eq!(list(&c, true).unwrap()[0].id, second.id);
     }
 
     #[test]

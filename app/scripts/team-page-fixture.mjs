@@ -12,7 +12,7 @@ const html=readFileSync(join(ui,'index.html'),'utf8');
 
 export const browserForTeam=()=>chromium.launch({headless:true,executablePath:process.env.CHROME_PATH||undefined});
 export async function teamPage(browser,t,user,options={}) {
-  const client=await desktop(t,user,undefined,{device:options.device});
+  const client=options.client??await desktop(t,user,undefined,{device:options.device});
   const page=await browser.newPage({timezoneId:'Asia/Shanghai',reducedMotion:'reduce',viewport:options.viewport||{width:1240,height:830}});
   page.setDefaultTimeout(6500);
   const errors=[];

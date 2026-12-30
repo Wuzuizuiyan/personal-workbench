@@ -23,10 +23,7 @@ pub fn ensure_default_boards(conn: &Connection) -> anyhow::Result<()> {
     // transaction_with_behavior 需要 &mut，这里手动 BEGIN IMMEDIATE（&Connection 场景）
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let result = (|| -> anyhow::Result<()> {
-        let seeded = crate::domain::settings::get(conn, "seed_version")
-            .ok()
-            .flatten()
-            .is_some();
+        let seeded = crate::domain::settings::get(conn, "seed_version")?.is_some();
         if seeded {
             return Ok(());
         }

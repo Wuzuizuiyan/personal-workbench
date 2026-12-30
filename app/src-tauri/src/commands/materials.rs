@@ -151,6 +151,12 @@ pub fn update_link(
     expected: model::Link,
 ) -> Result<model::Link, String> {
     edit_material(&*conn(&state)?, Target::Link(&id), |tx, id| {
+        if let Some(next) = url.as_deref().map(str::trim).filter(|s|s.starts_with("file://")) {
+            let current=links::get_url(tx,id)?;
+            if next!=expected.url && current!=next && crate::sync::external_file(tx,id,&current)? {
+                return Err(validation("请用「重新选择本机文件」核对这个文件地址"));
+            }
+        }
         links::update_link_checked(
             tx,
             id,
@@ -180,18 +186,7 @@ pub fn restore_link(state: State<AppState>, id: String) -> Result<model::Link, S
 #[tauri::command]
 #[allow(deprecated)]
 pub fn open_link(app: tauri::AppHandle, state: State<AppState>, id: String, expected_url: Option<String>) -> Result<(), String> {
-    let url = {
-        let c = conn(&state)?;
-        let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
-        let url = links::get_url(&tx, &id).map_err(|e| e.to_string())?;
-        if expected_url.as_ref().is_some_and(|expected| expected != &url) {
-            return Err("链接目标已变更，请重新核对".into());
-        }
-        if crate::sync::external_file(&tx, &id, &url).map_err(|e| e.to_string())? {
-            return Err("其他设备的本机路径仅供查看和复制".into());
-        }
-        url
-    };
+    let url = open_target(&*conn(&state)?, &id, expected_url.as_deref())?;
     let shell = tauri_plugin_shell::ShellExt::shell(&app);
     if let Some(path) = file_url_to_path(&url) {
         if shell.open(path, None).is_err() {
@@ -203,9 +198,25 @@ pub fn open_link(app: tauri::AppHandle, state: State<AppState>, id: String, expe
     Ok(())
 }
 
+pub(super) fn open_target(
+    c: &Connection,
+    id: &str,
+    expected_url: Option<&str>,
+) -> Result<String, String> {
+    let tx = c.unchecked_transaction().map_err(|e| e.to_string())?;
+    let url = links::get_url(&tx, id).map_err(|e| e.to_string())?;
+    if expected_url.is_some_and(|expected| expected != url) {
+        return Err("链接目标已变更，请重新核对".into());
+    }
+    if crate::sync::external_file(&tx, id, &url).map_err(|e| e.to_string())? {
+        return Err("此路径仅供查看和复制，请先重新选择本机文件".into());
+    }
+    Ok(url)
+}
+
 /// file:// URL → Windows 裸路径："file:///C:/a" → "C:/a"（剥第三斜杠仅当其后是盘符）；
 /// "file://D:/a" → "D:/a"；非 file:// 返回 None。
-fn file_url_to_path(url: &str) -> Option<&str> {
+pub(super) fn file_url_to_path(url: &str) -> Option<&str> {
     let rest = url.strip_prefix("file://")?;
     match rest.strip_prefix('/') {
         Some(s) if s.len() >= 2 && s.as_bytes()[1] == b':' => Some(s),

@@ -5,6 +5,11 @@ window.TeamMaterials = h => {
   const decisions=window.TeamDecisions(h,detail);
   const kinds={handoff:'交接说明',result:'工作成果',decision:'关键决定',resource:'参考资料',workflow:'工作流',attachment:'文件附件'};
   const scopes={read:'查看项目、任务、文字资料和动态',files:'下载附件，配合发布权限可上传',materials:'发布资料、更新本人首发资料、选用流程及交回结果',progress:'更新我负责的任务进展和成果',complete:'完成或重新打开我负责的任务'};
+  const extended={
+    assign:'认领、分派、改派和解除已有任务的分配',
+    tasks:'创建任务、批量分配、编辑任务要求、排期、依赖、板块和卡点。配合进展或完成权限，可更新全项目对应字段；配合完成权限还可开工。',
+    manage:'仅项目负责人有效。维护项目、板块、阶段和里程碑，落实决定。配合资料权限可更新他人发布的资料。'
+  };
   const labels={title:'标题',body:'内容',url:'公开链接',scenario:'适用场景',inputs:'所需输入',outputs:'应交回',filename:'文件',sha256:'文件摘要',flagged:'可用性'};
   const actor=(name,via)=>esc(name)+(via==='ai'?' 委托的 AI':' 本人');
   const enabled=c=>Array.isArray(c?.data.materials)&&Array.isArray(c.data.uses)&&Array.isArray(c.data.delegations);
@@ -17,6 +22,7 @@ window.TeamMaterials = h => {
   const attr=(name,html)=>html?`<section><h3>${esc(name)}</h3><p>${html}</p></section>`:'';
   const flag=m=>m.flagged?'<span class="tm-flag">不可用 · 请核对</span>':'';
   const when=at=>new Date(at).toLocaleString('zh-CN',{hour12:false});
+  const validity=at=>Date.parse(at)===Date.UTC(9999,11,31)?'无固定期限':'有效至 '+esc(when(at));
   const warn=msg=>`<div class="tm-hint">${esc(msg)}</div>`;
   const size=bytes=>bytes<1024?bytes+' B':bytes<1048576?(bytes/1024).toFixed(1)+' KiB':(bytes/1048576).toFixed(2)+' MiB';
   const version=m=>'第 '+m.version+' 版';
@@ -238,8 +244,8 @@ window.TeamMaterials = h => {
   function delegationList(){
     const c=h.current,all=grants(c),ongoing=all.filter(active),past=all.filter(g=>!active(g));
     const line=g=>`<article class="tm-use"><h3>${esc(g.label)}</h3>
-      <small>${active(g)?'有效至 '+esc(when(g.expires_at)):'已撤销或过期'}</small>
-      <p>${g.scopes.map(scope=>esc(scopes[scope])).join('、')}</p>
+      <small>${active(g)?validity(g.expires_at):'已撤销或过期'}</small>
+      <p>${g.scopes.map(scope=>esc(scopes[scope]||extended[scope]||scope)).join('、')}</p>
       ${active(g)?`<div class="team-line">${button('agent-setup','查看本机接入参数','sm',g.id)}
       ${button('revoke-delegation','撤销授权','sm ghost',g.id)}</div>`:''}</article>`;
     showDialog('我的 AI 授权',`<p>${esc(c.project.title)} · 由你决定亲自完成，或让自己的 AI 协助。别人不能替你授权。</p>
@@ -249,11 +255,16 @@ window.TeamMaterials = h => {
   }
   function delegationForm(){
     const c=h.current;
+    const modern=Array.isArray(c.data.boards);
+    const available=modern?{...scopes,read:'查看本项目、任务、排期、文字资料和动态',...extended}:scopes;
+    const owner=c.data.me.id===c.project.owner_id;
     const body=`<p>仅限「${esc(c.project.title)}」，操作会标为「${esc(c.name(c.data.me.id))} 委托的 AI」。</p>
       ${field('label','便于辨认的名称','',80)}
-      <div class="tm-checks">${Object.entries(scopes).map(([k,text])=>`<label class="team-check">
-        <input data-no-draft type="checkbox" name="scopes" value="${k}" ${k==='read'?'checked disabled':''}>${esc(text)}</label>`).join('')}</div>
-      <p>有效期不超过本次论坛会话（${esc(when(T.session.expires_at))}）。授权只在本机可接入，撤销或退出后不能继续使用。</p>
+      ${modern?button('all-scopes','一键全选当前项目操作权限','sm'):''}
+      ${modern&&!owner?'<p>你不是项目负责人，全选仅勾选当前身份可用的权限。</p>':''}
+      <div class="tm-checks">${Object.entries(available).map(([k,text])=>`<label class="team-check">
+        <input data-no-draft type="checkbox" name="scopes" value="${k}" ${k==='read'?'checked disabled':k==='manage'&&!owner?'disabled':''}>${esc(text)}</label>`).join('')}</div>
+      <p>授权跟随本次登录，${validity(T.session.expires_at)}。仅限本机接入。撤销授权或退出本次登录后，AI 将无法继续使用。</p>
       ${warn('请先确认你的外部 AI 客户端可以接触项目内容。不会改动它的配置，也不授予个人工作台访问权。')}`;
     const view=showDialog('为我的 AI 选择权限',body,'确认并生成接入参数',async(f,values)=>{
       try{
@@ -268,9 +279,13 @@ window.TeamMaterials = h => {
         throw e;
       }
     });
+    const all=view.querySelector('[data-team="all-scopes"]');
+    if(all)all.onclick=()=>{
+      for(const input of view.querySelectorAll('input[name=scopes]:enabled'))input.checked=true;
+    };
   }
   function setup(out,g){
-    const body=`<p>${esc(g.label)} · ${esc(h.current.project.title)} · 有效至 ${esc(when(g.expires_at))}</p>
+    const body=`<p>${esc(g.label)} · ${esc(h.current.project.title)} · ${validity(g.expires_at)}</p>
       <p>将下面的命令和两个独立参数填入本机可信客户端的标准输入输出 MCP 服务。程序需要与当前系统用户相同的身份。</p>
       <label>程序（command）<input readonly data-no-draft value="${esc(out.command)}"></label>
       <label>参数（args）<input readonly data-no-draft value="${esc(JSON.stringify(out.args))}"></label>

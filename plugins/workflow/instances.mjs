@@ -13,9 +13,9 @@ async function read(port,p){
   const {current,origin,latest}=await port.call('read_run',{run_id});
   requireThat(current.provider===port.provider&&origin.data?.tag===tag,'请选择本工作流的组合执行');
   requireThat(!p.project_id||current.project_id===p.project_id,'执行不属于当前项目');
-  const {steps,method,work_id,key}=origin.data;
+  const {steps,method,work_id,key,method_checks}=origin.data;
   const {results,attempts,extra}=latest.details.data;
-  const plan={project_id:current.project_id,steps,method,work_id,key,goal:origin.goal,
+  const plan={project_id:current.project_id,steps,method,work_id,key,method_checks,goal:origin.goal,
     boundaries:origin.boundaries,authorization:origin.authorization,parameters:{...origin.parameters,...extra}};
   const next=terminal(current.state)?{status:current.state,ready:[],working:[],blocked:[],skipped:latest.details.data.skipped}:
     await frontier(port,plan,results);
@@ -31,7 +31,8 @@ export function snapshot(s){
   const {plan,run_id,revision,status,ready,working,blocked,skipped,results}=s;
   const {steps,...context}=plan;
   const message=[context.goal,context.method.title+' · v'+context.method.revision,
-    '本次授权　'+context.authorization,...context.boundaries,'下一步　'+hint(s),
+    '本次授权　'+context.authorization,...context.boundaries,
+    ...(context.method_checks||[]).map(c=>c.warning),'下一步　'+hint(s),
     ...blocked.map(b=>b.id+' · '+b.reason+(b.decision_id?' · '+b.decision_id:'')),
     ...Object.entries(results).filter(([,v])=>v.result).map(([id,v])=>id+' · '+v.result),
     '执行编号　'+run_id+' · 版本 '+revision].join('\n');

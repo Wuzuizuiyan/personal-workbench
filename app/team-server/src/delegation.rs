@@ -13,9 +13,10 @@ pub struct Grant {
     scopes: Vec<String>,
     expires: i64,
     revoked: bool,
+    snapshot_version: i64,
 }
 
-const FIELDS: &str = "SELECT id,project_id,label,scopes_json,expires_at,revoked OR parent_hash IS NULL FROM delegations";
+const FIELDS: &str = "SELECT id,project_id,label,scopes_json,expires_at,revoked OR parent_hash IS NULL,snapshot_version FROM delegations";
 fn row(r: &Row<'_>) -> rusqlite::Result<Grant> {
     let scopes =
         serde_json::from_str(&r.get::<_, String>(3)?).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -26,18 +27,32 @@ fn row(r: &Row<'_>) -> rusqlite::Result<Grant> {
         scopes,
         expires: r.get(4)?,
         revoked: r.get(5)?,
+        snapshot_version: r.get(6)?,
     })
 }
 impl Grant {
     pub fn public(&self) -> Api<V> {
         Ok(
             json!({"id": self.id,"project_id": self.project,"label":self.label,"scopes":self.scopes,
-         "expires_at":timestamp(DateTime::from_timestamp(self.expires,0).ok_or(INTERNAL)?),
+         "expires_at":expiry_timestamp(self.expires)?,
          "revoked": self.revoked || self.expires<=Utc::now().timestamp()}),
         )
     }
     fn allows(&self, name: &str) -> bool {
         self.scopes.iter().any(|s| s == name)
+    }
+    pub fn reads_planning(&self) -> bool {
+        self.snapshot_version == 5
+    }
+    pub fn can_manage(&self, c: &Connection, member: &str) -> Api<bool> {
+        if !self.allows("manage") {
+            return Ok(false);
+        }
+        Ok(c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND owner_id=?2)",
+            params![self.project, member],
+            |r| r.get(0),
+        )?)
     }
 }
 impl Identity {
@@ -66,38 +81,83 @@ impl Identity {
     pub fn check_change(&self, c: &Connection, op: &str, b: &V) -> Api<()> {
         let Some(g) = &self.agent else { return Ok(()) };
         match op {
-            "task_update" => {
-                check_fields(
-                    b,
-                    &[
-                        "op",
-                        "request_id",
-                        "task_id",
-                        "expected_version",
-                        "progress",
-                        "result",
-                        "status",
-                    ],
-                )
-                .map_err(|_| DENIED)?;
-                if b.get("progress").is_some() || b.get("result").is_some() {
-                    self.scope("progress")?;
+            "task_create" | "task_batch_create" => {
+                self.scope("tasks")?;
+                self.check_project(&id(b, "project_id")?)?;
+            }
+            "assign" | "claim" | "task_update" => {
+                let own: bool = c
+                    .query_row(
+                        "SELECT assignee_id IS ?3 FROM tasks WHERE id=?1 AND project_id=?2",
+                        params![id(b, "task_id")?, g.project, self.id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or(DENIED)?;
+                if op != "task_update" {
+                    return self.scope("assign");
                 }
-                if let Some(v) = b.get("status") {
-                    self.scope("complete")?;
-                    if !matches!(v.as_str(), Some("done" | "todo")) {
-                        return Err(DENIED);
+                // Old progress/complete grants remain restricted to the member's
+                // own work. Project-wide edits additionally require tasks.
+                if !own {
+                    self.scope("tasks")?;
+                }
+                for key in b.as_object().ok_or(INVALID)?.keys() {
+                    match key.as_str() {
+                        "op" | "request_id" | "task_id" | "expected_version" => {}
+                        "progress" | "result" => self.scope("progress")?,
+                        "status" => {
+                            self.scope("complete")?;
+                            if b["status"] == "doing" {
+                                self.scope("tasks")?;
+                            } else if !matches!(b["status"].as_str(), Some("done" | "todo")) {
+                                return Err(DENIED);
+                            }
+                        }
+                        _ => self.scope("tasks")?,
                     }
                 }
-                let own:bool=c.query_row("SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1 AND project_id=?2 AND assignee_id=?3)",
-                    params![id(b,"task_id")?,g.project,self.id],|r|r.get(0))?;
-                if !own {
+            }
+            "project_update" | "board_create" | "board_update" | "board_delete"
+            | "phase_create" | "phase_update" | "phase_activate" | "milestone_create"
+            | "milestone_update" | "milestone_finish" | "milestone_reopen" | "decision_apply" => {
+                // Recheck both ownership and target before looking up a receipt,
+                // including when a stale client supplies a foreign object ID.
+                if !g.can_manage(c, &self.id)? {
+                    return Err(DENIED);
+                }
+                let (table, key) = match op {
+                    "board_update" | "board_delete" => ("team_boards", "board_id"),
+                    "phase_update" | "phase_activate" => ("phases", "phase_id"),
+                    "milestone_update" | "milestone_finish" | "milestone_reopen" => {
+                        ("milestones", "milestone_id")
+                    }
+                    _ => return self.check_project(&id(b, "project_id")?),
+                };
+                let found: bool = c.query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM {table} WHERE id=?1 AND project_id=?2)"),
+                    params![id(b, key)?, g.project],
+                    |r| r.get(0),
+                )?;
+                if !found {
                     return Err(DENIED);
                 }
             }
-            "material_create" | "material_update" | "workflow_use" | "workflow_outcome" => {
-                self.scope("materials")?
+            "material_update" => {
+                self.scope("materials")?;
+                let author_id: String = c
+                    .query_row(
+                        "SELECT author_id FROM materials WHERE id=?1 AND project_id=?2",
+                        params![id(b, "material_id")?, g.project],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .ok_or(DENIED)?;
+                if author_id != self.id && !g.can_manage(c, &self.id)? {
+                    return Err(DENIED);
+                }
             }
+            "material_create" | "workflow_use" | "workflow_outcome" => self.scope("materials")?,
             _ => return Err(DENIED),
         }
         Ok(())
@@ -109,9 +169,9 @@ pub fn session(c: &Connection, digest: &[u8], agent: bool) -> Api<Identity> {
         return db::session(c, digest);
     }
     let (grant,parent,member):(Grant,Vec<u8>,String)=c.query_row(
-        "SELECT id,project_id,label,scopes_json,expires_at,revoked,parent_hash,member_id FROM delegations
+        "SELECT id,project_id,label,scopes_json,expires_at,revoked,snapshot_version,parent_hash,member_id FROM delegations
         WHERE token_hash=?1 AND revoked=0 AND expires_at>?2 AND parent_hash IS NOT NULL",
-        params![digest,Utc::now().timestamp()], |r|Ok((row(r)?, r.get(6)?, r.get(7)?))
+        params![digest,Utc::now().timestamp()], |r|Ok((row(r)?, r.get(7)?, r.get(8)?))
     ).optional()?.ok_or(AUTH)?;
     let mut me = db::session(c, &parent)?;
     if me.id != member || !grant.allows("read") {
@@ -162,7 +222,14 @@ pub fn issue(c: &Connection, me: &Identity, parent: &[u8], b: &V) -> Api<V> {
         let scope = v.as_str().ok_or(INVALID)?;
         if !matches!(
             scope,
-            "read" | "materials" | "progress" | "complete" | "files"
+            "read"
+                | "materials"
+                | "progress"
+                | "complete"
+                | "files"
+                | "assign"
+                | "tasks"
+                | "manage"
         ) || !seen.insert(scope)
         {
             return Err(INVALID);
@@ -189,11 +256,12 @@ pub fn issue(c: &Connection, me: &Identity, parent: &[u8], b: &V) -> Api<V> {
         scopes,
         expires,
         revoked: false,
+        snapshot_version: 5,
     };
     let token = token()?;
-    c.execute("INSERT INTO delegations (id,member_id,project_id,label,scopes_json,expires_at,token_hash,parent_hash)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-        params![grant.id,me.id,grant.project,grant.label,json!(grant.scopes).to_string(),expires,hash(token.as_bytes()),parent])?;
+    c.execute("INSERT INTO delegations (id,member_id,project_id,label,scopes_json,expires_at,token_hash,parent_hash,snapshot_version)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+        params![grant.id,me.id,grant.project,grant.label,json!(grant.scopes).to_string(),expires,hash(token.as_bytes()),parent,grant.snapshot_version])?;
     audit(c, me, &grant.project, "delegate", "授予自己的 AI 项目权限")?;
     Ok(json!({"grant":grant.public()?,"agent_token":token}))
 }

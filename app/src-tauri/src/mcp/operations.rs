@@ -65,11 +65,11 @@ const ACTIONS: &[&str] = &[
     "register_object object project_id? title summary locator version availability metadata? expected_revision?",
     "start_run project_id todo_id? expected_todo? exclusive? origin event",
     "append_run run_id expected_revision expected_todo? event",
-    "update_board id name? color?",
-    "archive_board id archived",
-    "delete_board id",
-    "set_board_manual_progress id pct",
-    "reorder_boards ids",
+    "update_board id name? color? expected",
+    "archive_board id archived expected",
+    "delete_board id expected",
+    "set_board_manual_progress id pct expected",
+    "reorder_boards ids expected",
     "reorder_todos status board_id? order",
     "delete_todo id expected",
     "restore_todo id",
@@ -205,6 +205,7 @@ pub(super) fn catalog() -> Value {
         "discover 用 query 按需找对象与工具，按 next_offset 续读。describe_object 传 object {source,kind,id} 核对版本、依赖、授权与相关执行。register_object 只维护 external/ 来源，更新带 expected_revision，metadata 可含 keywords、refs 和 capability。",
         "list_runs 可按项目、待办、提供者或 object {source,kind,id} 查执行摘要。read_run 默认只取原约定和最新事件，历史从 after=0 开始按 next_after 续读。",
         "start_run 的 origin 含 goal、authorization，可附 why、deliverables、boundaries、basis。event 含 actor、kind、state、summary，details 可含 action、deliverable、next、blockers、evidence、refs。状态为 running、waiting、failed、cancelled 或 completed。append_run 必须带读到的 expected_revision。授权描述只供核对，不授予操作权限。",
+        "修改、归档、删除、校准板块须带 expected 板块快照。排序传 list_boards(include_archived=true) 返回的完整原序数组作 expected，ids 为目标全序。",
         "按 tool 选入口。专用工具直接使用其 schema。通用入口传 {action,params}，? 表示可省略，日期用 YYYY-MM-DD。",
         "删除待办和编辑链接的 expected 是刚读到的完整记录。排序 ids 为有序 ID 数组，order 每项含 id、board_id、project_id、sort_order。手动进度 pct 为整数或 null。",
         "set_setting 的 value 为字符串。review_preferences 中的设置需本人确认。get_preferences 可批量查看。内部设置和凭据不可读取。",
@@ -354,11 +355,11 @@ fn execute(db: &Path, action: &str, p: &Value, write: bool) -> Result<Value> {
         "get_export_dir" => cmd!(get_export_dir),
         "get_project_materials" => material!(get_project_materials, project_id),
         "list_plugins" => cmd!(list_plugins),
-        "update_board" => cmd!(update_board, id, name, color),
-        "archive_board" => cmd!(archive_board, id, archived),
-        "delete_board" => cmd!(delete_board, id),
-        "set_board_manual_progress" => cmd!(set_board_manual_progress, id, pct),
-        "reorder_boards" => cmd!(reorder_boards, ids),
+        "update_board" => cmd!(update_board, id, expected, name, color),
+        "archive_board" => cmd!(archive_board, id, archived, expected),
+        "delete_board" => cmd!(delete_board, id, expected),
+        "set_board_manual_progress" => cmd!(set_board_manual_progress, id, pct, expected),
+        "reorder_boards" => cmd!(reorder_boards, ids, expected),
         "reorder_todos" => cmd!(reorder_todos, status, board_id, order),
         "delete_todo" => cmd!(delete_todo, id, expected),
         "restore_todo" => cmd!(restore_todo, id),
@@ -430,6 +431,23 @@ fn execute(db: &Path, action: &str, p: &Value, write: bool) -> Result<Value> {
         "cancel_backup_wait" => checked(backup_commands::cancel_op(param!(operation_id))),
         _ => bail!("未知操作"),
     }
+}
+
+#[test]
+fn board_operations_require_the_observed_record_and_reject_stale_writes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("test.db");
+    let c = db::open_initialized(&path).unwrap();
+    let board = crate::domain::boards::create(&c.context(), "原名", "#123456").unwrap();
+    let rename = json!({"id":board.id, "name":"新名", "expected":board});
+    assert!(validate("update_board", &json!({"id":board.id, "name":"遗漏快照"}), true).is_err());
+    let changed = execute(&path, "update_board", &rename, true).unwrap();
+    let stale = json!({"id":board.id, "pct":50, "expected":board});
+    assert!(execute(&path, "set_board_manual_progress", &stale, true).is_err());
+    let fresh = json!({"id":board.id, "pct":50, "expected":changed});
+    let saved = execute(&path, "set_board_manual_progress", &fresh, true).unwrap();
+    assert_eq!(saved["name"], "新名");
+    assert_eq!(saved["manual_progress"], 50);
 }
 
 fn home(db: &Path) -> Result<PathBuf> {

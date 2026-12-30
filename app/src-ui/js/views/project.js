@@ -303,7 +303,7 @@ window.App.registerView('project', (model, App) => {
         <button class="btn sm" data-act="del">删除</button></div>`}`;
     if (l.text_only) {
       const label=document.createElement('span');
-      label.textContent=l.title+' · 其他设备的路径';
+      label.textContent=l.title+' · 路径仅供查看';
       row.querySelector('.t').replaceWith(label);
       const url=row.querySelector('.u');
       url.style.userSelect='text';
@@ -312,7 +312,24 @@ window.App.registerView('project', (model, App) => {
       copy.textContent='复制路径';
       action(copy,async()=>{await navigator.clipboard.writeText(l.url); U.toast('路径已复制');});
       url.after(copy);
-    } else action(row.querySelector('.t'), () => api.openLink(l.id));
+      if (!archived) {
+        const pick=document.createElement('button');
+        pick.className='btn sm';
+        pick.textContent='重新选择本机文件';
+        action(pick,async()=>{
+          const choice=await api.reselectLinkFile(l);
+          if(!choice)return;
+          const ok=pick.isConnected && await Dialog.confirm({
+            title:'将链接改为这个本机文件？',
+            message:choice.url+'\n确认后可在本机打开。启用同步时，新地址会同步到其他设备，文件内容不会上传。',
+            okText:'确认使用此文件'
+          });
+          await api.reselectLinkFile(l,choice.ticket,!!ok && pick.isConnected);
+          if(ok)await refresh();
+        });
+        copy.after(pick);
+      }
+    } else action(row.querySelector('.t'), () => api.openLink(l.id,l.url));
     if (archived) return row;
     action(row.querySelector('[data-act="edit"]'), async () => {
       const v = await Dialog.form({
@@ -483,7 +500,10 @@ window.App.registerView('project', (model, App) => {
     }
   }
 
-  function renderRecords(p, notes, decisions) {
+  const readNotes = (id, limit, after = null) =>
+    api.searchNotes(null, null, null, null, id, null, { limit, after });
+
+  function renderRecords(p, notes, decisions, more, isCurrent) {
     const pending = decisions.filter((d) => d.status === 'pending');
     pendingCard.hidden = !pending.length;
     pendingCard.innerHTML = `<div class="card-h">待决定 <span class="tag">${pending.length}</span>
@@ -498,14 +518,14 @@ window.App.registerView('project', (model, App) => {
       pendingCard.querySelector('.card-b').appendChild(el);
     });
     if (!p.archived) pendingCard.querySelector('[data-act="all"]').onclick = () => window.Capture.pending(p.id);
-    const linked = new Map(decisions.filter((d) => d.source_note_id).map((d) => [d.source_note_id, d]));
+    const linked = U.noteDecisions(decisions);
     const wrap = U.$('proj-notes');
     wrap.innerHTML = notes.length ? '' : '<div class="empty">还没有随手记</div>';
     const expanded = expandedNotes.has(p.id);
     (expanded ? notes : notes.slice(0, NOTE_PREVIEW)).forEach((n) => {
       const row = document.createElement(control);
       const d = linked.get(n.id);
-      const label = d?.status === 'decided' ? '已决定' : d?.status === 'dropped' ? '已放弃' : d ? '待决定' : '';
+      const label = d?.ambiguous ? '待核对主关联' : d?.status === 'decided' ? '已决定' : d?.status === 'dropped' ? '已放弃' : d ? '待决定' : '';
       row.className = 'pj-note';
       row.innerHTML = `<span class="pj-note-meta">${U.esc(day(n.date))} ${U.esc(U.timeOf(n.created_at))}
         ${n.board_id ? ' · ' + App.boardName(n.board_id) : ''} ${label}</span>
@@ -520,9 +540,25 @@ window.App.registerView('project', (model, App) => {
       fold.onclick = () => {
         if (expanded) expandedNotes.delete(p.id);
         else expandedNotes.add(p.id);
-        renderRecords(p, notes, decisions);
+        renderRecords(p, notes, decisions, more, isCurrent);
       };
       wrap.appendChild(fold);
+    }
+    if (more && (expanded || notes.length <= NOTE_PREVIEW)) {
+      const load = document.createElement('button');
+      load.className = 'pj-more-notes';
+      load.textContent = '加载更多';
+      load.onclick = async () => {
+        if (load.disabled || !matchesProject(isCurrent, p.id)) return;
+        load.disabled = true;
+        try {
+          const rows = await readNotes(p.id, 50, notes.at(-1));
+          if (!matchesProject(isCurrent, p.id) || !wrap.contains(load)) return;
+          expandedNotes.add(p.id);
+          renderRecords(p, notes.concat(rows.slice(0, 50)), decisions, rows.length > 50, isCurrent);
+        } catch { load.disabled = false; } // API 已提示，原页和游标不动。
+      };
+      wrap.appendChild(load);
     }
     if (!p.archived && notes.length) {
       const all = document.createElement('button');
@@ -535,9 +571,10 @@ window.App.registerView('project', (model, App) => {
 
   async function renderDetail(p, isCurrent) {
     const id = p.id;
+    const limit = expandedNotes.has(id) ? 50 : NOTE_PREVIEW;
     const [todos, notes, decisions, materials] = await Promise.all([
       api.listTodosRange('0001-01-01', '9999-12-31', null, true, id),
-      api.searchNotes(null, null, null, null, id),
+      readNotes(id, limit),
       api.listDecisions(null, id),
       api.getProjectMaterials(id),
     ]);
@@ -562,7 +599,7 @@ window.App.registerView('project', (model, App) => {
     if (entering) { taskFold.set(false); noteFold.set(false); }
     window.RunList?.mount(runsCard, {project_id:id}, !p.archived);
     renderTasks(p, todos);
-    renderRecords(p, notes, decisions);
+    renderRecords(p, notes.slice(0, limit), decisions, notes.length > limit, isCurrent);
     renderFolders(p, materials);
     return true;
   }

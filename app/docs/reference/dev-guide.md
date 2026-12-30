@@ -1,7 +1,7 @@
 # 开发 / 构建 / 打包 / 排错指南
 
 > status: active
-> updated: 2026-12-21
+> updated: 2026-12-29
 
 > 0.7.1 只有一个主窗口，外部 AI 通过同一程序的 `--mcp` 模式访问工作台。[团队协作](team-service.md)使用单独的服务和账号，团队 AI 仅能通过本人授权的 `--team-mcp` 入口操作。桌面已停用内置模型、会话和执行审批。
 > 正式程序和安装包无需 Pi SDK、模型凭据或随包 Node。免安装验收包的独立启动器使用 Node，见 §5。
@@ -82,7 +82,7 @@ node scripts/mcp-edge.mjs
 | MCP 冒烟 | `node scripts/mcp-smoke.mjs [exe]` | 49 个工具和 9 个资源、常用工作流、历史兼容和已撤下的指派及派发入口 | 仅用隔离空间 |
 | MCP 边界 | `node scripts/mcp-edge.mjs [exe]` | 接口与错误返回、并发、隔离和导出 | 复核独立的临时路径 |
 | 服务端隔离验证 | 在 Linux 的 app/server 下执行 python3 tests/independent.py target/release/workbench-server | 本机 HTTPS、MCP、重启、备份与恢复 | [自托管说明](./self-hosting.md) |
-| 前端静态检查 | `node scripts/static-check.mjs` | 桌面命令、DOM、页面注册、状态写入边界、样式和 MCP 接口一致性 | 110 个 Tauri 命令、110 个 API 封装、49 个 MCP 工具和 9 个资源 |
+| 前端静态检查 | `node scripts/static-check.mjs` | 桌面命令、DOM、页面注册、状态写入边界、样式和 MCP 接口一致性 | 116 个 Tauri 命令、116 个 API 封装、49 个 MCP 工具和 9 个资源 |
 | 桌面交互 | `node scripts/desktop-ui-test.mjs src-tauri/target/release/workbench.exe` | 原生窗口、登录和重复打开等交互 | 在隔离空间验证，先核对构建类型 |
 | 图标生成 | `python scripts/gen_icons.py` | 生成 `src-tauri/icons/` | 工具脚本 |
 
@@ -201,7 +201,7 @@ workbench.exe --isolation-probe  # 仅打印隔离能力标识与解析根；不
 | `chrono` weekday 编译失败 | 需 `use chrono::Datelike`（`weekday()` / `iso_week()` 是 trait 方法）。 |
 | 前端 `prompt/confirm` 无反应 | **WebView2 不支持 `window.prompt/confirm`**（静默返回 null）。改用 `src-ui/js/dialog.js` 应用内对话框。 |
 | 通知点击无跳转 | `tauri-plugin-notification` 在 Windows 无 on_action API。**降级**：托盘菜单「今天」→ `navigate:day` 事件跳转日视图。 |
-| 双进程首启报 `SQLITE_READONLY` | 两进程同时对**尚不存在**的库做首次初始化（WAL 模式切换 + 迁移写）的竞态。**已修**：`open_initialized` 对初始化步骤做 20 次 × 100ms 重试。 |
+| 双进程首启报 `SQLITE_READONLY` | 两进程同时对**尚不存在**的库做首次初始化（WAL 模式切换 + 迁移写）的竞态。`open_initialized` 在连接探测和初始化时分别最多尝试 20 次，间隔 100 毫秒，耗时达到 2 秒后不再重试。不重放恢复与升级前备份。 |
 | `spawn kimi 失败: program not found`（**历史 CLI，已退出生产；仅追溯**） | npm 全局安装的 kimi CLI 只有 `kimi.cmd`（无 `.exe`），Windows CreateProcess 按 PATH 只补 `.exe`、不解析 `.cmd`。**已兜底**：适配器对白名单裸名直启 NotFound 自动回落 `cmd /c` 重试（run_log 留一行）；兜底仍失败时改用 `node.exe` 绝对路径 + `npm root -g` 下 kimi 包的 `main.mjs` 入口。 |
 | 并发勾选状态错乱 | 桌面通过 `complete_todo` / `set_todo_status` 提交目标和完整快照。`todos::transition` 在同一事务比对、写入和回读，D7 限制状态写入点。旧页面和新程序需一起更新。 |
 | 看板/日历卡片拖不动（Windows） | `tauri.conf.json` 窗口 `dragDropEnabled` 默认 true：WebView2 的 OLE 拖放截获会破坏 Web 层 HTML5 拖拽。**已修**：置 `false`（本应用无 OS 文件拖入需求）。2026-10-11 B 线真机验收发现。 |

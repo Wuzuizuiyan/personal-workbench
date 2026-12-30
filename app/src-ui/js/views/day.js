@@ -381,14 +381,14 @@ window.App.registerView('day', (model, App) => {
     const sameVisit = model.guard();
     const noteEl = U.$('day-notes');
     // 全量 decisions 按 source_note_id 建 Set（数据量小；后端另有幂等硬闸）
-    const links = allDecisions && new Map(allDecisions.filter(d=>d.source_note_id).map(d=>[d.source_note_id,d]));
+    const links = allDecisions && U.noteDecisions(allDecisions);
     noteEl.innerHTML = notes.length ? '' : '<div class="empty">还没有随手记</div>';
     notes.forEach((n) => {
       const row = document.createElement('div');
       row.className = 'note-rowx';
       const linked=links?.get(n.id);
       const where=[n.project_id && App.projectName(n.project_id),n.board_id && App.boardName(n.board_id)].filter(Boolean).join(' · ');
-      const action=!links?'核对关联':linked?.status==='pending'?'查看待决定':linked?'查看结果':'转为待决定';
+      const action=!links||linked?.ambiguous?'核对关联':linked?.status==='pending'?'查看待决定':linked?'查看结果':'转为待决定';
       const archived=App.isProjectHidden(n.project_id);
       row.innerHTML = `<span class="tm">${U.timeOf(n.created_at)}</span>
         <button class="tx">${U.esc(n.content)}${where?`<small>${where}</small>`:''}</button>
@@ -399,6 +399,7 @@ window.App.registerView('day', (model, App) => {
       const convert=row.querySelector('.ops .btn');
       convert.onclick=async()=>{
         if (!current()) return;
+        if (linked?.ambiguous) return show();
         if (linked) return Capture.decision(linked);
         if (!links || archived) return show();
         if (convert.disabled) return;

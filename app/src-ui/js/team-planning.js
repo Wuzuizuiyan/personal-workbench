@@ -14,14 +14,124 @@ window.TeamPlanning=({esc,button,selectOption,field,area,showDialog,commit})=>{
     const [start,end]=keys;
     if(end&&f[start]&&f[end]&&f[start]>f[end])throw Error('计划开始不能晚于预计完成。请核对起止日期。');
   }
+  const hasBoards=c=>supported(c)&&Array.isArray(c.data.boards);
+  const boards=c=>inProject(c,'boards');
+  const boardLabel=b=>b.name+(b.deleted?'（已删除）':'');
+  const boardName=(c,t)=>t.board_id?boardLabel(boards(c).find(b=>b.id===t.board_id)||{name:'历史板块'}):'未分组';
+  function boardSelect(c,t){
+    if(!hasBoards(c))return '';
+    const choices=boards(c).filter(b=>!b.deleted||b.id===t?.board_id);
+    return `<label>所属板块<select name="board_id" data-no-draft>
+      ${selectOption('','未分组',!t?.board_id)}
+      ${choices.map(b=>selectOption(b.id,boardLabel(b),b.id===t?.board_id)).join('')}
+    </select></label>`;
+  }
+  function boardForm(c,b){
+    showDialog(b?'编辑板块':'新建板块',field('name','板块名称',b?.name,80)+
+      `<div class="to-dates"><label>颜色<input type="color" data-no-draft name="color" value="${esc(b?.color||'#5263c4')}"></label>
+       <label>排序（小号在前）<input type="number" data-no-draft name="sort_order" value="${esc(b?.sort_order??0)}" min="-2147483648" max="2147483647" required></label></div>
+       <label>手动校准完成率（%）<input type="number" data-no-draft name="manual_progress" value="${esc(b?.manual_progress)}" min="0" max="100" step="1" placeholder="留空按任务数自动计算"></label>
+       <p>填 0 到 100 的整数，清空后恢复自动计算。校准只影响这个板块的显示。</p>`,
+      '保存板块',f=>{
+        f.sort_order=Number(f.sort_order);
+        f.manual_progress=f.manual_progress===''?null:Number(f.manual_progress);
+        return commit(b?{op:'board_update',board_id:b.id,expected_version:b.version,...f}:
+          {op:'board_create',project_id:c.project.id,...f});
+      });
+  }
+  const percent=(done,total)=>total?Math.round(100*done/total):0;
+  function kanban(c,filters){
+    const all=boards(c), active=all.filter(b=>!b.deleted);
+    const byBoard=new Map(all.map(b=>[b.id,b]));
+    const phases=inProject(c,'phases');
+    const phaseOf=new Map(inProject(c,'milestones').map(m=>[m.id,m.phase_id]));
+    const count=new Map();
+    let done=0;
+    for(const t of c.tasks){
+      const key=t.board_id||'';
+      if(!count.has(key))count.set(key,{done:0,total:0});
+      const group=count.get(key);
+      group.total++;
+      if(t.status==='done'){group.done++;done++;}
+    }
+    function metric(b){
+      const {done,total}=count.get(b.id)||{done:0,total:0};
+      const value=b.manual_progress??percent(done,total);
+      const manage=owner(c)&&b.id&&!b.deleted;
+      return `<article data-group-id="${esc(b.id)}"><div><b>${esc(boardLabel(b))}</b><strong>${esc(value)}%</strong></div>
+        <progress aria-label="${esc(b.name)}排期完成率" max="100" value="${esc(value)}"></progress>
+        <small>已完成 ${done} / ${total}${b.manual_progress!=null?' · 手动校准':''}</small>
+        ${manage?`<div>${button('edit-board','编辑与校准','sm ghost',b.id)}${button('delete-board','删除','sm ghost',b.id)}</div>`:''}</article>`;
+    }
+    const groups=[...active,{id:'',name:'未分组'},...all.filter(b=>b.deleted&&count.has(b.id)).map(b=>({...b,manual_progress:null}))];
+    function filter(key,label,choices){
+      if(!choices.some(([id])=>id===filters[key]))filters[key]='';
+      return `<label>${label}<select data-no-draft data-board-filter="${key}">
+        ${selectOption('','全部'+label,!filters[key])}
+        ${choices.map(([id,name])=>selectOption(id,name,id===filters[key])).join('')}</select></label>`;
+    }
+    const controls=filter('board','板块',groups.map(b=>[b.id||'~',boardLabel(b)]))+
+      filter('member','成员',[['~','待认领'],...Array.from(c.people.keys(),id=>[id,c.name(id)])])+
+      filter('phase','阶段',[['~','未关联阶段'],...phases.map(p=>[p.id,p.title])]);
+    const match=(key,id)=>!filters[key]||filters[key]===(id||'~');
+    const visible=c.tasks.filter(t=>match('board',t.board_id)&&match('member',t.assignee_id)&&match('phase',phaseOf.get(t.milestone_id)));
+    function card(t){
+      const finished=t.status==='done',waiting=c.waits(t);
+      const blockers=[waiting.length?'等待 '+waiting.map(id=>c.byId.get(id)?.title||'缺失的前置工作').join('、'):'',t.blocked_reason,t.help_needed?'需要 '+t.help_needed:''].filter(Boolean);
+      const plan=[t.planned_start&&'开始 '+t.planned_start,t.planned_end&&'预计 '+t.planned_end,t.due_date&&'截止 '+t.due_date].filter(Boolean);
+      const b=byBoard.get(t.board_id);
+      const action=(op,label)=>button(op,label,'sm',t.id);
+      return `<article class="tb-card" data-team-task="${esc(t.id)}" data-group-id="${esc(t.board_id)}">
+        <button type="button" class="team-row-main" data-team="task" data-id="${esc(t.id)}">
+          <small>${esc(b?boardLabel(b):'未分组')} · ${esc(c.name(t.assignee_id))}</small>
+          <strong>${esc(t.title)}</strong>
+          <span>${esc(plan.join(' · ')||'日期未定')}</span>
+          ${!finished&&blockers.length?`<span class="team-alert">${esc(blockers.join(' · '))}</span>`:''}
+        </button>
+        <div class="team-line">${finished?action('reopen-task','重开'):
+          (c.canClaim(t)?action('claim','认领'):'')+
+          (c.blocked(t)?action('progress','更新进展'):t.status==='todo'?action('start','开始'):action('complete','完成'))}
+          ${button('task','详情','sm ghost',t.id)}</div></article>`;
+    }
+    const column=(key,label)=>{
+      const rows=visible.filter(t=>t.status===key);
+      return `<section data-column="${key}"><h3>${label}<small>${rows.length}</small></h3>
+        ${rows.map(card).join('')||'<p>暂无任务</p>'}</section>`;
+    };
+    return `<section class="tb-board">
+      <div class="team-tools"><div><h3>${esc(c.project.title)} · 项目完成率 ${percent(done,c.tasks.length)}%</h3>
+        <p>已完成 ${done} / ${c.tasks.length} · 项目与板块排期完成率按全部任务统计</p></div>
+        <div class="team-line">${owner(c)?button('new-board','新建板块','sm'):''}${button('new-task','新增工作','primary sm')}</div></div>
+      <div class="tb-metrics">${groups.map(metric).join('')}</div>
+      <div class="tb-filters">${controls}${button('reset-board','清除筛选','sm ghost')}<small>显示 ${visible.length} 项</small></div>
+      <div class="tb-columns">${column('todo','待开始')}${column('doing','进行中')}${column('done','已完成')}</div>
+    </section>`;
+  }
+  function bindBoard(c,root,filters,paint){
+    const colors=new Map(boards(c).map(b=>[b.id,b.color]));
+    for(const el of root.querySelectorAll('[data-group-id]')){
+      const color=colors.get(el.dataset.groupId);
+      if(/^#[a-f0-9]{6}$/i.test(color))el.style.setProperty('--tb-color',color);
+    }
+    for(const el of root.querySelectorAll('[data-board-filter]')){
+      el.onchange=()=>{
+        filters[el.dataset.boardFilter]=el.value;
+        paint();
+        root.querySelector('[data-board-filter="'+el.dataset.boardFilter+'"]')?.focus({preventScroll:true});
+      };
+    }
+  }
+
   function taskFields(c,t){
     if(!supported(c))return date('due_date','团队约定日期（选填）',t?.due_date);
     return `<fieldset class="to-schedule"><legend>团队计划（选填）</legend>
+      ${boardSelect(c,t)}
       ${dates(t,'planned_start','planned_end','团队约定截止日')}
       ${select(c,'milestones','milestone_id','关联里程碑',t?.milestone_id,'不关联里程碑')}
       <small>以上日期对团队公开。修改预计完成日不会改变截止日或个人安排。</small></fieldset>`;
   }
   function taskValues(c,f){
+    if(hasBoards(c))f.board_id=f.board_id||null;
     if(supported(c))normalize(f,['planned_start','planned_end','due_date','milestone_id']);
     else f.due_date=f.due_date||null;
   }
@@ -86,6 +196,12 @@ window.TeamPlanning=({esc,button,selectOption,field,area,showDialog,commit})=>{
     const phase=()=>inProject(c,'phases').find(p=>p.id===id);
     const milestone=()=>inProject(c,'milestones').find(m=>m.id===id);
     switch(op){
+      case 'new-board':if(hasBoards(c))boardForm(c);break;
+      case 'edit-board':{
+        const b=hasBoards(c)&&boards(c).find(row=>row.id===id&&!row.deleted);
+        if(b)boardForm(c,b);
+        break;
+      }
       case 'new-phase':phaseForm(c);break;
       case 'new-milestone':milestoneForm(c);break;
       case 'edit-phase':case 'activate-phase':{
@@ -108,7 +224,10 @@ window.TeamPlanning=({esc,button,selectOption,field,area,showDialog,commit})=>{
   function conflict(c,data){
     if(!supported(c)||!c.project)return '';
     let current;
-    if(data.op.startsWith('phase_')){
+    if(data.op.startsWith('board_')&&hasBoards(c)){
+      const b=boards(c).find(row=>row.id===data.board_id);
+      current=b&&!b.deleted?'板块「'+b.name+'」已更新到第 '+b.version+' 版':'板块已删除或不可用';
+    }else if(data.op.startsWith('phase_')){
       const p=inProject(c,'phases').find(row=>row.id===data.phase_id);
       current='当前阶段「'+c.project.stage+'」';
       if(p)current+=` · 「${p.title}」第 ${p.version} 版，阶段截止 ${p.due_date||'未定'}`;
@@ -118,5 +237,5 @@ window.TeamPlanning=({esc,button,selectOption,field,area,showDialog,commit})=>{
     }else return '';
     return '本次修改未保存。'+current+'，请核对后重新提交。';
   }
-  return {supported,taskFields,taskValues,actions,action,conflict};
+  return {supported,hasBoards,kanban,bindBoard,boardName,taskFields,taskValues,actions,action,conflict};
 };

@@ -1,7 +1,7 @@
 # 团队资料、工作流与 AI 委托
 
 > status: active
-> updated: 2026-12-20
+> updated: 2026-12-30
 
 ## 从交接到交付
 
@@ -57,7 +57,7 @@
 
 ## HTTP 身份与范围
 
-成员和 AI 各有独立 Bearer。成员登录和退出沿用[团队接口](team-api.md)。读和写都核对该成员、父会话、到期、可选成员范围和论坛授权。撤销、退出、过期和论坛撤权会使关联委托失效。AI 不能签发或撤销授权，不能通过成员端读取凭据、改目标、分配或认领。交接文字、附件、流程和事件均只作待核对的内容，不能改变权限。
+成员和 AI 各有独立 Bearer。成员登录和退出沿用[团队接口](team-api.md)。读和写都核对该成员、父会话、到期、可选成员范围和论坛授权。委托跟随签发它的登录，新登录和新委托无固定期限。撤销单项委托不影响其他委托。退出签发它的登录、原会话到期或论坛撤权会使关联委托失效。AI 不能签发或撤销授权，不能读取凭据、使用成员令牌、创建项目或跨项目操作。交接文字、附件、流程和事件均只作待核对的内容，不能改变权限。
 
 | 请求 | 内容 |
 | --- | --- |
@@ -70,17 +70,23 @@
 | `POST /v1/agent/change` | 仅下表范围内的既定操作。服务写明 `via=ai` 和真实委托成员 |
 | `POST /v1/agent/material` | 该委托可见项目的一版资料，文件另需 files |
 
-授权范围只能由成员明确选择，不能重复。成员端默认仅勾选 read。
+授权范围只能由成员明确选择，不能重复。成员端默认仅勾选 read。「一键全选当前项目操作权限」只勾选本项目中本人可用的范围，仍须显式提交。旧委托不会获得新增的写入范围。
+
+- V4 及更早的委托保留任务 `due_date`，快照省略 `boards, phases, milestones`、项目 `current_phase_id` 和任务 `planned_start, planned_end, milestone_id, board_id`。成员在 V5 重新签发后，只有新委托的 `read` 包含这些规划数据。签发版本由服务记录，客户端不能指定。
+- 管理动态和理由要求快照版本为 5、含有效的 `manage`，且委托人当前仍是本项目负责人。否则快照省略项目 `stage_reason`，`decision_actions` 返回空数组，动态在取最近 200 条之前排除 `project_update`、`phase_*`、`milestone_*`、`board_*` 和 `decision_apply`。公开决定原文和普通任务动态仍可见。负责人变更后，原负责人的委托从下一次请求起执行同一限制。
 
 | scope | 允许范围 |
 | --- | --- |
 | read | 必选。该项目的快照、资料文本、版本、文件元数据及来源 |
 | files | 下载文件。另有 materials 时允许上传或更新文件 |
-| materials | 项目内发布资料、更新本人首发的资料、选用流程、补交本人流程使用结果。不能代用项目负责人的编辑权 |
+| materials | 项目内发布资料、更新本人首发的资料、选用流程、补交本人流程使用结果。改他人首发的资料另需 manage 和项目负责人身份 |
 | progress | `task_update` 修改本人当前负责的任务 `progress` 和 `result` |
 | complete | `task_update` 修改本人当前负责的任务 `status` 为 `done` 或 `todo`，仍需遵守未完成的前置限制 |
+| assign | `assign` 分派、改派或用 assignee_id=null 解除分配。`claim` 代表委托人认领未分配、未完成任务 |
+| tasks | `task_create`、`task_batch_create` 可在创建时指定接手人。`task_update` 可改本项目任务的 title、purpose、acceptance、planned_start、planned_end、due_date、depends_on、blocked_reason、help_needed、board_id、milestone_id。改派已有任务仍需 assign |
+| manage | 限本项目当前负责人。允许读取管理动态、理由和决定落实记录，执行 project_update、board_create、board_update、board_delete、phase_create、phase_update、phase_activate、milestone_create、milestone_update、milestone_finish、milestone_reopen 及 decision_apply。委托人无负责人身份时，管理写入和回执重试均返回 403 |
 
-任务变更始终带 `task_id, expected_version`。提交多类字段必须具有对应的全部权限。委托不开放调整任务标题、分工、日期、依赖、阶段或 private 字段。服务在写事务内重新核对身份、项目、原作者、任务归属与版本。重试按成员和每份委托分开记录。成员 `/v1/receipt` 不能查询 AI 回执。
+修改已有任务须带 `task_id, expected_version`。进展与成果始终需要 progress，状态始终需要 complete。若任务由他人负责或待认领，更新进展、成果或状态还需 tasks。设置 doing 也需同时具备 tasks 和 complete。混合修改需逐项通过，缺少任一权限则整项拒绝。字段见[团队接口](team-api.md#项目与工作)。重试仍在事务中核对委托、项目、归属和权限，命中原回执时不重复执行。成员和每份委托分别记录回执，成员 `/v1/receipt` 不能查询 AI 回执。禁止携带私稿、凭据和自报来源。动态及落实记录保存委托人的编号、姓名和 via=ai，事件中的委托编号留在服务端。
 
 ## 资料、选用和回报
 
@@ -104,7 +110,7 @@
 2. 项目负责人本人打开最新且可用的关键决定，点“落实到阶段和任务”。勾选要修改的阶段条件和未完成任务，分别编辑需要保留的新要求。初始值取各自原要求，也可以选择“采用决定结论”再修改。预览前后差异，返回时保留已选内容。确认后整批提交。未选项、负责人、分配、状态、卡点、进展、成果、依赖和私人安排保持原样。成员仍可按原权限维护公开任务。手动调整的内容不推断为某个决定的结果。
 3. 成员在任务详情和决定对应版本查看落实记录，回查修改前后的内容、当时的负责人和具体源版本。成员个人待办刷新后的交付要求取自同一项团队工作。历史落实不证明当事人已执行或试用成功，请另核对真实提交的结果。
 
-这是成员专用的 `change` 操作，委托 AI 即使由项目负责人授予全部权限，也不能代为落实。以下为请求结构，版本用各对象当前快照值。仅改任务时省略 `exit_criteria`，仅改阶段条件时传空 `tasks`。
+项目负责人本人和该负责人明确授予 manage 的项目委托可提交 `decision_apply`。以下为请求结构，版本用各对象当前快照值。仅改任务时省略 `exit_criteria`，仅改阶段条件时传空 `tasks`。
 
 ```json
 {
@@ -124,7 +130,7 @@
 
 服务只接受同项目、未标记不可用的最新 `decision`。一次选 0 至 32 项不同的未完成任务。至少调整一项要求，每个选中字段必须有实际变化。项目、决定或任一任务版本过期、目标无权或不合规时全部撤销。重新载入后再判断，不自动合并。被调整的对象各加一版，决定自身不变。首次成功会写一条团队动态和独立落实记录。相同成员、编号和内容重试只取回原回执。回执含 `project_id, version, material_id, material_version, action_id`，其中 `version` 是提交后的项目版本。
 
-快照的 `decision_actions` 按最近落实在前返回授权范围内的记录，独立于最近 200 条动态。每条含 `id, project_id, project_title, project_version, material_id, material_version, material_title, actor_id, actor_name, via, at, stage, tasks`。`project_version` 取提交前版本，`via` 为 `member`。阶段未选时 `stage` 为空，否则含 `name, previous_reason, reason`。每个任务含当时的 `task_id, title, assignee_id`。阶段和任务分别都有 `before, after, from_version, to_version`。修改原资料、改派或调整要求不会覆盖此前记录。
+快照的 `decision_actions` 按最近落实在前返回授权范围内的记录，独立于最近 200 条动态。每条含 `id, project_id, project_title, project_version, material_id, material_version, material_title, actor_id, actor_name, via, at, stage, tasks`。`project_version` 取提交前版本，`via` 为 `member` 或 `ai`，旧记录为 `member`。阶段未选时 `stage` 为空，否则含 `name, previous_reason, reason`。每个任务含当时的 `task_id, title, assignee_id`。阶段和任务分别都有 `before, after, from_version, to_version`。修改原资料、改派或调整要求不会覆盖此前记录。
 
 ## 中断与恢复
 

@@ -5,8 +5,52 @@ import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmS
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { root, verifyInputs, checkText, checkContent, verifyExe, sameProgram } from './release-guard.mjs';
-import { validatePath, pushTips } from './publish-check.mjs';
+import { validatePath, pushTips, dualInputs, verifySet } from './publish-check.mjs';
+import { digest } from './release-guard.mjs';
 import { verifyDeb } from './linux-deb.mjs';
+
+test('双端发行绑定同一提交、独立摘要和唯一两行清单，拒绝替换、重复、缺项和额外文件', t=>{
+  const root=mkdtempSync(join(tmpdir(),'wb-dual-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const id='a'.repeat(40), win='publish-'+id+'-abc123', linux='linux-'+id;
+  const names=['workbench-0.9.0-x64-setup.exe','workbench-0.9.0-amd64.deb'];
+  const hashes=names.map(n=>digest(Buffer.from(n)));
+  const lines=names.map((n,i)=>hashes[i]+'  '+n+'\n');
+  const merged=join(root,'merged'), sums='SHA256SUMS.txt';
+  mkdirSync(merged);
+  for(const [i,dir] of [win,linux].entries()){
+    mkdirSync(join(root,dir));
+    writeFileSync(join(root,dir,names[i]),names[i]);
+    writeFileSync(join(root,dir,sums),lines[i]);
+    writeFileSync(join(merged,names[i]),names[i]);
+  }
+  const inputs=(folder=win,...h)=>dualInputs(root,id,'0.9.0',folder,...(h.length?h:hashes));
+  const items=inputs();
+  assert.deepEqual(items.map(i=>i.name),names);
+  for(const bad of ['../'+win,win.replace(id,'b'.repeat(40))])assert.throws(()=>inputs(bad));
+  for(const h of [[hashes[0]],hashes.slice().reverse(),[hashes[0],hashes[0]],['A'.repeat(64),hashes[1]]])
+    assert.throws(()=>inputs(win,...h));
+  for(const body of [lines[0],lines[1],lines.join('')+lines[1],lines.join('').toUpperCase()]){
+    writeFileSync(join(merged,sums),body);
+    assert.throws(()=>verifySet(merged,items));
+  }
+  writeFileSync(join(merged,sums),lines.join(''));
+  verifySet(merged,items);
+  for(const [i,dir] of [win,linux].entries()){
+    appendFileSync(join(root,dir,sums),'\n');
+    assert.throws(()=>inputs());
+    writeFileSync(join(root,dir,sums),lines[i]);
+    for(const path of [join(root,dir,names[i]),join(merged,names[i])]){
+      appendFileSync(path,'x');
+      assert.throws(()=>path.startsWith(merged)?verifySet(merged,items):inputs());
+      writeFileSync(path,names[i]);
+    }
+  }
+  writeFileSync(join(merged,'extra'),'');
+  assert.throws(()=>verifySet(merged,items));
+  rmSync(join(root,linux,names[1]));
+  assert.throws(()=>inputs());
+});
 
 test('Debian 包拒绝伪造归档和多余的控制成员', t => {
   const dir = mkdtempSync(join(tmpdir(), 'wb-deb-test-'));

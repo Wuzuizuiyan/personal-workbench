@@ -14,6 +14,10 @@ pub(super) mod file_origin;
 mod pairing;
 #[path = "reconcile.rs"]
 mod reconcile;
+#[path = "recovery.rs"]
+pub(super) mod recovery;
+pub use pairing::preview_request;
+#[cfg(test)]
 pub use pairing::{pairing_preview, preview};
 use reconcile::{Pending, Plan};
 
@@ -55,12 +59,24 @@ fn mark(c: &Connection, kind: &str, id: &str) -> Result<()> {
     )?;
     Ok(())
 }
+#[cfg(test)]
 pub fn activate(c: &Connection, b: &Binding, snap: &Snapshot, proof: &str) -> Result<()> {
+    activate_request(c, b, snap, &json!({"preview":proof}))
+}
+
+pub fn activate_request(
+    c: &Connection,
+    b: &Binding,
+    snap: &Snapshot,
+    request: &Value,
+) -> Result<()> {
     with_immediate_tx(c, |tx| {
         check(tx, b)?;
-        let compared = pairing::compare(tx, b, snap, false)?;
+        let pairing::Review::Ready(compared) = pairing::compare(tx, b, snap, request)? else {
+            bail!("请先核对历史来源");
+        };
         ensure!(
-            compared.result["preview"] == proof,
+            compared.result["preview"] == request["preview"],
             "两端内容发生了变化，请重新预览"
         );
         capture(tx, false)?;
@@ -68,13 +84,34 @@ pub fn activate(c: &Connection, b: &Binding, snap: &Snapshot, proof: &str) -> Re
         tx.execute_batch(
             "DELETE FROM sync_dirty; DELETE FROM sync_base WHERE rev>0; DELETE FROM sync_outbox;",
         )?;
+        for i in compared.source_changes {
+            compared.local[i].put(tx)?;
+        }
         for local in &compared.local {
             mark(tx, &local.kind, local.id()?)?;
         }
         if snap.space.phase == "ready" {
-            apply_plan(tx, &snap.rows, false, &compared.plan)?;
-            validate_links(tx)?;
+            apply_plan(tx, &compared.incoming, false, &compared.plan)?;
+            // The server still has the unmodified secondary references. Keep
+            // their real bases until our ordinary upload gets its receipt.
+            for (raw, normalized) in snap.rows.iter().zip(&compared.incoming) {
+                if raw != normalized {
+                    raw.save_base(tx)?;
+                    mark(tx, &raw.kind, raw.id()?)?;
+                }
+            }
         }
+        validate_links(tx)?;
+        for (note, id) in recovery::choices(request, "primary")? {
+            let r = current(tx, "decisions", &id)?.context("主关联不存在")?;
+            ensure!(
+                r.row["deleted"] == 0 && r.row["source_note_id"] == note,
+                "主关联有冲突，请先核对两端版本"
+            );
+        }
+        // Linking before apply_plan would hide an unpublished task as
+        // though the original decision had created it during this exchange.
+        recovery::attach(tx, &compared.actions)?;
         let phase = if snap.space.phase == "ready" {
             "ready"
         } else {
@@ -147,7 +184,7 @@ pub fn pending(c: &Connection) -> Result<i64> {
 fn save_draft(c: &Connection, local: &Record, reason: &str, child: Option<&str>) -> Result<()> {
     let id = local.id()?;
     let old = base(c, &local.kind, id)?;
-    let mut draft = json!({"local":local.row,"base":old.as_ref().map(|r|&r.row),"reason":reason});
+    let mut draft = json!({"draft_id":db::new_id(),"local":local.row,"base":old.as_ref().map(|r|&r.row),"reason":reason});
     file_origin::save(c, local, &mut draft)?;
     if let Some(tid) = child {
         let todo = current(c, "todos", tid)?.context("派生任务缺失，请重新核对")?;
@@ -241,7 +278,7 @@ fn apply_plan(c: &Connection, rows: &[Record], own: bool, plan: &Plan) -> Result
         let local = current(c, &key.0, &key.1)?.context("本机记录缺失")?;
         quarantine(c, &local, reason, plan.child(key))?;
     }
-    for incoming in rows {
+    for incoming in source_release_first(rows) {
         let kind = &incoming.kind;
         let id = incoming.id()?;
         let dirty = c.query_row(

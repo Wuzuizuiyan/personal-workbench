@@ -64,6 +64,10 @@ fn connection_status(vault: &Vault) -> Value {
         return unavailable();
     }
     let expiry = expiry.with_timezone(&chrono::Utc);
+    if expiry.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) == "9999-12-31T00:00:00.000Z" {
+        return json!({"status":"signed_in","signed_in":true,"expires_at":null,
+            "server_verified":false,"next":"本机登录无固定期限。可申请 open_team，由本人联网核实。AI 访问还需本人按项目授权并单独连接 --team-mcp。"});
+    }
     let active = expiry > chrono::Utc::now();
     let (status, next) = if active {
         ("signed_in", "本机登录尚未到期。可申请 open_team，由本人在团队页联网核实。AI 访问还需本人按项目授权并单独连接 --team-mcp。")
@@ -518,6 +522,9 @@ impl Client {
                         change["op"].as_str(),
                         Some(
                             "project_update"
+                                | "board_create"
+                                | "board_update"
+                                | "board_delete"
                                 | "phase_create"
                                 | "phase_update"
                                 | "phase_activate"

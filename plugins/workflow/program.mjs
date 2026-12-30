@@ -1,11 +1,12 @@
 // Execution plans live in the plugin. The host only sees immutable origins,
 // events and references. A submethod is pinned and expanded once at launch.
 import {requireThat} from './record.mjs';
-import {readMethod,pin} from './methods.mjs';
+import {readMethod,pin,methodChecks} from './methods.mjs';
 import {stepsOf} from './steps.mjs';
 
-export async function compile(port,root,project_id){
+export async function compile(port,root,project_id,continuing=false){
   const steps=[],refs=[],cache=new Map();
+  const method_checks=await methodChecks(port,root);
   async function expand(m,path,trail){
     const version=pin(m), key=version.id+'@'+version.revision;
     requireThat(!trail.includes(key)&&trail.length<6,'子方法循环引用或嵌套过深');
@@ -20,7 +21,8 @@ export async function compile(port,root,project_id){
         const marker=step.method.id+'@'+step.method.revision;
         if(!cache.has(marker)){
           requireThat(cache.size<12,'一次组合最多引用 12 个不同的子方法版本');
-          const child=await readMethod(port,{...step.method,project_id});
+          const child=await readMethod(port,{...step.method,project_id},continuing);
+          method_checks.push(...await methodChecks(port,child));
           cache.set(marker,child);
           refs.push({object:{source:port.provider,kind:'method',id:child.id},relation:'includes'});
         }
@@ -39,7 +41,7 @@ export async function compile(port,root,project_id){
     }
   }
   await expand(root,'',[]);
-  return {steps,refs};
+  return {steps,refs,method_checks};
 }
 
 export async function toolInfo(port,step,project_id){

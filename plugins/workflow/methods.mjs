@@ -12,13 +12,25 @@ const idOf=value=>{
 export function pin(v,optionalRevision=false){
   const id=idOf(v?.id??v?.method_id);
   const revision=Number(v.revision);
-  if(optionalRevision&&!v.revision)return {id};
+  if(optionalRevision&&(v.revision==null||v.revision===''))return {id};
   requireThat(Number.isSafeInteger(revision)&&revision>0,'请指定已查阅的方法版本');
   return {id,revision};
 }
 const own=(port,id)=>({source:port.provider,kind:'method',id});
-export const selector=(port,project_id,choice)=>choice!==undefined?choice:
-  port.settings?.methods?.[project_id]??port.settings?.methods?.personal??null;
+// A saved revision is a legacy preference, never a pin for future work.
+export function selector(port,project_id,choice){
+  if(choice!==undefined)return choice;
+  const saved=port.settings?.methods?.[project_id]??port.settings?.methods?.personal;
+  return saved?{id:saved.id,title:saved.title}:null;
+}
+export function singleChoice(p){
+  if(p.method_id){
+    requireThat(p.method===undefined,'请只指定一种方法');
+    return {id:p.method_id,revision:p.revision};
+  }
+  requireThat(p.revision==null||p.revision==='','请同时指定方法编号和版本');
+  return p.method;
+}
 export async function readMethod(port,p,allowArchived=false){
   const {id,revision}=pin(p,true);
   const row=await port.call('store_get',{collection,key:id,revision});
@@ -27,17 +39,18 @@ export async function readMethod(port,p,allowArchived=false){
   requireThat(!p.project_id||!body.project_id||p.project_id===body.project_id,'方法不属于该项目');
   if(!allowArchived){
     const latest=revision?await port.call('store_get',{collection,key:id}):row;
-    requireThat(!row.archived&&!latest?.archived,'方法已停用，请核对原版或重新选择');
+    requireThat(latest&&!row.archived&&!latest.archived,'方法已停用，请核对原版或重新选择');
   }
-  return {id,revision:row.revision,archived:row.archived,...body};
+  requireThat(revision===undefined||revision===row.revision,'方法版本不一致，请重新核对');
+  return {...body,id,revision:row.revision,archived:row.archived};
 }
 export async function methodPlan(port,project_id,selected,parameters={}){
   const chosen=selector(port,project_id,selected);
   if(!chosen)return {};
   requireThat(port.supports?.('store_get'),'请使用已启用方法库的工作台');
-  const m=await readMethod(port,{...pin(chosen),project_id});
+  const m=await readMethod(port,{...pin(chosen,true),project_id});
   requireThat(parameters&&typeof parameters==='object'&&!Array.isArray(parameters),'方法参数需为对象');
-  return {method:{object:own(port,m.id),version:String(m.revision)},method_title:m.title,
+  return {method:{object:own(port,m.id),version:String(m.revision)},method_title:m.title,method_checks:await methodChecks(port,m),
     method_source:m.source,method_action:m.steps?.length?'可用 launch 启动步骤':'用 method 按固定版本读取原文',
     parameters};
 }
@@ -72,6 +85,15 @@ async function inspect(port,m){
   const code=m.materials.filter(a=>a.kind==='code'||/\.(?:m?js|cjs|ts|lua|cmd|ps1|exe|sh|py|rb|bat|wasm)$/i.test(a.name));
   return {requirements,code:code.map(a=>a.name),unverified:requirements.filter(r=>r.status!=='available'||r.executor==='待指定'||!r.authorized_for_task).map(r=>r.name),
     notice:code.length?'附带代码仅作资料。需另核对依赖、执行者与运行权限，插件不会运行。':'正文和附件作为资料读取，遇到外部操作先核对授权。'};
+}
+// Only retain the checks, never the method body or executable materials.
+export async function methodChecks(port,m){
+  const check=await inspect(port,m);
+  if(!check.requirements.length&&!check.code.length)return [];
+  const warning=[m.title+' · v'+m.revision,check.notice,
+    ...check.requirements.map(d=>[d.name,d.status,d.permission||'权限范围待说明','未核验，执行前须本人批准'].join(' · ')),
+    ...check.code.map(name=>'代码材料　'+name)].join('\n');
+  return [{...pin(m),...check,warning}];
 }
 async function show(port,p){
   const m=await readMethod(port,p,true);

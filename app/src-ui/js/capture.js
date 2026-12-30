@@ -311,6 +311,11 @@ window.Capture = (() => {
       setup({ primary, layer, error, get, close }) {
         // 从项目直接打开时没有来源映射。查清是否已转换，再开放操作。
         const sync = () => {
+          if (linked?.ambiguous) {
+            if(primary){primary.disabled=true;primary.textContent='待核对主关联';}
+            error('这条随手记关联了多条历史决定。请到设置的「数据与同步」中核对主关联。');
+            return;
+          }
           if (archived) {
             if (linked) {
               get('linked').hidden = false;
@@ -331,7 +336,7 @@ window.Capture = (() => {
           }
           api.listDecisions().then((items) => {
             if (layer.open) {
-              linked = items.find((d) => d.source_note_id === n.id);
+              linked = U.noteDecisions(items).get(n.id);
               sync();
             }
           }).catch(() => {

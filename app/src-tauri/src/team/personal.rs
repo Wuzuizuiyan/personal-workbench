@@ -10,10 +10,17 @@ use std::collections::HashSet;
 pub(super) fn public_change(data: &Value) -> Result<()> {
     validate_change(data, false)
 }
+fn valid_id(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        (1..=160).contains(&s.len())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-.:".contains(&b))
+    })
+}
 pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
     let rejected = || super::err("input", "请核对团队操作及公开字段，不要附带个人记录");
     let fields: &[&str] = match data["op"].as_str() {
-        Some("project_create") => &["title", "goal", "stage", "exit_criteria"],
+        Some("project_create") if !agent => &["title", "goal", "stage", "exit_criteria"],
         Some("project_update") => &[
             "project_id",
             "expected_version",
@@ -23,7 +30,23 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "exit_criteria",
             "reason",
         ],
-        Some("phase_create") if !agent => &[
+        Some("board_create") => &[
+            "project_id",
+            "name",
+            "color",
+            "sort_order",
+            "manual_progress",
+        ],
+        Some("board_update") => &[
+            "board_id",
+            "expected_version",
+            "name",
+            "color",
+            "sort_order",
+            "manual_progress",
+        ],
+        Some("board_delete") => &["board_id", "expected_version"],
+        Some("phase_create") => &[
             "project_id",
             "title",
             "goal",
@@ -32,7 +55,7 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "end_date",
             "due_date",
         ],
-        Some("phase_update") if !agent => &[
+        Some("phase_update") => &[
             "phase_id",
             "expected_version",
             "reason",
@@ -43,10 +66,8 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "end_date",
             "due_date",
         ],
-        Some("phase_activate") if !agent => {
-            &["phase_id", "expected_version", "project_version", "reason"]
-        }
-        Some("milestone_create") if !agent => &[
+        Some("phase_activate") => &["phase_id", "expected_version", "project_version", "reason"],
+        Some("milestone_create") => &[
             "project_id",
             "phase_id",
             "title",
@@ -54,7 +75,7 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "acceptance",
             "target_date",
         ],
-        Some("milestone_update") if !agent => &[
+        Some("milestone_update") => &[
             "milestone_id",
             "expected_version",
             "phase_id",
@@ -63,14 +84,19 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "acceptance",
             "target_date",
         ],
-        Some("milestone_finish") if !agent => &["milestone_id", "expected_version", "result"],
-        Some("milestone_reopen") if !agent => &["milestone_id", "expected_version", "reason"],
-        Some("task_create") => &[
+        Some("milestone_finish") => &["milestone_id", "expected_version", "result"],
+        Some("milestone_reopen") => &["milestone_id", "expected_version", "reason"],
+        Some("task_create" | "task_batch_create") => &[
             "project_id",
             "title",
             "purpose",
             "acceptance",
-            "assignee_id",
+            if data["op"] == "task_batch_create" {
+                "assignee_ids"
+            } else {
+                "assignee_id"
+            },
+            "board_id",
             "depends_on",
             "due_date",
             "planned_start",
@@ -85,6 +111,7 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "acceptance",
             "status",
             "depends_on",
+            "board_id",
             "blocked_reason",
             "help_needed",
             "progress",
@@ -120,7 +147,7 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "upload_id",
             "flagged",
         ],
-        Some("decision_apply") if !agent => &[
+        Some("decision_apply") => &[
             "project_id",
             "project_version",
             "material_id",
@@ -138,6 +165,48 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
     {
         return Err(rejected());
     }
+    let required: &[&str] = match data["op"].as_str() {
+        Some("task_batch_create") => &[
+            "project_id",
+            "title",
+            "purpose",
+            "acceptance",
+            "assignee_ids",
+        ],
+        Some("task_create") => &["project_id", "title", "purpose", "acceptance"],
+        Some("task_update" | "claim") => &["task_id", "expected_version"],
+        Some("assign") => &["task_id", "expected_version", "assignee_id"],
+        Some("project_update") => &["project_id", "expected_version", "reason"],
+        Some("board_create") => &["project_id", "name"],
+        Some("board_update" | "board_delete") => &["board_id", "expected_version"],
+        Some("phase_create") => &["project_id", "title", "goal", "exit_criteria"],
+        Some("phase_update") => &["phase_id", "expected_version", "reason"],
+        Some("phase_activate") => &["phase_id", "expected_version", "project_version", "reason"],
+        Some("milestone_create") => &["project_id", "title", "owner_id", "acceptance"],
+        Some("milestone_update") => &["milestone_id", "expected_version"],
+        Some("milestone_finish") => &["milestone_id", "expected_version", "result"],
+        Some("milestone_reopen") => &["milestone_id", "expected_version", "reason"],
+        Some("decision_apply") => &[
+            "project_id",
+            "project_version",
+            "material_id",
+            "expected_version",
+            "tasks",
+        ],
+        _ => &[],
+    };
+    if required.iter().any(|key| {
+        data.get(*key).is_none() || data[*key].as_str().is_some_and(|s| s.trim().is_empty())
+    }) {
+        return Err(rejected());
+    }
+    for (start, end) in [("planned_start", "planned_end"), ("start_date", "end_date")] {
+        if let (Some(s), Some(e)) = (data[start].as_str(), data[end].as_str()) {
+            if s > e {
+                return Err(rejected());
+            }
+        }
+    }
     for (k, v) in data.as_object().ok_or_else(rejected)? {
         let key = k.as_str();
         if matches!(key, "op" | "request_id") {
@@ -145,12 +214,12 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
         }
         let valid = match key {
             "flagged" => v.is_boolean(),
-            "task_id" if data["op"] == "material_create" => v.is_null() || v.is_string(),
+            "task_id" if data["op"] == "material_create" => v.is_null() || valid_id(v),
             "tasks" => v.as_array().is_some_and(|items| {
                 items.len() <= 32
                     && items.iter().all(|task| {
                         task.as_object().is_some_and(|obj| obj.len() == 3)
-                            && task["task_id"].is_string()
+                            && valid_id(&task["task_id"])
                             && task["expected_version"].as_i64().is_some_and(|n| n > 0)
                             && task["acceptance"].is_string()
                     })
@@ -158,12 +227,48 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
             "expected_version" | "material_version" | "project_version" => {
                 v.as_i64().is_some_and(|version| version > 0)
             }
-            "planned_start" | "planned_end" | "milestone_id" | "phase_id" | "target_date"
-            | "start_date" | "end_date" => !agent && (v.is_null() || v.is_string()),
-            "assignee_id" | "due_date" => v.is_null() || v.is_string(),
-            "depends_on" => v
-                .as_array()
-                .is_some_and(|items| items.iter().all(Value::is_string)),
+            "planned_start" | "planned_end" | "due_date" | "target_date" | "start_date"
+            | "end_date" => {
+                v.is_null()
+                    || v.as_str().is_some_and(|s| {
+                        s.len() == 10
+                            && !s.starts_with("0000")
+                            && chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                                .is_ok_and(|d| d.to_string() == s)
+                    })
+            }
+            "phase_id" if data["op"] == "milestone_create" || data["op"] == "milestone_update" => {
+                v.is_null() || valid_id(v)
+            }
+            "milestone_id" | "board_id"
+                if matches!(
+                    data["op"].as_str(),
+                    Some("task_create" | "task_batch_create" | "task_update")
+                ) =>
+            {
+                v.is_null() || valid_id(v)
+            }
+            "assignee_id" => v.is_null() || valid_id(v),
+            "assignee_ids" | "depends_on" => v.as_array().is_some_and(|items| {
+                let mut seen = HashSet::new();
+                let size = if key == "assignee_ids" {
+                    1..=64
+                } else {
+                    0..=256
+                };
+                size.contains(&items.len())
+                    && items.iter().all(|x| valid_id(x) && seen.insert(x.as_str()))
+            }),
+            "name" => v.as_str().is_some_and(|s| {
+                !s.trim().is_empty() && s.chars().count() <= 80 && !s.chars().any(char::is_control)
+            }),
+            "sort_order" => v.as_i64().is_some_and(|n| i32::try_from(n).is_ok()),
+            "manual_progress" => v.is_null() || v.as_i64().is_some_and(|n| (0..=100).contains(&n)),
+            "color" => v.as_str().is_some_and(|s| {
+                s.len() == 7 && s.starts_with('#') && s[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            }),
+            "status" => matches!(v.as_str(), Some("todo" | "doing" | "done")),
+            key if key.ends_with("_id") => valid_id(v),
             _ => v.is_string(),
         };
         let file =

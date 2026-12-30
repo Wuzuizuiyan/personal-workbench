@@ -941,17 +941,14 @@ fn stage_path(db_path: &Path, tag: &str) -> anyhow::Result<PathBuf> {
 fn vacuum_copy(db_path: &Path) -> anyhow::Result<Vec<u8>> {
     let stage = stage_path(db_path, "db")?;
     let dest = stage.to_string_lossy().replace('\'', "''");
-    {
+    let result = (|| {
         let c = db::raw_connect(db_path)?;
-        let _ = c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
+        c.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
         c.execute_batch(&format!("VACUUM INTO '{dest}'"))?;
-    }
-    let bytes = read_bounded(&stage, MAX_PACKAGE_BYTES)?;
+        read_bounded(&stage, MAX_PACKAGE_BYTES)
+    })();
     let _ = fs::remove_file(&stage);
-    if bytes.len() as u64 > MAX_PACKAGE_BYTES {
-        return Err(anyhow::anyhow!("数据库副本过大，拒绝打包"));
-    }
-    Ok(bytes)
+    result
 }
 
 fn fill_database(pkg: &mut BackupPackage, db_path: &Path) -> anyhow::Result<()> {
@@ -960,6 +957,67 @@ fn fill_database(pkg: &mut BackupPackage, db_path: &Path) -> anyhow::Result<()> 
     pkg.manifest.database_length = bytes.len() as u64;
     pkg.database_base64 = B64.encode(bytes);
     Ok(())
+}
+
+/// 限制最终 JSON（包括 Base64 与缩进），超限返回错误，绝不截断后当作成功。
+struct PackageWriter<W> {
+    out: W,
+    hash: Sha256,
+    remaining: u64,
+}
+
+impl<W: Write> Write for PackageWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > self.remaining {
+            return Err(std::io::Error::other("备份包超过大小上限"));
+        }
+        let n = self.out.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+fn verify_written(path: &Path, len: u64, expected: &str) -> anyhow::Result<()> {
+    let file = File::open(path)?;
+    let mut hash = Sha256::new();
+    let actual = std::io::copy(&mut file.take(len + 1), &mut hash)?;
+    if actual != len || format!("{:x}", hash.finalize()) != expected {
+        anyhow::bail!("备份包写后回读长度或摘要不一致");
+    }
+    Ok(())
+}
+
+fn write_package(path: &Path, pkg: &BackupPackage, limit: u64) -> anyhow::Result<String> {
+    let parent = path.parent().ok_or_else(|| anyhow::anyhow!("输出路径无父目录"))?;
+    fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(".backup-{}.tmp", db::new_id()));
+    let out = File::create_new(&tmp)?;
+    let result = (|| {
+        let mut writer = PackageWriter {
+            out: std::io::BufWriter::new(out), hash: Sha256::new(), remaining: limit,
+        };
+        serde_json::to_writer_pretty(&mut writer, pkg)?;
+        writer.flush()?;
+        writer.out.get_ref().sync_all()?;
+        let length = limit - writer.remaining;
+        let sha = format!("{:x}", writer.hash.finalize());
+        drop(writer.out);
+        // 先验证落盘字节与可恢复性，失败时不替换旧包。维护门一直持有到最终回读。
+        verify_written(&tmp, length, &sha)?;
+        validate_package(pkg, i64::from(db::migrate::LATEST_VERSION))?;
+        replace_file_atomic(&tmp, path)?;
+        verify_written(path, length, &sha)?;
+        Ok(sha)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
 }
 
 /// 创建完整备份/JSON 包；destination 必须是文件路径，写临时文件后原子 rename。
@@ -1003,12 +1061,7 @@ pub fn create_backup(
     guard.release_frozen_keep_exclusive();
     fill_database(&mut pkg, db_path)?;
     progress("write", "写入备份包", 0, pkg.files.len());
-    let bytes = serde_json::to_vec_pretty(&pkg)?;
-    let sha = sha256_hex(&bytes);
-    if bytes.len() as u64 > MAX_PACKAGE_BYTES {
-        return Err(anyhow::anyhow!("备份包超过大小上限"));
-    }
-    write_atomic(destination, &bytes)?;
+    let sha = write_package(destination, &pkg, MAX_PACKAGE_BYTES)?;
     guard.release();
     progress("done", "备份完成", pkg.files.len(), pkg.files.len());
     Ok(BackupCreated {
@@ -1057,8 +1110,8 @@ pub fn pre_upgrade_backup(db_path: &Path) -> anyhow::Result<PathBuf> {
         .join("backups");
     fs::create_dir_all(&dir)?;
     let dest = dir.join(format!(
-        "workbench-full-pre-upgrade-{}.json",
-        now().chars().filter(|c| c.is_ascii_digit()).collect::<String>()
+        "workbench-full-pre-upgrade-{}-{}.json",
+        now().chars().filter(|c| c.is_ascii_digit()).collect::<String>(), db::new_id()
     ));
     // 旧 schema 可能没有 pi_turns/sessions.native_ref；不能用需要 wait_idle 的新库路径。
     // 与普通写入共用 owner/start/access 门，阻止 GUI/MCP 在旧 schema 快照期间绕过。
@@ -1070,7 +1123,7 @@ pub fn pre_upgrade_backup(db_path: &Path) -> anyhow::Result<PathBuf> {
     let mut pkg = snapshot_locked(&conn, "full", None, true)?;
     drop(conn);
     fill_database(&mut pkg, db_path)?;
-    write_atomic(&dest, &serde_json::to_vec_pretty(&pkg)?)?;
+    write_package(&dest, &pkg, MAX_PACKAGE_BYTES)?;
     Ok(dest)
 }
 
@@ -1296,6 +1349,9 @@ fn read_bounded(path: &Path, max: u64) -> anyhow::Result<Vec<u8>> {
     let f = File::open(path)?;
     let mut b = Vec::new();
     f.take(max + 1).read_to_end(&mut b)?;
+    if b.len() as u64 != md.len() {
+        anyhow::bail!("备份读取期间文件长度变化");
+    }
     if b.len() as u64 > max {
         return Err(anyhow::anyhow!("备份包解压/读取超过上限"));
     }
@@ -1774,7 +1830,7 @@ pub fn restore_backup(
         .join("backups");
     fs::create_dir_all(&auto_dir)?;
     let auto_path = auto_dir.join(format!("workbench-full-pre-restore-{}.json", db::new_id()));
-    {
+    let auto_sha = {
         let conn = guard
             .conn()
             .ok_or_else(|| anyhow::anyhow!("维护冻结连接缺失"))?;
@@ -1782,9 +1838,8 @@ pub fn restore_backup(
         let mut current = snapshot_locked(conn, "full", cancel, false)?;
         guard.release_frozen_keep_exclusive();
         fill_database(&mut current, db_path)?;
-        let current_bytes = serde_json::to_vec_pretty(&current)?;
-        write_atomic(&auto_path, &current_bytes)?;
-    }
+        write_package(&auto_path, &current, MAX_PACKAGE_BYTES)?
+    };
     // staging 验证（仍持有 access 门，外部写入被挡）。
     let (stage_db, stage_files, imported_tables) = if preview.format == "legacy-json" {
         let v: Value = serde_json::from_slice(&bytes)?;
@@ -1824,7 +1879,11 @@ pub fn restore_backup(
     let journal_path = journal_path(db_path);
     let rollback_db = stage_path(db_path, "rollback-db")?;
     {
-        let auto_pkg: BackupPackage = serde_json::from_slice(&fs::read(&auto_path)?)?;
+        let saved = read_bounded(&auto_path, MAX_PACKAGE_BYTES)?;
+        if sha256_hex(&saved) != auto_sha {
+            anyhow::bail!("恢复前备份已变化，停止恢复");
+        }
+        let auto_pkg: BackupPackage = serde_json::from_slice(&saved)?;
         fs::write(&rollback_db, B64.decode(&auto_pkg.database_base64)?)?;
         OpenOptions::new().write(true).open(&rollback_db)?.sync_all()?;
     }
@@ -2947,6 +3006,34 @@ mod tests {
         assert!(restore_backup(&path, &pkg, &created.package_sha256, "test", Duration::from_secs(20), None).is_err());
         assert_eq!(fs::read(skills.join("a.md")).unwrap(), b"new");
         assert!(!journal_path(&path).exists());
+    }
+
+    #[test]
+    fn package_limit_and_readback_fail_closed_without_clobbering_destination() {
+        let _serial = crate::pi::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let (tmp, path, conn) = temp_db();
+        drop(conn);
+        let file = pre_upgrade_backup(&path).unwrap();
+        let bytes = read_bounded(&file, MAX_PACKAGE_BYTES).unwrap();
+        let mut pkg: BackupPackage = serde_json::from_slice(&bytes).unwrap();
+        let output = tmp.path().join("checked.json");
+        fs::write(&output, b"previous").unwrap();
+        let len = bytes.len() as u64;
+        assert!(write_package(&output, &pkg, len - 1).is_err());
+        assert_eq!(fs::read(&output).unwrap(), b"previous");
+        let sha = write_package(&output, &pkg, len).unwrap();
+        assert_eq!(sha, sha256_hex(&bytes));
+        let mut altered = bytes.clone();
+        altered[0] ^= 1;
+        fs::write(&output, &altered).unwrap();
+        assert!(verify_written(&output, len, &sha).is_err());
+        fs::write(&output, &bytes[1..]).unwrap();
+        assert!(verify_written(&output, len, &sha).is_err());
+        pkg.manifest.database_sha256.clear();
+        assert!(write_package(&output, &pkg, MAX_PACKAGE_BYTES).is_err());
+        assert_eq!(fs::read(&output).unwrap(), &bytes[1..]);
+        assert!(!fs::read_dir(tmp.path()).unwrap().flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with(".backup-")));
     }
 
     #[test]

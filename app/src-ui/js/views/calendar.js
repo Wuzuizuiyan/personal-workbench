@@ -300,12 +300,7 @@ window.App.registerView('calendar', (model, App) => {
             U.toast('这条任务已发生变化，请刷新后重试');
             return;
           }
-          if (before.due_date && dateStr>before.due_date) {
-            U.toast('开工日晚于截止日，请先调整日期');
-            TaskPanel.open(before,{edit:true});
-            return;
-          }
-          await api.scheduleTodo(before, dateStr);
+          if (await api.scheduleTodo(before, dateStr) === null) return;
           U.toast('已安排在 ' + dateStr + ' 开工', {actions:[{label:'查看',onClick:()=>TaskPanel.open(id)}]});
         } catch { /* api 已提示失败，下一次拖拽应以最新列表为准 */ }
         if (model.active()) await App.refreshCurrentView();

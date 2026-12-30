@@ -11,7 +11,7 @@ pub fn list(c: &Connection, me: &Identity) -> Api<Vec<V>> {
         c,
         "SELECT a.id,a.project_id,a.project_title,a.project_version,
         a.material_id,a.material_version,m.title AS material_title,a.actor_id,a.actor_name,
-        a.at,a.stage_json AS stage,a.tasks_json AS tasks
+        a.via,a.at,a.stage_json AS stage,a.tasks_json AS tasks
         FROM decision_actions a JOIN material_versions m
         ON a.material_id=m.material_id AND a.material_version=m.version
         WHERE ?1 IS NULL OR a.project_id=?1 ORDER BY a.rowid DESC",
@@ -23,7 +23,6 @@ pub fn list(c: &Connection, me: &Identity) -> Api<Vec<V>> {
                 row[key] = serde_json::from_str(encoded).map_err(|_| INTERNAL)?;
             }
         }
-        row["via"] = json!("member");
     }
     Ok(actions)
 }
@@ -37,9 +36,7 @@ pub fn apply(
     now: &str,
     response: &mut V,
 ) -> Api<Change> {
-    if me.agent.is_some() {
-        return Err(DENIED);
-    }
+    me.scope("manage")?;
     check_fields(
         b,
         &[
@@ -148,8 +145,8 @@ pub fn apply(
     let action = uuid();
     c.execute(
         "INSERT INTO decision_actions(id,project_id,project_title,project_version,material_id,
-        material_version,actor_id,actor_name,at,stage_json,tasks_json)
-        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        material_version,actor_id,actor_name,at,stage_json,tasks_json,via)
+        VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
         params![
             action,
             project,
@@ -161,7 +158,8 @@ pub fn apply(
             me.name,
             now,
             stage,
-            json!(tasks).to_string()
+            json!(tasks).to_string(),
+            me.via()
         ],
     )?;
     response["action_id"] = json!(action);

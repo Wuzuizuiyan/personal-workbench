@@ -1,7 +1,7 @@
 # 架构与模块边界
 
 > status: active
-> updated: 2026-12-21
+> updated: 2026-12-30
 
 
 > **0.7.1**　工作台只有主窗口 `main`。外部 AI 经独立的 `--mcp` 入口查询和维护业务。桌面保留提醒、托盘、变更同步及备份，不启动内置助理、会话窗口、模型执行队列或模型凭据服务。
@@ -55,7 +55,8 @@
 1. `network.rs` 使用 HTTPS。设备凭据放在 Windows 凭据管理器，凭据与当前数据文件路径、空间、代次、设备编号、服务器地址及信任根绑定。地址和公开证书留在同目录的设备配置文件，不在业务数据中。
 2. `sync/mod.rs` 在确认启用前完成本机完整备份及回读。`pairing.rs` 负责预览和核对内容是否改变，`reconcile.rs` 计算需要隔离的关联记录。`engine.rs` 在写事务内重算预览，确认后应用本次比对结果、启用变更捕获。空服务端的首批内容同时固定。网络传输期间不持有写事务。重试时先查回执。本机回执到达前新增的编辑保留待发。
 3. 每轮先拉取固定上界内的完整事务。按页原子提交可见数据、冲突草稿、已确认基线及连续游标。服务端检查上传所基于的版本和已读取上界，过期就返回重读提示。推送成功后再次拉取。工作台沿用本地变更通知刷新视图。
-4. `records.rs` 是双端共用的九类字段白名单。各端的 WAL 与数据库独立，旧会话及设备字段留在原端。单机恢复会断开原绑定，以免复制凭据或自动发送旧队列。详见[自托管说明](./self-hosting.md)及[数据模型](./data-model.md)。
+4. 同源历史选择先在预览副本计算，确认后才更改实际行。服务端尚未释放的历史引用保留原始基线，按原版本排入待发。两端在同一事务中先释放来源，再写主关联，提交前复查唯一性和归属。人工补认的派生关系在应用快照后写入并回读，避免本轮隔离误收任务。
+5. `records.rs` 是双端共用的九类字段白名单。各端的 WAL 与数据库独立，旧会话及设备字段留在原端。单机恢复会断开原绑定，以免复制凭据或自动发送旧队列。详见[自托管说明](./self-hosting.md)及[数据模型](./data-model.md)。
 
 ```
 main.rs
@@ -77,7 +78,7 @@ main.rs
   api.js 统一封装 invoke                     │ stdio
   │                                          │
   ▼                                          ▼
-Tauri 注册表（110 个命令）                   mcp/mod.rs（49 个工具、9 个资源）
+Tauri 注册表（116 个命令）                   mcp/mod.rs（49 个工具、9 个资源）
   │                                          │
   └──────────────────┬───────────────────────┘
                      ▼
@@ -117,12 +118,12 @@ workbench-core/src/
     mod.rs           组合读快照 with_read_snapshot、写事务 with_immediate_tx 及嵌套保存点
     relations.rs     有效归属与历史引用，统一检查删除、撤销、同步投影的关联
     model.rs         共享业务 DTO 与序列化字段
-    boards.rs        板块 CRUD / 归档 / 排序 / 进度（manual 优先，否则完成率）
+    boards.rs        板块事务写入 / 快照冲突检查 / 归档 / 排序 / 进度（manual 优先，否则完成率）
     todos.rs         待办读写入口、状态与排期校验、保留旧指派字段
     todos/query.rs   日期列表、区间查询、未排期列表与计数、提醒用的到期查询
     todos/ordering.rs 看板按可见位置校验并重排，改备注不触发位置冲突
     todos/focus.rs   工作接续查询，分别提供当天排期、截止窗口和进行中任务
-    quick_notes.rs   随手记 CRUD / 按日期 / 关键词·板块·区间检索（LIKE 转义 + LIMIT）
+    quick_notes.rs   随手记 CRUD / 按日期 / 关键词·板块·区间检索与时间游标续读
     decisions.rs     待决定三态状态机 / 随手记转化 / resolve 生成 backlog（继承 project）/ 来源类别（V7）/ 可组合事务（V8）
     milestones.rs    里程碑 CRUD / 达成
     report.rs        A 层聚合（唯一定义）+ B 层只追加 + get_day + list_completions
@@ -142,10 +143,12 @@ workbench-mcp/src/
 
 ```
 main.rs            六种运行模式分发，`--isolation-probe` 不打开数据库
-lib.rs             GUI 入口、110 个命令、窗口恢复与托盘、滚动备份、修订号监听、提醒
-commands.rs        73 个业务命令、1 个多端同步命令
+lib.rs             GUI 入口、116 个命令、窗口恢复与托盘、滚动备份、修订号监听、提醒
+commands.rs        83 个命令（业务与设置 76、版本更新 5、多端同步 1、团队 1）
+commands/workspace.rs  6 个工作空间、插件与执行记录命令
 commands/materials.rs  11 个项目资料命令，批量读取目录、链接与其他设备路径标识
-desktop.rs         主窗口身份与来源校验、get_change_revision 命令
+commands/reselect.rs   1 个命令，可信主窗口原生文件重选和一次性确认，复用项目资料的写入守卫
+desktop.rs         2 个命令，get_change_revision 与 review_mcp_action，校验主窗口身份和来源
 skill_commands.rs  8 个 Skill 相关命令
 backup.rs          完整备份/恢复：一致快照、JSON 包、恢复 journal/回滚、升级前备份、预览
 backup_commands.rs 5 个完整备份/恢复 GUI 命令（仅可信 main 窗口；异步/后台）
@@ -174,6 +177,7 @@ sync/
   mod.rs           启用前备份、确认与解绑、后台同步协调
   network.rs       网络传输、信任配置与设备凭据
   pairing.rs       桌面端预览、内容核对与变更清单
+  recovery.rs      历史来源核对、选择主关联、显式补认行动及回读
   reconcile.rs     首次核对与增量回放共用的冲突和依赖分析
   engine.rs        发送批次、接收事务、草稿与冲突处理
   file_origin.rs   文件路径在接收、回退与选择草稿时的来源标记
@@ -242,7 +246,7 @@ mcp/
    - 主窗移动和调整大小只更新内存缓存。最小化时读 `ui.minimize_to_tray`，缺省隐藏，设为关闭时留在任务栏。退出钩子保存窗口几何。
    - 主程序每秒检查一次修订号。变化时发送 `workbench:changed`，前端也会轮询 `get_change_revision`，按需刷新并保护草稿。
    - `reminder::scheduler::start` 启动到期提醒与报告导出。不会启动模型调度或恢复旧模型任务。
-5. `generate_handler!` 注册 110 个命令（普通业务 84、工作空间 3、插件权限与操作 6、多端同步 1、团队 1、变更修订号与本机确认 2、Skill 审校 8、完整备份与恢复 5），调用 `build().run()`。
+5. `generate_handler!` 注册 116 个命令（分组见[命令参考](./commands-api.md)），调用 `build().run()`。
    - 启动初始化（迁移 / 初始化标记 / 插件种子 / 导出根）统一消费 `db::data_root()`；测试用 `WORKBENCH_DATA_DIR` 在首启前整体隔离。
 
 ### 托盘（`tray.rs`）
@@ -258,7 +262,8 @@ mcp/
 ### 完整备份 / 启动恢复接线（2026-10-21）
 
 - `db::open_initialized` 先 `backup::recover_pending_restore`：存在未完成 restore journal 时先回滚；失败直接拒绝打开，不继续迁移。
-- 随后用 `connect(path)` 的 shared guard 块探测 `user_version`，块结束即 drop；**不持 guard 跨备份生命周期**。
+- 连接时先设 SQLite 等待时间，再启用 WAL。探测版本后需要升级才释放共享访问锁并成包。首次建库并发执行迁移时，在立即事务内复核版本。SQLite 忙或锁定时有限重试连接、初始化及事务开始操作。首次连接探测与初始化还会重试短暂的只读错误。业务回调、提交和维护操作不会重放。
+- 普通完整包、JSON 包、升级前与恢复前完整包共用流式写入。对编码后 JSON 执行 1 GiB 上限，临时包落盘后核对长度及 SHA-256，校验内嵌数据库和文件清单，通过后原子替换并回读目标。失败阻止后续升级或恢复。
 - 仅当 `0 < current < LATEST_VERSION` 时，在任何 migration 前调用 `backup::pre_upgrade_backup`；失败阻止升级。新空库（0）与当前版本不生成升级前包，当前版本重开不重复备份。
 - 完整备份、恢复、全量 JSON 共用 `db/maintenance` 的空闲等待与跨进程写入门。恢复 journal 未清理时拒绝普通维护。当前桌面窗口校验和变更监听均独立于已退役的助理宿主，备份仍兼容历史会话文件。
 - 恢复期间任何普通 `connect` 先被 access 门阻断，不创建/改 PRAGMA 新库；新库首次打开仍走原有初始化重试。
@@ -294,8 +299,19 @@ mcp/
 </details>
 
 
+### 桌面更新（`updater.rs`）
+
+提醒循环只用当轮连接读取开关和上次检查时间。默认开启，距上次尝试满 24 小时才提交短时异步任务，手动检查共用互斥锁。不新增线程或常驻 HTTP 客户端，网络等待期间释放数据库连接。失败也记录检查时间。前端启动和打开设置时只读本机状态，调度器首轮按相同条件判断是否联网。设置键见[数据模型](data-model.md#27-settings--设置键值)。
+
+- 原生端匿名请求 `https://api.github.com/repos/Wuzuizuiyan/personal-workbench/releases?per_page=20`，不发送本机插件列表、个人同步或团队凭据。按本机审批指纹取得已启用插件，忽略草稿和预发布。桌面仅认 `vX.Y.Z`，插件分别认 `workflow-v`、`retrospective-v`、`library-v` 加三段数字。按数值选择包含对应平台包或同名同版 ZIP 和 `SHA256SUMS.txt` 的最高新版。
+- 缓存与源、平台、桌面和已启用插件版本对应。匹配时带 `If-None-Match`，304 不读正文。检查结果与时间、ETag 同事务保存，发出 `workbench:updates`。检查不下载附件。
+- 确认后重新核对来源、同一标签路径、重定向域名和单段文件名。先取清单，再流式写入系统下载目录中的独立子目录，校验通过才将 `.part` 原子改名。Windows 启动安装器，Linux 请求打开目录，插件保留 ZIP，审批仍由本人完成。校验值来自同一 Release，不能独立证明发布者身份。
+- 仅测试或调试构建接受 `WORKBENCH_UPDATE_API_BASE=http://127.0.0.1:端口`，自动追加上述 API 路径与查询参数。模拟附件和跳转均须同源，文件只写系统临时目录下的 `workbench-update-test`，不启动程序。正式构建忽略此变量。
+
 ### 提醒调度（`reminder/scheduler.rs`）
-- `tokio::time::interval(60s)`，启动即检查一次；取数 = **due_date ≤ 今天且未完成**：旧逾期项当天首见即提醒一次，当日到期项 `overdue_hour`（settings，默认 21）后发逾期提醒；`reminder_log` 去重；每日 23:50–23:59 兜底导出当日链路。
+- 启动时立即检查，此后每 60 秒检查一次。只查询截止日不晚于今天的未完成任务。今天到期的任务先发到期提醒，到 `overdue_hour`（默认 21 时）后再发逾期提醒。更早到期的任务在当天首次检查时发逾期提醒。每日 23:50–23:59 兜底导出当日链路。
+- 每轮在 `tokio::task::spawn_blocking` 中串行处理，调度器等待整轮结束，跳过错过的周期。提醒直接调用 `notify_rust::Notification::show`，等待 Windows WinRT 或 Linux D-Bus 返回。Tauri 通知插件的桌面 `show` 只表示已安排后台任务，不能据此登记发送成功。
+- 平台发送接口返回成功后，才按任务、日期和提醒类型写入 `reminder_log` 去重。成功表示平台接受请求，不保证用户看到通知。发送失败记日志且不写回执，下轮复查。查询或写回失败也记日志。写回遇锁只重试插入，若最终未能写入，后续轮次可能再次发送。
 
 ---
 
@@ -310,7 +326,7 @@ mcp/
 3. **单二进制双模式 + 短连接 + WAL + busy_timeout=5000**：GUI 与 MCP 进程并发读写安全。
 4. **零构建链前端 + CSP**：`script-src 'self'`，无内联脚本、无 emoji 图标（见 [`frontend.md`](./frontend.md)）。
 5. **软删除与历史归属**　UUID 标识记录。同步使用已确认版本和协议投影，界面写入按操作核对原始字段或快照，不能仅靠秒级 `updated_at` 识别并发修改。上级删除不自动删除子项。保留历史关系时还要验证对端存在可供外键引用的行。
-6. **视图与写入**　界面提供即时反馈。需要保护数据的前置条件在写事务中复核。桌面独有的交互限制由相应命令执行，例如归档项目下的资料编辑。两端一致的状态、归属和报告规则放在领域层。文件导出在提交后执行。
+6. **视图与写入**　界面提供即时反馈。需要保护数据的前置条件在写事务中复核。桌面独有的交互限制由相应命令执行。归档项目资料的只读检查在共享写事务中执行，撤销误删和同步回放保留。两端一致的状态、归属和报告规则放在领域层。文件导出在提交后执行。
 
 ---
 
@@ -323,8 +339,8 @@ mcp/
   → invoke('complete_todo') → commands.rs::complete_todo
       → todos::transition_checked → transition（事务内比较快照并写入目标）
       → 有实际变更时传递 ReportChange::Todo { before, after }
-          → markdown::refresh 计算日期并按周期类型、周期键去重
-              → export_period(DAY/WEEK/MONTH/QUARTER/YEAR)
+          → markdown::refresh 收集五种周期和受影响的后继，按类型与周期键去重
+              → managed::write 校验文件并调用共享渲染器
                   → 文档/个人工作台/reports/{daily,weekly,monthly,quarterly,yearly}/…
   ← Ok({ task, applied }) → 前端刷新，以实际记录为准
 ```
@@ -334,9 +350,11 @@ mcp/
 - **改期场景**同时导出变更前后 `start_date` / `due_date` / `done_at` 日期 + `today`（R7 起统一 `todos::export_dates(before, after)`，GUI / MCP 共用；避免旧周期报告文件过期）。
 - **勾选 / 完成撤销 / 删除 / 恢复场景**同样走上述集合：删除用 before（after 为空），恢复用 after，完成撤销同时覆盖旧/新 `done_at` 日。
 - 桌面与本机 MCP 在提交后复用当前连接执行 `markdown::refresh`。任务变更取前后两份记录，里程碑按达成日期处理删除和恢复。写入日报分节刷新五类报告，其余分节只刷新自身。单文件失败不阻断其他周期，桌面记入 `workbench.log`，本机 MCP 记入 stderr。服务端不写本机派生文件。手动 `export_today` 仍只导出日、周、月。
-- 每份报告的环比只查询上一周期的完成数和分母，不读取上一期的分布和附录。同一任务的开工日、截止日、完成日命中同一周期时，分母只计一次。
+- 历史任务变动还刷新下一期已有的周、月、季、年报。用周期末日的次日定位后继，不创建未来报告。例行刷新今天不补建缺失的后继。每份报告的环比只查询上一周期的完成数和分母，不读取上一期的分布和附录。同一任务的开工日、截止日、完成日命中同一周期时，分母只计一次。
 
 ---
+
+报告生成时在导出根的 `.workbench-reports/` 保存按类型和周期区分的 SHA-256。桌面与本机 MCP 互斥写出，替换已有报告前校验原始字节。没有生成记录、手改、校验失败或文件来源不明均保留，显式导出提示。旧版报告不会按标题自动认领。
 
 ## 7. 前端视图层（概述）
 

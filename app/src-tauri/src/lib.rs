@@ -25,6 +25,7 @@ pub mod sync;
 mod team;
 pub use team::run_stdio as team_stdio;
 pub mod tray;
+mod updater;
 
 use commands::AppState;
 use tauri::Manager;
@@ -200,6 +201,7 @@ pub fn run() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(team::Client::system(&db_path))
+        .manage(commands::reselect::Selection::default())
         .manage(AppState {
             db_path: db_path.clone(),
         })
@@ -306,6 +308,7 @@ pub fn run() {
             commands::list_boards_progress,
             commands::list_board_open_counts,
             commands::create_board,
+            // 已有板块的编辑和排序要求传入界面所见快照。
             commands::update_board,
             commands::archive_board,
             commands::delete_board,
@@ -318,6 +321,7 @@ pub fn run() {
             commands::list_calendar_todos,
             commands::list_todos_range,
             commands::list_todos_page,
+            // 新建、编辑、排期都在共享领域层复核逾期确认。
             commands::create_todo,
             commands::update_todo,
             commands::set_todo_status,
@@ -334,7 +338,7 @@ pub fn run() {
             commands::update_quick_note,
             commands::delete_quick_note,
             commands::restore_quick_note,
-            commands::search_notes,
+            commands::search_notes, // 兼容按 ID 回查及可选游标页
             commands::list_decisions,
             commands::list_decisions_page,
             commands::create_decision,
@@ -364,6 +368,11 @@ pub fn run() {
             backup_commands::restore_full_backup,
             backup_commands::backup_progress,
             backup_commands::cancel_backup_wait,
+            commands::get_update_status,
+            commands::set_update_auto_check,
+            commands::check_for_updates,
+            commands::download_desktop_update,
+            commands::download_plugin_update,
             commands::get_setting,
             commands::set_setting,
             commands::get_export_dir,
@@ -389,6 +398,7 @@ pub fn run() {
             commands::materials::delete_link,
             commands::materials::restore_link,
             commands::materials::open_link,
+            commands::reselect::reselect_link_file,
             commands::list_plugins,
             commands::read_plugin_entry,
             commands::plugin_settings,

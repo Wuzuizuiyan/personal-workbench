@@ -703,7 +703,14 @@ pub fn apply_through(conn: &Connection, target: u32) -> anyhow::Result<()> {
         if version > target || current >= version {
             continue;
         }
-        let tx = conn.unchecked_transaction()?;
+        // GUI 与 MCP 同时首次打开时，等待写锁期间另一端可能已经应用该版本。
+        let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+        let actual: u32 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        anyhow::ensure!(actual <= LATEST_VERSION, "数据库版本较新，请更新工作台");
+        if actual >= version {
+            tx.commit()?;
+            continue;
+        }
         if version == 12 {
             install_decision_source_guard(&tx)?;
         } else {

@@ -352,3 +352,24 @@ fn upgrade_only_carries_over_live_local_provenance() {
     )
     .is_err());
 }
+
+#[test]
+fn manual_legacy_link_never_replaces_an_action_or_crosses_a_project() {
+    let c = db::test_conn();
+    c.execute_batch("INSERT INTO decisions(id,title,status,created_date,created_at,updated_at)
+        VALUES('one','Q','decided','d','t','t'),('two','Q','decided','d','t','t'),
+              ('closed','Q','dropped','d','t','t');
+        INSERT INTO todos(id,title,created_at,updated_at) VALUES('a','T','t','t'),('b','T','t','t');").unwrap();
+    let other = projects::create(&db::context(&c), "其他", "#123456", None).unwrap();
+    c.execute("UPDATE todos SET project_id=?1 WHERE id='b'", [other.id])
+        .unwrap();
+    assert!(link_legacy_action(&c, "one", "b", "t").is_err());
+    assert!(link_legacy_action(&c, "closed", "a", "t").is_err());
+    assert!(link_legacy_action(&c, "one", "missing", "t").is_err());
+    link_legacy_action(&c, "one", "a", "t").unwrap();
+    assert!(link_legacy_action(&c, "two", "a", "t").is_err());
+    assert!(link_legacy_action(&c, "one", "a", "t").is_err());
+    assert_eq!(get(&c, "one").unwrap().followup_revision, 1);
+    assert_eq!(spawned_task(&c, "one").unwrap().as_deref(), Some("a"));
+    assert!(get(&c, "two").unwrap().followup.is_none());
+}

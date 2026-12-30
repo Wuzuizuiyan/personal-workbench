@@ -15,6 +15,12 @@ try {
   assert.equal(new Set([alice,bob,carol].map(u=>u.member_id)).size,3);
   assert.equal(new Set([alice,bob,carol].map(u=>u.team_id)).size,1);
   const snapshot=(client,s)=>client.call({action:'snapshot',epoch:s.epoch});
+  assert.equal(alice.expires_at,'9999-12-31T00:00:00.000Z');
+  const logins=t.forum.stats.authorize;
+  await a.call({restart:true});
+  assert.deepEqual(await a.call({action:'status'}),alice);
+  assert.equal((await snapshot(a,alice)).me.id,alice.member_id);
+  assert.equal(t.forum.stats.authorize,logins,'重启后不应重新发起论坛登录');
   const act=(client,s,change)=>client.call({action:'change',epoch:s.epoch,change:{request_id:randomUUID(),...change}});
   const {project_id}=await act(a,alice,{op:'project_create',title:'小版本试用',goal:'新成员能独立首次启动',stage:'试制',exit_criteria:'拿到首次启动反馈'});
   assert.ok((await snapshot(c,carol)).projects.some(p=>p.id===project_id));

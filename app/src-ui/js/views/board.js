@@ -144,7 +144,7 @@ window.App.registerView('board', (model, App) => {
         U.toast('请输入 0–100 的整数');
         return;
       }
-      await write('progress:' + b.id, () => api.setBoardManualProgress(b.id, pct));
+      await write('progress:' + b.id, () => api.setBoardManualProgress(b, pct));
     };
   }
 
@@ -480,7 +480,7 @@ window.App.registerView('board', (model, App) => {
         });
         if (!date) return;
         await write(t.id, async () => {
-          await api.scheduleTodo(t, date);
+          if (await api.scheduleTodo(t, date) === null) return;
           U.toast(`开工日已改为 ${date}`);
         }, { refreshOnError: true });
       };

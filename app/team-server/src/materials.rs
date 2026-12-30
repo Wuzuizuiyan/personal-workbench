@@ -226,12 +226,12 @@ pub fn publish(c: &Connection, me: &Identity, b: &V, now: &str, response: &mut V
     } else {
         let n = version(c, me, &id(b, "material_id")?, None)?;
         if n["author_id"] != me.id {
-            let owner: bool = me.agent.is_none()
-                && c.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND owner_id=?2)",
-                    params![id(&n, "project_id")?, me.id],
-                    |r| r.get(0),
-                )?;
+            me.scope("manage")?;
+            let owner: bool = c.query_row(
+                "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1 AND owner_id=?2)",
+                params![id(&n, "project_id")?, me.id],
+                |r| r.get(0),
+            )?;
             if !owner {
                 return Err(DENIED);
             }

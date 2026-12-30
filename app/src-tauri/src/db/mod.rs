@@ -97,8 +97,8 @@ pub(crate) fn raw_connect(path: &std::path::Path) -> anyhow::Result<Connection> 
     }
     let conn = Connection::open(path)?;
     conn.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA busy_timeout=5000;
+        "PRAGMA busy_timeout=5000;
+         PRAGMA journal_mode=WAL;
          PRAGMA foreign_keys=ON;
          PRAGMA synchronous=FULL;",
     )?;
@@ -116,47 +116,57 @@ pub fn connect(path: &std::path::Path) -> anyhow::Result<GuardedConnection> {
     })
 }
 
+// 首次建库并发切换 WAL 时会短暂报 READONLY。普通业务写入不重试只读错误。
+fn retry_initialization<T>(mut open: impl FnMut() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked, ReadOnly};
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    for _ in 1..20 {
+        let error = match open() {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let code = error
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(|e| e.sqlite_error_code());
+        if !matches!(code, Some(DatabaseBusy | DatabaseLocked | ReadOnly))
+            || start.elapsed() >= Duration::from_secs(2)
+        {
+            return Err(error);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    open()
+}
+
 /// 打开连接并确保迁移与默认种子完成（GUI / MCP / CLI 共用入口）。
 /// 多进程同时首次初始化同一新库时存在竞态（WAL 日志模式切换期的写锁），
 /// 对初始化步骤做有限重试（WAL 并发读写本身由 busy_timeout 兜底）。
 pub fn open_initialized(path: &std::path::Path) -> anyhow::Result<GuardedConnection> {
-    const ATTEMPTS: u32 = 20;
-
-    // 恢复 journal 必须先于任何普通 shared 连接/迁移处理；失败不得绕过继续打开。
+    // 恢复和成包是有副作用的维护动作，不进入重试闭包。
     crate::backup::recover_pending_restore(path)?;
-
-    let mut last_err = None;
-    let mut pre_upgrade_done = false;
-    for attempt in 0..ATTEMPTS {
-        // 版本探测走普通 shared 连接；块结束即 drop guard，随后 pre_upgrade_backup 再取维护锁。
-        let current: u32 = {
-            let probe = connect(path)?;
-            probe.pragma_query_value(None, "user_version", |r| r.get(0))?
+    let (probe, current) = retry_initialization(|| {
+        let probe = connect(path)?;
+        let current: u32 = probe.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        Ok((probe, current))
+    })?;
+    let mut initial = if current > 0 && current < migrate::LATEST_VERSION {
+        drop(probe);
+        crate::backup::pre_upgrade_backup(path)?;
+        None
+    } else {
+        Some(probe)
+    };
+    retry_initialization(|| {
+        let conn = match initial.take() {
+            Some(conn) => conn,
+            None => connect(path)?,
         };
-        // 只对已存在旧 schema 做升级前完整备份；新空库（0）与当前版本不生成无用包。
-        if current > 0 && current < migrate::LATEST_VERSION && !pre_upgrade_done {
-            crate::backup::pre_upgrade_backup(path)?;
-            pre_upgrade_done = true;
-        }
-
-        let gate = access::shared(path)?;
-        let conn = raw_connect(path)?;
-        match migrate::run(&conn).and_then(|_| seed::ensure_default_boards(&conn)) {
-            Ok(()) => {
-                return Ok(GuardedConnection {
-                    conn,
-                    _gate: Some(gate),
-                })
-            }
-            Err(e) => {
-                last_err = Some(e);
-                if attempt + 1 < ATTEMPTS {
-                    std::thread::sleep(std::time::Duration::from_millis(100));
-                }
-            }
-        }
-    }
-    Err(last_err.unwrap())
+        migrate::run(&conn)?;
+        seed::ensure_default_boards(&conn)?;
+        Ok(conn)
+    })
 }
 
 pub use workbench_core::db::{migrate, new_id, normalize_timestamp};
@@ -323,6 +333,48 @@ mod tests {
             .collect();
         out.sort();
         out
+    }
+
+    #[test]
+    fn initialization_retries_transient_readonly_but_propagates_other_errors() {
+        let mut attempts = 0;
+        let result = retry_initialization(|| {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(rusqlite::Error::SqliteFailure(
+                    rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+                    None,
+                ).into());
+            }
+            Ok(42)
+        });
+        assert_eq!((attempts, result.unwrap()), (2, 42));
+        let failure: anyhow::Result<()> = retry_initialization(|| {
+            attempts += 1;
+            anyhow::bail!("迁移内容有误")
+        });
+        assert!(failure.is_err());
+        assert_eq!(attempts, 3);
+    }
+
+    #[test]
+    fn concurrent_first_open_and_board_creation_keep_both_positions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("new.db");
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for name in ["A", "B"] {
+                let (path, start) = (&path, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    let conn = open_initialized(path).unwrap();
+                    crate::domain::boards::create(&conn.context(), name, "#123456").unwrap();
+                });
+            }
+        });
+        let conn = connect(&path).unwrap();
+        let rows = crate::domain::boards::list(&conn, true).unwrap();
+        assert_eq!(rows.iter().map(|b| b.sort_order).collect::<Vec<_>>(), vec![0, 1]);
     }
 
     #[test]

@@ -2,23 +2,42 @@
 //! titles, file names or other business content.
 use super::super::records::*;
 use super::reconcile::{pairing_plan, Plan};
-use super::{fingerprint, same_content, Snapshot};
+use super::{fingerprint, recovery, same_content, Snapshot};
 use anyhow::{ensure, Result};
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(test)]
 pub fn preview(c: &Connection, b: &Binding, snap: &Snapshot) -> Result<Value> {
     pairing_preview(c, b, snap, false)
 }
 
+#[cfg(test)]
 pub fn pairing_preview(
     c: &Connection,
     b: &Binding,
     snap: &Snapshot,
     details: bool,
 ) -> Result<Value> {
-    Ok(compare(c, b, snap, details)?.result)
+    preview_request(c, b, snap, &json!({"details":details}))
+}
+
+pub fn preview_request(
+    c: &Connection,
+    b: &Binding,
+    snap: &Snapshot,
+    request: &Value,
+) -> Result<Value> {
+    match compare(c, b, snap, request)? {
+        Review::Sources(groups) => Ok(groups),
+        Review::Ready(comparison) => Ok(comparison.result),
+    }
+}
+
+pub(super) enum Review {
+    Sources(Value),
+    Ready(Comparison),
 }
 
 /// The write transaction rechecks the proof, then applies precisely the
@@ -27,6 +46,9 @@ pub(super) struct Comparison {
     pub result: Value,
     pub local: Vec<Record>,
     pub plan: Plan,
+    pub source_changes: Vec<usize>,
+    pub incoming: Vec<Record>,
+    pub actions: recovery::Choices,
 }
 
 fn local_rows(c: &Connection, remote: &[Record]) -> Result<Vec<Record>> {
@@ -59,12 +81,7 @@ fn local_rows(c: &Connection, remote: &[Record]) -> Result<Vec<Record>> {
     Ok(local)
 }
 
-pub(super) fn compare(
-    c: &Connection,
-    b: &Binding,
-    snap: &Snapshot,
-    details: bool,
-) -> Result<Comparison> {
+fn check_snapshot(b: &Binding, snap: &Snapshot) -> Result<()> {
     ensure!(
         snap.space.epoch == b.epoch && snap.space.workspace == b.workspace && b.phase == "preview",
         "配对信息已变化"
@@ -77,8 +94,41 @@ pub(super) fn compare(
         snap.space.phase != "empty" || (snap.rows.is_empty() && snap.space.cursor == 0),
         "服务端初始化状态异常"
     );
-    validate_batch(&snap.rows)?;
-    let local = local_rows(c, &snap.rows)?;
+    validate_batch(&snap.rows)
+}
+
+pub(super) fn compare(
+    c: &Connection,
+    b: &Binding,
+    snap: &Snapshot,
+    request: &Value,
+) -> Result<Review> {
+    check_snapshot(b, snap)?;
+    let details = request["details"] == true;
+    let mut local = local_rows(c, &snap.rows)?;
+    let original = fingerprint(&(b, &local, snap))?;
+    let primary = recovery::choices(request, "primary")?;
+    let actions = recovery::choices(request, "actions")?;
+    let mut incoming_rows = snap.rows.clone();
+    let groups = recovery::sources(&local, &incoming_rows)?;
+    if groups != json!({}) {
+        if details && request.get("primary").is_none() {
+            return Ok(Review::Sources(
+                json!({"sources":groups,"source_token":original}),
+            ));
+        }
+        ensure!(
+            request["source_token"] == original,
+            "历史来源需要在桌面重新核对"
+        );
+        validate_owners(c)?;
+    } else {
+        validate_links(c)?;
+    }
+    recovery::check_choices(&groups, &primary)?;
+    let source_changes = recovery::stage_sources(&mut local, &primary)?;
+    recovery::stage_sources(&mut incoming_rows, &primary)?;
+    let remote_rows = &incoming_rows;
     let invalid = local
         .iter()
         .filter_map(|r| r.validate().err().map(|e| format!("{} · {e}", r.kind)))
@@ -90,11 +140,11 @@ pub(super) fn compare(
         invalid.first().map(String::as_str).unwrap_or("")
     );
     validate_batch(&local)?;
-    validate_links(c)?;
-    let plan = pairing_plan(c, &local, &snap.rows)?;
+    let plan = pairing_plan(c, &local, remote_rows)?;
+    let candidates = recovery::Candidates::build(c, &local, remote_rows, &plan)?;
+    candidates.validate(&actions)?;
     let held: BTreeSet<_> = plan.children.values().map(String::as_str).collect();
-    let remote = snap
-        .rows
+    let remote = remote_rows
         .iter()
         .map(|r| {
             ensure!(r.rev > 0 && r.rev <= snap.space.cursor, "快照版本错误");
@@ -136,7 +186,7 @@ pub(super) fn compare(
             list.add(direction, r);
         }
     }
-    for r in &snap.rows {
+    for r in remote_rows {
         if !local_keys.contains(&r.key()?) {
             incoming += 1;
             if details {
@@ -146,19 +196,27 @@ pub(super) fn compare(
     }
     // Include provenance in the proof, even when the business rows match.
     let mut result = json!({
-        "preview":fingerprint(&(&local, snap, &plan.children, plan.uncertain_origin))?,
+        "preview":fingerprint(&(&original,&primary,&plan.children,plan.uncertain_origin,&candidates))?,
         "local":summary(&local), "remote":summary(&snap.rows),
         "same":same, "conflicts":conflicts, "incoming":incoming, "outgoing":outgoing,
         "held":held.len(), "private":plan.private.len(), "initial":snap.space.phase=="empty"
     });
     if details {
-        list.attach(&local, &snap.rows, &mut result);
+        list.attach(&local, remote_rows, &mut result);
+        result["candidates"] = json!(candidates);
+        if !primary.is_empty() {
+            result["primary"] = json!(primary);
+            result["source_token"] = json!(original);
+        }
     }
-    Ok(Comparison {
+    Ok(Review::Ready(Comparison {
         result,
         local,
         plan,
-    })
+        source_changes,
+        incoming: incoming_rows,
+        actions,
+    }))
 }
 
 enum Direction {

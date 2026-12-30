@@ -295,7 +295,7 @@ window.App.registerView('pano', (model, App) => {
           if (reset.disabled) return;
           reset.disabled = true;
           try {
-            await api.setBoardManualProgress(b.id, null);
+            await api.setBoardManualProgress(b, null);
             if (!model.active()) return;
             await App.refreshCurrentView();
             if (model.active() && document.activeElement === document.body) {

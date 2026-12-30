@@ -1,11 +1,11 @@
 # 前端（零构建链）参考
 
 > status: active
-> updated: 2026-12-21
+> updated: 2026-12-30
 
 > `src-ui/` 是 Tauri 的 `frontendDist`。原生 HTML、CSS 和 JS 由一个主窗口 `index.html` 加载。
 > 0.7.0 沿用待处理优先的布局。主导航为「待决定」和「团队」提供独立入口，内置助理、会话窗口、模型设置和执行审批已退役。
-> `api.js` 提供 110 个封装，对应 [110 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [49 个 MCP 工具和 9 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
+> `api.js` 提供 116 个封装，对应 [116 个 Tauri 命令](./commands-api.md)。外部 AI 通过 [49 个 MCP 工具和 9 个资源](./mcp-api.md) 访问业务数据，桌面端按变更版本刷新。
 > 启动和跨进程数据流见[架构](./architecture.md)。
 
 ---
@@ -18,11 +18,21 @@
 
 插件页在本机授权说明内按需查询该提供方最近一次登记的执行。任务和项目的执行记录展示提供者、方法版本、授权和最近依据。界面无法观察外部客户端尚未上报的调用。刷新插件或撤销授权时丢弃旧的内嵌页面，避免旧内容或迟到响应复用新页面的上下文。
 
+### 版本与更新
+
+`js/views/settings.js` 启动时订阅 `workbench:updates` 并读取本机状态。侧栏设置入口、设置页「版本与更新」标签用红点和可访问名称提示新版。无前端定时器。进入分组时刷新本机版本、已启用插件、上次检查时间和自动检查开关。立即检查可在关闭自动检查后使用。
+
+桌面和插件分开列出版本变化和发布说明。外部文字只写入 `textContent`。确认对话框显示文件名、校验方式及平台动作，取消不调用下载命令。结果区显示可复制的保存路径或错误。Linux 提供安装命令，插件包须本人导入并审批。见[命令参考](commands-api.md#320-版本与更新5)。
+
 ### 数据与同步
 
 `js/sync.js` 与 `css/sync.css` 使用设置页的独立分区。未配对只查询本机状态，不显示顶栏按钮。配对信息使用密码框，离开分区或提交后清空，不参与草稿保存。预览确认、解除绑定和冲突处理均需显式操作。差异和路径用纯文本展示。同步状态、后台失败和待处理数由独立顶栏按钮进入，原跨进程刷新提示仍单独存在。后台查询不能重建正在填写的表单。
 
-同步冲突的手动合并文字仅保存在当前窗口。以记录类型、记录编号、版本令牌和字段定位输入。处理其他记录后，同一版本恢复原输入，版本已变时单独展示旧稿，需人工核对再填写。已解决的记录、切换工作区或关闭窗口会清除对应输入。
+配对核对先列出两端的同源历史，不预选主决定。取消不落库。预览中按同一项目核对旧行动的决定、任务、编号和备注，加入关联后还需确认同步。随手记有多条决定时，各视图提示核对，不能按返回顺序打开其中一条。
+
+手动合并文字随输入写入本机 WebView 的 localStorage。键以工作区摘要、记录类型和 ID 隔离，内容按版本令牌和字段区分，保留明确输入的空串。重启或切回后仅同版本自动恢复；旧版本只供查看、复制和清空。清空合并文字会恢复表单原值，采用任一解决方式成功后移除该记录的所有版本。切换工作区只撤下当前显示。存储不可用时提示先复制，未提交文字不随业务上传。
+
+旧冲突草稿里的文件地址缺少本机来源证明时仅显示文字。采用后从项目资料的「重新选择本机文件」打开原生选择框。确认对话框显示新地址，取消保持只读。确认成功后才恢复打开入口，归档项目只读。
 
 ## 1. 原则与约束
 
@@ -60,7 +70,7 @@ src-ui/
 └─ js/
    ├─ util.js          window.U：日期/ISO 周/周期键/转义/toast/DOM 查询 + collapsible/clamp
    ├─ icons.js         window.ICO 公共 SVG 图标字典
-   ├─ api.js           window.api 统一封装 110 个 Tauri 命令
+   ├─ api.js           window.api 统一封装 116 个 Tauri 命令
    ├─ dialog.js        window.Dialog：应用内对话框（form/confirm/prompt；支持 textarea / hint / onReady）
    ├─ revision.js      版本跟踪，独立于 DOM 和 Tauri
    ├─ workspace.js     路由快照、页面模型、请求有效性
@@ -134,7 +144,7 @@ util.js → icons.js → api.js → dialog.js → revision.js
 | 视图 | 文件 | 职责 | 主要调用命令 |
 |---|---|---|---|
 | **全景** | `views/pano.js` | 先处理逾期和今天截止的任务，再显示待决定与近期截止。接续区按最近更新的进行中任务展示进展。今日任务按开工日归属，无开工日时才取截止日。下方可在近期安排、工作历程间切换 | `get_work_focus`、`get_pano_summary`、`get_upcoming`、`get_event_stream`、`get_pano_gantt`、`get_pano_macro` |
-| **团队** | `team.js`、`team-decisions.js`、`team-materials.js`、`views/team.js` | 负责人从关键决定预览并落实具体调整，各成员可查每版依据。以团队项目查看阶段与条件、协助需求、可提前认领和当前可做的事。`TeamDesk` 管理桌面会话快照。切换成员关闭旧对话框，撤权清除视图。入口与个人同步独立，参见[接口](team-api.md) | `workspace_team` |
+| **团队** | `team.js`、`team-decisions.js`、`team-materials.js`、`team-overview.js`、`team-planning.js`、`views/team.js` | 负责人从关键决定预览并落实具体调整，各成员可查每版依据。以团队项目查看阶段与条件、协助需求、可提前认领和当前可做的事。`TeamDesk` 管理桌面会话快照。切换成员关闭旧对话框，撤权清除视图。入口与个人同步独立，参见[接口](team-api.md) | `workspace_team` |
 | **日历** | `views/calendar.js` | 按可见 42 格取数，区分开工和跨日截止。支持拖拽排期、未排期列表、从日期和周序号进入日视图或报告 | `list_calendar_todos`、`list_calendar_note_dates`、`get_backlog_count`、`schedule_todo` |
 | **日视图** | `views/day.js` | 日程、跨日提醒、随手记、日报和导出。重名任务显示项目或短编号。完成时间独立于开工日 | `get_day_bundle`、`get_work_focus`、`complete_todo`、`list_report_completions` |
 | **报告** | `views/report.js` | 周、月、季、年切换。导出与追加绑定当前已显示的周期。按实际完成时间列明任务，保留原任务的入口 | `get_report`、`list_report_completions`、`append_report_section`、`export_report` |
@@ -142,10 +152,14 @@ util.js → icons.js → api.js → dialog.js → revision.js
 | **看板** | `views/board.js` | 查看任务、里程碑和板块进度。拖动任务只变更业务状态，历史指派不会触发执行 | `list_todos_range`、`list_milestones`、`list_boards_progress`、`set_board_manual_progress` |
 | **项目** | `views/project.js` | 概览活跃与归档项目，详情查看任务、待决定、随手记与资料。归档内容可回查，概览和详情分别只请求一次资料 | `list_projects`、`list_todos_range`、`list_decisions`、`search_notes`、`get_project_materials` |
 | **待决定** | `views/decisions.js` | 列表与详情联动。默认看待决定，可切到已决定、已放弃或全部，按项目、板块和关键词筛选 | `list_decisions`、`list_decisions_page`、`create_decision`、`resolve_decision`、`drop_decision` |
-| **设置** | `views/settings.js` | 分组导航管理偏好、板块、技能、备份恢复和迁移记录。保留技能审阅和恢复预览两个独立确认流程 | `get_setting`、`set_setting`、`list_board_open_counts`、`reorder_boards` |
+| **设置** | `views/settings.js` | 分组导航管理偏好、版本与更新、板块、技能、备份恢复和迁移记录。保留技能审阅和恢复预览两个独立确认流程 | `get_setting`、`set_setting`、`list_board_open_counts`、`reorder_boards` |
 | **插件** | `views/plugin.js` | 从「插件」进入列表，主动选择后加载对应页面。本地静态页保留受限 iframe，扩展另需核对说明并批准。只读页面保留被动标签，禁止网络资源和脚本 | `list_plugins`、`read_plugin_entry`、`inspect_plugin_extension`、`set_plugin_extension`、`plugin_settings` |
 
 **待决定与来源**　从项目、看板、灵感池进入待决定时沿用项目筛选，从全景等跨项目视图进入时查看全部项目。侧栏角标显示对应范围内可见的待决定数量。搜索时切到全部状态。详情通过 `Capture` 按编号回查来源，新版 `DecisionActions` 允许只留依据、关联正在做的工作、关联或发起独立行动，以及登记规则修订。生成未排期任务需填写动作标题。详情可暂留、恢复、本人登记规则已启用版本或记录复验依据。任务详情按精确编号回查决定，项目内近似题目仅在“核对历史”中提示。客户端应显式给 `resolve_decision` 提供 `followup` 和 `spawn_todo`。旧契约保持兼容。
+
+**开工日和截止日**　日历、任务详情与看板在 `api.js` 统一使用 `window.Dialog.confirm`。开工日晚于截止日时先说明保留截止日，取消返回 null，不提交也不显示成功。已关联里程碑的任务详情另查有效里程碑，软删除时保留关联，恢复后显示标题。
+
+**随手记续读**　项目详情先读 5 条，灵感池和后续批次读 50 条，各多取一条判断是否显示「加载更多」。按日期、创建时间和 ID 降序续读。切换项目、板块、关键词、分组或离开视图会使旧请求失效。加载失败保留原页。
 
 **导航和返回**　切换视图默认从顶部开始。返回箭头或 `Alt + ←` 恢复前一页的日期、项目、筛选、滚动和可用焦点，路径只在本窗口内保留最近 24 步。任务面板优先返回来源列表，编辑未保存时先提示。`Ctrl + K` 打开全局查找，`Ctrl + Shift + N` 打开随手记。输入法组字和已打开的弹层优先处理按键。
 **外部写入刷新**　`revision.js` 只负责查询版本、合并轮询和确认成功。宿主注入读取、刷新、可见性和错误提示。每 2 秒、收到 `workbench:changed` 和窗口重新可见时检查变更。读取版本失败后可点击重试。
@@ -164,11 +178,18 @@ util.js → icons.js → api.js → dialog.js → revision.js
 
 ---
 
+### 团队任务与看板
+
+- 新增工作可在「交给谁」之外展开「批量分配」，合并勾选并去重。无人或一人沿用 task_create，多人用 task_batch_create。标题、用途、交付要求、计划开始、预计完成、团队约定截止日、板块、里程碑和前置只填一次。每个任务单独推进，重试沿用原请求。
+- 从团队项目页头进入看板，按待开始、进行中、已完成分列。板块、成员、阶段可组合筛选，阶段取关联里程碑所属阶段。未分组、待认领和未关联阶段均可单独筛选。前置未完成时可以认领，不能开工和交付。操作带当前任务版本，冲突后重读快照。
+- 项目及板块按完成数占全部任务数的百分比显示，筛选只影响卡片。项目负责人可以新建、编辑、排序、设置颜色或删除板块。手动校准允许 0 到 100 的整数，清空恢复自动计算。已删除板块下的任务保留历史标记，仍可编辑、移入其他板块或取消归属。
+- 以快照的 boards 数组判断 V5 支持。V4 仍能使用原全景、清单、单人任务和五项授权，不发送板块字段、批量操作或新增范围。
+
 ### 团队资料和委托
 
 `TeamMaterials` 复用主窗口团队对话框，按本任务、前置工作和项目归属组织材料。展示内容经过转义。链接和附件按资料呈现，不自动访问或打开。用户自行选择要采用的共享流程版本，后续可核对两版字段及当时实际提交的结果。旧服务无 materials、uses 或 delegations 时，会提示更新团队服务，已有团队工作可继续操作。
 
-项目中可为自己的 AI 按操作授权。网页只拿本机接入命令和非秘密编号。原生端负责文件选择、附件校验和凭据保管。接入参数、权限、重试和撤销见[资料与委托接口](team-materials.md)。
+项目中可为自己的 AI 按操作授权。默认仅勾选 read。「一键全选当前项目操作权限」勾选可用项，可再取消，确认后才签发。非负责人不能勾选 manage。AI 落实的决定显示委托人和渠道。网页只拿本机接入命令和非秘密编号。原生端负责文件选择、附件校验和凭据保管。接入参数、权限、重试和撤销见[资料与委托接口](team-materials.md)。
 
 ### 团队任务在个人视图中的呈现
 
@@ -188,12 +209,12 @@ window.api = (() => {
     try { return await window.__TAURI__.core.invoke(cmd, args); }
     catch (e) { U.toast('操作失败：' + msg); throw e; }
   };
-  return { /* 110 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
+  return { /* 116 个 camelCase 方法，如 createTodo: (input) => call('create_todo', { input }) */ };
 })();
 ```
 
 - 参数名必须与 Rust 形参一致（Tauri 按名注入）。`null` 参数照传（Rust 侧 `Option`）。
-- 110 个方法对应 110 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
+- 116 个方法对应 116 个 Tauri 命令。`static-check.mjs` D2 和 D8 核对前端封装、Rust 命令及命令文档。
 - `list_todos_range` 与 `list_decisions` 继续返回数组，分页查询使用对应的 `*_page` 命令。
 - 主窗不再调用 `pi_*` 方法。MCP 与主窗各有独立接口，工具数和命令数分别统计。
 

@@ -93,7 +93,7 @@ impl<H: Host> Business<H> {
         Parameters(p): Parameters<CreateTodoParams>,
     ) -> Result<Json<model::Todo>, McpError> {
         let c = self.host.access()?;
-        let t = todos::create(
+        let t = todos::create_confirmed(
             &self.host.context(&c),
             &todos::NewTodo {
                 title: p.title,
@@ -107,6 +107,7 @@ impl<H: Host> Business<H> {
                 // 普通 MCP 调用（无会话上下文）恒 None，行为不变
                 session_id: self.host.session_id(),
             },
+            p.allow_after_due.unwrap_or(false),
         )
         .map_err(err)?;
         self.host.refresh(
@@ -133,6 +134,7 @@ impl<H: Host> Business<H> {
             &self.host.context(&c),
             &p.id,
             &model::TodoPatch {
+                allow_after_due: p.allow_after_due,
                 title: p.title,
                 note: p.note,
                 board_id: p.board_id.map(Some),
@@ -156,7 +158,7 @@ impl<H: Host> Business<H> {
     }
 
     #[tool(
-        description = "勾选/取消完成待办（写/清 done_at；可选回填完成时间，仅允许过去时刻）",
+        description = "勾选或取消完成待办，重复完成保留原时间，可显式补录过去的 done_at",
         annotations(read_only_hint = false)
     )]
     async fn complete_todo(
@@ -170,6 +172,9 @@ impl<H: Host> Business<H> {
         };
         let (before, t) =
             todos::transition(&self.host.context(&c), &p.id, None, change).map_err(err)?;
+        if before == t {
+            return Ok(Json(t));
+        }
         self.host.refresh(
             &c,
             ReportChange::Todo {
@@ -326,7 +331,7 @@ impl<H: Host> Business<H> {
     ) -> Result<Json<model::Todo>, McpError> {
         let c = self.host.access()?;
         let (before, t) =
-            todos::schedule_checked(&self.host.context(&c), &p.id, Some(&p.date), None)
+            todos::schedule_checked(&self.host.context(&c), &p.id, Some(&p.date), None, p.allow_after_due.unwrap_or(false))
                 .map_err(err)?;
         self.host.refresh(
             &c,
@@ -348,7 +353,7 @@ impl<H: Host> Business<H> {
     ) -> Result<Json<model::Todo>, McpError> {
         let c = self.host.access()?;
         let (before, t) =
-            todos::schedule_checked(&self.host.context(&c), &p.id, None, None).map_err(err)?;
+            todos::schedule_checked(&self.host.context(&c), &p.id, None, None, false).map_err(err)?;
         self.host.refresh(
             &c,
             ReportChange::Todo {
@@ -593,6 +598,9 @@ impl<H: Host> Business<H> {
         let change = todos::StatusChange::Column(&p.status);
         let (before, t) =
             todos::transition(&self.host.context(&c), &p.id, p.expected.as_ref(), change).map_err(err)?;
+        if before == t {
+            return Ok(Json(t));
+        }
         self.host.refresh(
             &c,
             ReportChange::Todo {

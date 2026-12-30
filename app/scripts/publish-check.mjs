@@ -1,6 +1,6 @@
 // pre-push 校验 Git 对象。以首次公开版本为边界，不允许混入其他根提交或未审阅路径。
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, copyFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdirSync, mkdtempSync, copyFileSync, readdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { root, requireSafe, checkText, checkContent, digest, regular, verifyInputs, verifyInstaller, assetDigest } from './release-guard.mjs';
@@ -42,6 +42,19 @@ const workflowImages = new Map([
   ['plugins/workflow/images/project.png','ec31ec8253544ccbb2ebd11519c3de0b68dc40b9fd7d394f50c66aca6b53ee3d'],
 ]);
 const approvedAdditions = [
+  // 0.9.0 文件重选、报告保护与同步恢复。
+  'app/src-tauri/src/commands/reselect.rs',
+  'app/src-tauri/src/export/markdown/managed.rs',
+  'app/src-tauri/src/sync/recovery.rs',
+  // 团队服务 V5 迁移、合成看板与方法版本测试。
+  'app/team-server/src/v5.sql',
+  'app/scripts/team-board-ui-test.mjs',
+  'plugins/workflow/test/method-versions.test.mjs',
+  // 桌面更新与离线测试。
+  'app/src-tauri/src/updater.rs',
+  'app/src-tauri/src/updater/download.rs',
+  'app/src-tauri/src/updater/releases.rs',
+  'app/src-tauri/src/updater/tests.rs',
   'app/src-tauri/src/startup_linux.rs', 'app/scripts/linux-deb.mjs',
   // 0.8.0 团队共享计划、成员视图与合成测试。
   'app/scripts/team-overview-demo.html',
@@ -390,7 +403,7 @@ function privatePush(expected, url) {
   requireSafe(visibility==='PRIVATE','未确认远端为私有仓库，已停止推送');
 }
 
-// 上传只接收本次从干净公开提交重新构建的两个固定文件，不接收任意目录或通配符。
+// 仅接受干净公开提交和固定发行文件。
 function cleanPublic() {
   checkDestination(git('remote','get-url','--push','origin'));
   requireSafe(!git('status','--porcelain','--untracked-files=normal'), '公开工作区有未提交文件');
@@ -399,11 +412,37 @@ function cleanPublic() {
   verifyInputs();
   return id;
 }
-function prepare(upload, linuxHash) {
+const sumsName='SHA256SUMS.txt';
+const winName=version=>'workbench-'+version+'-x64-setup.exe';
+const sumLines=items=>items.map(({hash,name})=>hash+'  '+name+'\n').join('');
+
+export function verifySet(folder,items) {
+  const names=readdirSync(folder);
+  requireSafe(names.length===items.length+1 && names.includes(sumsName) &&
+    items.every(({name,hash})=>names.includes(name) && digest(regular(join(folder,name)))===hash) &&
+    regular(join(folder,sumsName)).equals(Buffer.from(sumLines(items))), '发行文件、数量或校验值不一致');
+}
+
+export function dualInputs(target,id,version,winFolder,winHash,debHash) {
+  requireSafe(validId(id) && /^\d+\.\d+\.\d+$/.test(version) &&
+    winFolder.startsWith('publish-'+id+'-') && /^publish-[a-f0-9]{40}-[a-zA-Z0-9]{6}$/.test(winFolder) &&
+    [winHash,debHash].every(h=>/^[a-f0-9]{64}$/.test(h)) && winHash!==debHash,
+    '请提供当前提交的 Windows 暂存目录名和两端独立核对的 SHA-256');
+  const items=[
+    {folder:join(target,winFolder),name:winName(version),hash:winHash},
+    {folder:join(target,'linux-'+id),name:debName(version),hash:debHash},
+  ];
+  for(const item of items) verifySet(item.folder,[item]);
+  return items;
+}
+
+function prepare(upload, linuxHash, dual) {
   const id=cleanPublic();
   const app=join(root,'app');
   const cfg=JSON.parse(regular(join(app,'src-tauri/tauri.conf.json')));
   const tag='v'+cfg.version;
+  requireSafe(!upload || tag!=='v0.9.0' || dual, 'v0.9.0 必须通过 --dual 一次上传两个平台和合并清单');
+  if(dual) requireSafe(process.platform==='win32' && dual.length===3, '双端核对需要 Windows 和三个参数');
   const linux=process.platform==='linux' || linuxHash!==undefined;
   if (linuxHash!==undefined) {
     requireSafe(upload && /^[a-f0-9]{64}$/.test(linuxHash), '异机上传须提供构建机独立核对的 SHA-256');
@@ -413,17 +452,43 @@ function prepare(upload, linuxHash) {
   function verifyRemoteTag() {
     const result = execFileSync('gh',['api','repos/'+repo+'/commits/refs/tags/'+tag,'--jq','.sha'],opts).toString().trim();
     requireSafe(result===id,'远端发布标签与本地提交不同，禁止上传');
+    if(dual) {
+      const release=JSON.parse(execFileSync('gh',['release','view',tag,'--repo',repo,'--json','tagName,assets'],opts));
+      requireSafe(release.tagName===tag && Array.isArray(release.assets) && !release.assets.length,
+        '双端发行须使用同名且尚无附件的 Release');
+    }
   }
   if(upload) verifyRemoteTag();
   const run = (...args)=>execFileSync(process.execPath,args,{cwd:app,stdio:'inherit',windowsHide:true});
   run('scripts/generate-skill-reference.mjs','--check');
   run('scripts/build-consistency.test.mjs');
   run('scripts/release-guard.test.mjs');
-  if(linuxHash===undefined) run('scripts/build-review.mjs','--installer');
+  if(!dual && linuxHash===undefined) run('scripts/build-review.mjs','--installer');
   requireSafe(cleanPublic()===id, '构建期间源码发生变化');
   const target = resolve(app,process.env.CARGO_TARGET_DIR || 'src-tauri/target','release');
-  const folder=mkdtempSync(join(target,'publish-'));
-  const name=linux ? debName(cfg.version) : 'workbench-'+cfg.version+'-x64-setup.exe';
+  if(dual) {
+    const items=dualInputs(target,id,cfg.version,...dual);
+    const folder=mkdtempSync(join(target,'dual-'+id+'-'));
+    const files=items.map(({folder:src,name,hash})=>{
+      const path=join(folder,name);
+      writeFileSync(path,regular(join(src,name)),{flag:'wx'});
+      requireSafe(digest(regular(path))===hash,'复制期间发行文件发生变化');
+      const verified=name===winName(cfg.version)
+        ? verifyInstaller(path,join(target,'workbench.exe')) : verifyDeb(path,cfg.version);
+      requireSafe(verified===hash,'解包核对期间发行文件发生变化');
+      return path;
+    });
+    const sums=join(folder,sumsName);
+    writeFileSync(sums,sumLines(items),{flag:'wx'});
+    requireSafe(cleanPublic()===id,'双端核对期间源码发生变化');
+    if(upload) verifyRemoteTag();
+    verifySet(folder,items);
+    if(upload) execFileSync('gh',['release','upload',tag,...files,sums,'--repo',repo],{...opts,stdio:'inherit'});
+    console.log(upload?'已上传':'已核对，未上传',folder);
+    return;
+  }
+  const folder=mkdtempSync(join(target,'publish-'+id+'-'));
+  const name=linux ? debName(cfg.version) : winName(cfg.version);
   const setup=join(folder,name), sums=join(folder,'SHA256SUMS.txt');
   // 异机发布只接收相同公开提交下已核验的文件，不向构建机转发发布凭据。
   const input=linuxHash ? join(target,'linux-'+id) : target;
@@ -519,6 +584,10 @@ if(process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta
     }
     case 'source': cleanPublic(); break;
     case 'prepare': case 'upload': {
+      if(args[0]==='--dual') {
+        prepare(task==='upload',undefined,args.slice(1));
+        break;
+      }
       if(task==='upload' && args.length===2 && args[0]==='--linux') {
         prepare(true,args[1]);
         break;

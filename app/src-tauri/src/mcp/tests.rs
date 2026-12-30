@@ -220,6 +220,35 @@ async fn open_team_through_personal_mcp_always_waits_for_a_separate_local_decisi
 }
 
 #[tokio::test]
+async fn confirmed_scheduling_and_completion_retry_through_the_transport() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wb.db");
+    let c = db::open_initialized(&path).unwrap();
+    c.execute("INSERT OR REPLACE INTO settings (key,value) VALUES ('export_dir',?1)",
+        [dir.path().display().to_string()]).unwrap();
+    let (mut io, handle) = start(WorkbenchMcp::new(path, None)).await;
+    let t = rpc(&mut io, 2, "tools/call", json!({
+        "name":"create_todo","arguments":{"title":"排期","due_date":"2021-01-01"}
+    })).await;
+    let id = t["structuredContent"]["id"].as_str().unwrap();
+    for (i, name, args) in [
+        (3, "schedule_todo", json!({"id":id,"date":"2021-01-02","allow_after_due":true})),
+        (4, "update_todo", json!({"id":id,"start_date":"2021-01-03","allow_after_due":true})),
+        (5, "complete_todo", json!({"id":id,"done_at":"2021-01-04"})),
+        (6, "complete_todo", json!({"id":id})),
+    ] {
+        let out = rpc(&mut io, i, "tools/call", json!({"name":name,"arguments":args})).await;
+        let task = &out["structuredContent"];
+        assert_eq!(task["due_date"], "2021-01-01", "{out}");
+        assert_eq!(task["start_date"], if i == 3 { "2021-01-02" } else { "2021-01-03" });
+        if i >= 5 {
+            assert_eq!(task["done_at"], "2021-01-04 12:00:00");
+        }
+    }
+    stop(io, handle).await;
+}
+
+#[tokio::test]
 async fn project_index_links_roundtrip_through_the_transport() {
     let dir = tempfile::TempDir::new().unwrap();
     let path = dir.path().join("wb.db");

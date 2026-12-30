@@ -228,6 +228,21 @@ window.TaskPanel = (() => {
       else list(label,items,matches,()=>api.listReportCompletions(type,key));
     } catch { /* 保留报告，读取错误由 api 提示 */ }
   }
+  async function refreshMilestone(f, t) {
+    if (!t.milestone_id) return;
+    const label = f.pane.querySelector('.tp-milestone');
+    if (!label) return;
+    const token = f.milestoneRequest = {};
+    try {
+      const items = await api.listMilestones();
+      if (f.milestoneRequest !== token || frame !== f || f.todo !== t) return;
+      const match = items.find(m => m.id === t.milestone_id);
+      label.textContent = match ? match.title : '已删除，保留历史关联';
+    } catch {
+      if (f.milestoneRequest === token) label.textContent = '暂时无法读取';
+    }
+  }
+
   function display(f,keepPosition=false) {
     const t=f.todo, archive=App.isProjectHidden(t.project_id);
     f.archived=archive;
@@ -248,6 +263,7 @@ window.TaskPanel = (() => {
       <div class="tp-meta">
         <div><span>所属项目</span>${t.project_id ? led : '未分项目'}</div>
         <div><span>板块</span>${t.board_id ? btn('board',App.boardName(t.board_id),'tp-link') : '未分板块'}</div>
+        ${t.milestone_id ? '<div><span>里程碑</span><strong class="tp-milestone">读取中</strong></div>' : ''}
         <div><span>开工日</span>${dateAction(t.start_date,'未排期')}</div>
         <div><span>截止日</span>${dateAction(t.due_date,'未设置')}
           ${urgency?`<small class="${due>=0?'warn':''}">${urgency}</small>`:''}</div>
@@ -262,6 +278,7 @@ window.TaskPanel = (() => {
       ${!archive ? btn('capture',ico('plus')+(t.project_id?'记到项目随手记':'写随手记'),'tp-link') : '<p class="tp-hint">项目已归档，只读查看。</p>'}`;
     shell(f,'任务详情',content,archive ? '' : btn('remove','删除','tp-link tp-remove')+stateButtons,
       archive ? '' : btn('edit',ico('note')+'编辑','btn sm'));
+    void refreshMilestone(f,t);
     window.DecisionActions?.reasons(f.pane.querySelector('.tp-reasons'),t);
     window.RunList?.mount(f.pane.querySelector('.run-list'),{todo_id:t.id,project_id:t.project_id});
     if (oldY) f.pane.querySelector('.tp-body').scrollTop=oldY;
@@ -436,9 +453,6 @@ window.TaskPanel = (() => {
     f.pane.querySelector('.tp-validation').textContent='';
     if (!values.title) { fail('请先填写任务标题。','title');return; }
     if (!f.review && !form.reportValidity()) return;
-    if (values.start_date && values.due_date && values.start_date>values.due_date) {
-      fail('截止日早于开工日，请核对两个日期。','due_date');return;
-    }
     const archived='项目已归档，暂时无法写入。你的输入仍保留在这里。';
     if (App.isProjectHidden(f.todo ? f.todo.project_id : values.project_id)) {fail(archived);return;}
     lock(f,true);
@@ -459,18 +473,17 @@ window.TaskPanel = (() => {
           fail(message,field);
         };
         if (App.isProjectHidden(merged.project_id)) return adjust(archived,'project_id');
-        if (merged.start_date && merged.due_date && merged.start_date>merged.due_date) {
-          return adjust('合并后截止日早于开工日，请核对两个日期。','due_date');
-        }
         if (patch.board_id!==undefined && current.milestone_id && patch.board_id!==current.board_id) {
           return adjust('这条任务已关联里程碑。请保留原板块，避免里程碑与任务归属不一致。','board_id');
         }
         const hasChanges=Object.keys(patch).length>0;
         const saved=hasChanges ? await api.updateTodo(current.id,patch,current) : current;
+        if (saved === null) return;
         update(f,saved,hasChanges?'已保存修改':'已采用最新内容');
       } else {
         for (const k of ['board_id','project_id','start_date','due_date']) if (!values[k]) values[k]=null;
         const saved=await api.createTodo(values);
+        if (saved === null) return;
         update(f,saved,saved.start_date?'任务已创建':'已放入未排期列表');
       }
     } catch (err) {
@@ -569,7 +582,9 @@ window.TaskPanel = (() => {
     try {
       const latest=await api.getTodo(initial.id);
       if (frame!==f || initial!==f.todo || f.saving || f.mode!=='read' || f.confirm) return;
-      if (!changed(initial,latest) && f.archived===App.isProjectHidden(latest.project_id)) return;
+      if (!changed(initial,latest) && f.archived===App.isProjectHidden(latest.project_id)) {
+        return refreshMilestone(f,initial);
+      }
       syncItem(f,latest);
       f.todo=latest;f.undo=null;f.notice='已同步其他窗口的修改';
       display(f,true);

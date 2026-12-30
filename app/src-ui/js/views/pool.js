@@ -100,7 +100,7 @@ window.App.registerView('pool', (model, App) => {
       row.focus({ preventScroll: true });
       row.classList.add('pool-found');
     } else if (tab === 'notes') {
-      // 旧日期可能在默认 500 条之外，仍按 ID 取回原文。
+      // 旧日期可能在首批结果之外，仍按 ID 取回原文。
       const valid = searches.current();
       const rows = await api.searchNotes(null, null, null, null, null, id).catch(() => null);
       if (!rows || !stillHere() || !valid()) return;
@@ -223,7 +223,7 @@ window.App.registerView('pool', (model, App) => {
     row.tabIndex = -1;
     row.dataset.recordId = n.id;
     const dc = decisions && decisions.get(n.id);
-    const label = dc ? (dc.status === 'pending' ? '查看待决定' : '查看处理结果') : '转为待决定';
+    const label = dc?.ambiguous ? '核对关联' : dc ? (dc.status === 'pending' ? '查看待决定' : '查看处理结果') : '转为待决定';
     row.innerHTML = `<span class="tm">${U.esc(tm)}</span>
       <i class="bd" title="${App.boardName(n.board_id)}" style="background:${U.esc(App.boardColor(n.board_id))}"></i>
       <div class="note-copy"><button class="tx u-clamp" style="-webkit-line-clamp:2" title="查看随手记">${U.esc(n.content)}</button></div>
@@ -245,6 +245,7 @@ window.App.registerView('pool', (model, App) => {
     }
     toDec.onclick = async () => {
       if (!current()) return;
+      if (dc?.ambiguous) return Capture.note(n, dc);
       if (dc) return Capture.decision(dc);
       if (toDec.disabled || readOnly(n)) return;
       toDec.disabled = true;
@@ -276,15 +277,40 @@ window.App.registerView('pool', (model, App) => {
 
   async function renderNotes(valid) {
     const list = U.$('pool-list');
+    const current = resultGuard();
+    const { search, board } = model.data;
+    const project = model.filter, limit = 50;
+    const read = (after = null) =>
+      api.searchNotes(search.trim() || null, board, null, null, project, null, { limit, after });
     const [raw, allDecisions] = await Promise.all([
-      api.searchNotes(model.data.search.trim() || null, model.data.board, null, null, model.filter),
+      read(),
       api.listDecisions(null).catch(() => null),
     ]);
-    const ns = raw
-      // 归档项目的灵感默认隐藏（数据保留）；「全部」下生效，选中具体项目时过滤即已限定
-      .filter((n) => model.filter || !App.isProjectHidden(n.project_id));
-    const bySource = allDecisions && new Map(allDecisions.filter((d) => d.source_note_id).map((d) => [d.source_note_id, d]));
-    if (!valid()) return; // 已有更新请求
+    const bySource = allDecisions && U.noteDecisions(allDecisions);
+    if (!valid() || !current()) return;
+    const notes = [];
+    function append(rows) {
+      const page = rows.slice(0, limit);
+      notes.push(...page);
+      drawNotes(list, notes, bySource);
+      if (rows.length <= limit) return;
+      const load = document.createElement('button');
+      load.className = 'btn';
+      load.textContent = '加载更多';
+      load.onclick = async () => {
+        if (load.disabled || !valid() || !current()) return;
+        load.disabled = true;
+        try {
+          const next = await read(page.at(-1));
+          if (valid() && current()) append(next);
+        } catch { load.disabled = false; }
+      };
+      list.appendChild(load);
+    }
+    append(raw);
+  }
+
+  function drawNotes(list, ns, bySource) {
     list.innerHTML = '';
     if (!ns.length) {
       list.innerHTML = '<div class="empty">没有匹配的随手记</div>';
@@ -330,7 +356,7 @@ window.App.registerView('pool', (model, App) => {
         g.forEach((n) => addRow(n, shortDate(n.date)));
       });
     }
-    // 先写完全部记录，再一次读出溢出的正文，避免默认窗口的 500 行逐条触发布局。
+    // 先写完全部记录，再一次读出溢出的正文，避免逐条触发布局。
     const text = Array.from(list.querySelectorAll('.tx'));
     const longNotes = new Set(text.filter((el) => el.scrollHeight > el.clientHeight + 1));
     text.forEach((el) => {

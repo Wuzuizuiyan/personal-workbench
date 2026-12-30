@@ -12,12 +12,24 @@
 #view-settings .btn svg { display:block; width:15px; height:15px; }
 #view-settings button:disabled { opacity:.43; cursor:default; }
 #view-settings .empty { font-size:13px; text-align:left; color:var(--t2); padding:12px 0; }
-#view-settings .preferences-nav { display:flex; align-items:center; gap:16px; border-bottom:1px solid var(--line); margin-bottom:22px; }
+#view-settings .preferences-nav { display:flex; flex-wrap:wrap; align-items:center; gap:16px; border-bottom:1px solid var(--line); margin-bottom:22px; }
 .preferences-nav button { padding:6px 8px 12px; border:0; border-bottom:2px solid transparent; color:var(--t2); background:none; font-size:14px; margin-bottom:-1px; }
 .preferences-nav button[aria-pressed=true] { color:var(--accent); font-weight:650; border-bottom-color:var(--accent); }
 .preferences-nav button:hover { color:var(--accent); }
 #settings-page { display:flex; flex-direction:column; gap:24px; }
 #settings-page .eyebrow { display:none; }
+.update-dot:not([hidden]) { display:inline-block; width:7px; height:7px; margin-left:6px; border-radius:50%; background:var(--danger); vertical-align:middle; }
+#settings-nav .update-dot { position:absolute; top:7px; right:7px; }
+#updates-panel { overflow-wrap:anywhere; }
+#updates-panel p { font-size:13px; color:var(--t2); line-height:1.65; margin:12px 0; }
+#updates-panel p:empty { display:none; }
+#updates-panel .error { color:var(--danger); }
+#update-auto[aria-checked=true] { color:var(--accent); border-color:currentColor; }
+#update-list article { border-top:1px solid var(--line); padding:16px 0; }
+#update-list h3 { color:var(--t1); font-size:15px; }
+#update-list p, #update-result { white-space:pre-wrap; user-select:text; }
+#update-list p { max-height:16em; overflow:auto; }
+#update-result { padding:12px; background:var(--surface2); border-radius:var(--r-md); }
 #settings-page .set-row { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto auto; gap:4px 20px; padding:14px 0; }
 #settings-page .set-row > .lb { grid-area:1 / 1; font-size:14px; }
 #settings-page .set-row > .ds { grid-area:2 / 1; color:var(--t2); font-size:12px; line-height:1.65; }

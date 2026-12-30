@@ -211,6 +211,8 @@ function card(row) {
     const entry=row.connection;
     body=routeInfo(d.route)+qualityInfo(d.quality,d.retrospective)+'<dl>'+field('工作流接入',entry&&[entry.label,entry.run_version,
       entry.started_at&&'开工 '+timestamp(entry.started_at),entry.revision&&'执行记录第 '+entry.revision+' 版'].filter(Boolean).join(' · '))+
+      field('参考方法',d.method&&d.method.object.id+' · v'+d.method.version)+
+      fields('依赖与权限',d.method_checks?.map(check=>check.warning))+
       field('原始目标',row.original_goal||row.goal)+field('动机',d.why)+fields('确认边界',d.boundaries)+
       field('需核对目标',d.scope_guard?.message)+
       field('本次单人例外（客户端登记，未核实原话）',d.route?.solo_basis&&[d.route.solo_basis.scope,

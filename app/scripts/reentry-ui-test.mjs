@@ -71,6 +71,7 @@ function installMock({mode, today, twinTitle}) {
   const milestone={id:'trial',title:'首轮试玩',target:day(5),state:'planned',phase:'初测',done:false};
   const calls=[], unknown=[];
   window.model = {calls, tasks, notes, projects, boards, decisions, settings, unknown, revision:1};
+  model.updates = {platform:'windows',auto_check:true,current_version:'0.8.1',enabled_plugins:{workflow:'2.7.0'},plugin_updates:[]};
   const find = id => tasks.find(t=>t.id===id);
   const scope = (list, a) => list.filter(t=>(!a.projectId || t.project_id===a.projectId) &&
     (!a.boardId || t.board_id===a.boardId) && (!a.status || t.status===a.status) &&
@@ -93,6 +94,16 @@ function installMock({mode, today, twinTitle}) {
   async function reply(name,a) {
     switch(name) {
       case 'list_boards': case 'list_boards_progress': return boards;
+      case 'get_update_status': return model.updates;
+      case 'set_update_auto_check': model.updates.auto_check=a.enabled; return model.updates;
+      case 'check_for_updates':
+        model.updates.last_checked_at=1800000000;
+        model.updates.desktop_update={current_version:'0.8.1',version:'0.9.0',file_name:'setup.exe',notes:'<img src=bad> 更新说明'};
+        model.updates.plugin_updates=[{plugin_id:'workflow',current_version:'2.7.0',version:'2.8.0',
+          file_name:'workflow-2.8.0.zip',notes:'新方法'}];
+        return model.updates;
+      case 'download_desktop_update': throw Error('SHA-256 校验失败');
+      case 'download_plugin_update': return {message:'手动导入并审批启用',path:'download/'+a.fileName};
       case 'get_setting': return settings[a.key] ?? null;
       case 'set_setting': settings[a.key]=a.value; return true;
       case 'get_change_revision': return model.revision;
@@ -109,16 +120,25 @@ function installMock({mode, today, twinTitle}) {
         if(req.action==='pair'||req.action==='preview'){
           if(req.action==='pair')Object.assign(s,{phase:'preview',device:'sample-device',name:req.name,
             workspace:'sample-workspace',address:req.address,cursor:0,pending:0});
-          return {workspace:s.workspace,preview:'sample-preview',outgoing:3,incoming:2,same:1,conflicts:1,
+          if(m.legacy && !req.primary)return {
+            workspace:s.workspace,source_token:'first',sources:{n:{notes:[{side:'本机',row:{content:'原记'}}],
+              decisions:['a','b'].map(id=>({side:'本机',row:{id,title:'同题',status:id==='a'?'decided':'dropped',resolution:'结论'+id,source_ref:'原说明'}}))}}
+          };
+          const recovery=m.legacy?{source_token:req.source_token,primary:req.primary,candidates:{
+            decisions:{a:['本机',{title:'同题',resolution:'结论a',project_id:null}]},
+            todos:{t1:['本机',{title:'同名',note:'干扰项',project_id:null}],t2:['服务器',{title:'同名',note:'本次行动 <img src=x>',project_id:null}]}
+          }}:{};
+          return {...recovery,workspace:s.workspace,preview:'sample-preview',outgoing:3,incoming:2,same:1,conflicts:1,
             local:{counts:{todos:3,links:1,projects:1},total:5,file_links:1,deleted:1},
             remote:{counts:{todos:2,quick_notes:2},total:4,file_links:0,deleted:0},
             file_paths:['本机 · file:///C:/document.md'],details:[{direction:'需核对',kind:'todos',label:'<img src=x>'}]};
         }
         if(req.action==='confirm'){
+          m.confirmed=req;
           if(req.preview!=='sample-preview')throw new Error('预览已变');
           Object.assign(s,{phase:'ready',cursor:15,conflicts:1,last:today+' 16:16:16'});
         }
-        if(req.action==='conflicts' && m.items)return {items:m.items};
+        if(req.action==='conflicts' && m.items)return {items:m.items,scope:s.scope};
         if(req.action==='conflicts')return {items:[{
           id:'example',kind:'todos',token:'conflict',reason:'两端同时修改',
           local:{title:'本机草稿',note:long},base:{title:'旧任务',note:'旧备注'},remote:{title:'服务器修改',note:'新备注'}
@@ -147,7 +167,13 @@ function installMock({mode, today, twinTitle}) {
         return projects.at(-1);
       }
       case 'list_projects': return projects.filter(p=>a.includeArchived || !p.archived);
-      case 'get_project_materials': return {folders: [], links: []};
+      case 'get_project_materials': return model.materials||{folders: [], links: []};
+      case 'reselect_link_file': {
+        if(!a.ticket)return {ticket:'pick',url:'file:///selected.txt'};
+        if(a.confirm && a.ticket==='pick')Object.assign(model.materials.links[0],{url:'file:///selected.txt',text_only:false});
+        return null;
+      }
+      case 'open_link': model.opened=a;return null;
       case 'list_link_folders': case 'list_plugins':
       case 'list_skill_proposals': return [];
       case 'get_pano_summary': return {boards,today_notes:notes.filter(n=>n.date===today).length,pending_decisions:decisions.filter(d=>d.status==='pending')};
@@ -409,6 +435,112 @@ try {
     await key('Escape');
   });
 
+  await check('旧决定与同名行动逐项核对，取消无写入，确认只使用所选编号','empty',async({page,el,click})=>{
+    const act=name=>'#replica-panel [data-sync='+name+']';
+    await page.evaluate(()=>{
+      model.legacy=true;
+      model.sync={phase:'preview',workspace:'space',device:'one',conflicts:0};
+    });
+    await click('.nav[data-view=settings]');
+    await click('[data-preference=sync]');
+    await click(act('preview'));
+    const primary=el('#replica-body select[data-source]');
+    assert.equal(await primary.inputValue(),'');
+    await primary.selectOption('b');
+    await click(act('cancel-primary'));
+    assert.equal(await page.evaluate(()=>model.confirmed),undefined);
+    await click(act('preview'));
+    assert.equal(await primary.inputValue(),'');
+    await primary.selectOption('a');
+    await click(act('stage-primary'));
+    await el('#replica-body summary').filter({hasText:'核对旧决定'}).click();
+    const inputs=el('#replica-body select');
+    assert.equal(await inputs.first().inputValue(),'');
+    await inputs.first().selectOption('a');
+    assert.equal(await inputs.nth(1).inputValue(),'');
+    await inputs.nth(1).selectOption('t2');
+    await el('#replica-body pre').filter({hasText:'本次行动'}).waitFor();
+    assert.equal(await el('#replica-body img').count(),0);
+    await el('#replica-body button').filter({hasText:'加入本次关联'}).click();
+    await click(act('confirm'));
+    await click('.dlg-actions [data-act=cancel]');
+    assert.equal(await page.evaluate(()=>model.confirmed),undefined);
+    await click(act('confirm'));
+    await click('.dlg-actions [data-act=ok]');
+    await page.waitForFunction(()=>model.confirmed);
+    assert.deepEqual(await page.evaluate(()=>model.confirmed),{action:'confirm',preview:'sample-preview',
+      primary:{n:'a'},source_token:'first',actions:{a:'t2'}});
+  });
+
+  await check('本机合并草稿跨页面重启，工作区隔离，旧版只读，清空与解决均持久生效','empty',async({page,el,click})=>{
+    const act=name=>'#replica-panel [data-sync='+name+']';
+    const title=el('#replica-review textarea[data-field=title]');
+    async function restart(scope,token='v1'){
+      await page.reload();
+      await el('#work-focus .first-work').waitFor();
+      await page.evaluate(({scope,token})=>{
+        model.sync={phase:'ready',scope,workspace:'same',device:'one',conflicts:1};
+        model.items=[{kind:'todos',id:'same',token,local:{title:'原文'},remote:{title:'已改'}}];
+      },{scope,token});
+      await click('.nav[data-view=settings]');
+      await click('[data-preference=sync]');
+      await click(act('conflicts'));
+      await title.waitFor({state:'attached'});
+      if(!await title.isVisible())await el('#replica-review summary').filter({hasText:'手动合并'}).click();
+    }
+    await restart('one');
+    await title.fill('未提交的本机文字');
+    await restart('two');
+    assert.equal(await title.inputValue(),'原文');
+    await title.fill('另一个工作区');
+    await restart('one');
+    assert.equal(await title.inputValue(),'未提交的本机文字');
+    await restart('one','v2');
+    assert.equal(await title.inputValue(),'原文');
+    assert.match(await el('.replica-previous').textContent(),/未提交的本机文字/);
+    await el('.replica-previous summary').click();
+    await click(act('clear-old'));
+    await click('.dlg-actions [data-act=ok]');
+    await el('.replica-previous').waitFor({state:'detached'});
+    await restart('one','v2');
+    assert.equal(await el('.replica-previous').count(),0);
+    await title.fill('清空本稿');
+    await click(act('clear-edit'));
+    await click('.dlg-actions [data-act=ok]');
+    await title.waitFor({state:'hidden'});
+    await restart('one','v2');
+    assert.equal(await title.inputValue(),'原文');
+    await title.fill('解决后不再恢复');
+    await click(act('remote'));
+    await click('.dlg-actions [data-act=ok]');
+    await title.waitFor({state:'detached'});
+    await restart('one','v2');
+    assert.equal(await title.inputValue(),'原文');
+    await restart('two');
+    assert.equal(await title.inputValue(),'另一个工作区');
+  });
+
+  await check('旧文件仅显示路径，原生重选再确认，打开时传入所选目标','dense',async({page,el,click})=>{
+    await page.evaluate(async()=>{
+      model.materials={folders:[{id:'folder',name:'资料',project_id:'port'}],
+        links:[{id:'old',folder_id:'folder',title:'旧文件',url:'file:///decoy.txt',text_only:true}]};
+      await App.openProject('port');
+    });
+    const pick=el('.link-row button').filter({hasText:'重新选择本机文件'});
+    await pick.waitFor();
+    assert.equal(await el('.link-row button.t').count(),0);
+    await pick.click();
+    await el('.dlg-actions').waitFor();
+    assert.equal(await el('.link-row button.t').count(),0);
+    await click('.dlg-actions [data-act=cancel]');
+    assert.equal(await page.evaluate(()=>model.opened),undefined);
+    assert.equal(await el('.link-row button.t').count(),0);
+    await pick.click();
+    await click('.dlg-actions [data-act=ok]');
+    await click('.link-row button.t');
+    assert.deepEqual(await page.evaluate(()=>model.opened),{id:'old',expectedUrl:'file:///selected.txt'});
+  });
+
   await check('处理冲突 A 后保留 B 的手动合并文字，版本变化时只供核对','empty',async ({page,el,click})=>{
     const act=name=>'#replica-panel [data-sync='+name+']';
     const item=i=>el('#replica-review [data-review-index="'+i+'"]');
@@ -508,6 +640,35 @@ try {
     await el('#replica-state').filter({hasText:'仅在本机保存'}).waitFor();
     assert.equal(await el('#replica-badge').isVisible(),false);
   });
+
+  await check('更新说明按纯文本展示，确认前不下载，校验错误和插件路径可见','empty',async ({page,el,click})=>{
+    await click('#settings-nav');
+    await click('#updates-tab');
+    await click('#update-auto');
+    await el('#update-auto[aria-checked=false]').waitFor();
+    await click('#update-check');
+    await el('#update-dot').waitFor();
+    assert.equal(await el('#update-list img').count(),0);
+    assert.match(await el('#update-list').innerText(),/<img src=bad> 更新说明/);
+    const downloads=()=>page.evaluate(()=>model.calls.filter(([k])=>k.startsWith('download_')));
+    const desktop=el('#update-list button').first();
+    await desktop.click();
+    await click('.dlg-actions [data-act=cancel]');
+    assert.deepEqual(await downloads(),[]);
+    await desktop.click();
+    await click('.dlg-actions [data-act=ok]');
+    await el('#update-result.error').waitFor();
+    assert.match(await el('#update-result').innerText(),/SHA-256 校验失败/);
+    await el('#update-list button').last().click();
+    await click('.dlg-actions [data-act=ok]');
+    await el('#update-result:not(.error)').waitFor();
+    assert.match(await el('#update-result').innerText(),/审批启用.*\n.*workflow-2.8.0.zip/);
+    assert.deepEqual(await downloads(),[
+      ['download_desktop_update',{version:'0.9.0',fileName:'setup.exe'}],
+      ['download_plugin_update',{pluginId:'workflow',version:'2.8.0',fileName:'workflow-2.8.0.zip'}],
+    ]);
+    assert.equal(await el('#updates-panel').evaluate(e=>e.scrollWidth>e.clientWidth),false);
+  },900,600);
 
   await check('登录方式和最小化偏好互相独立，隔离时禁用启动项','empty',async ({page,el,click,snap})=>{
     await page.setViewportSize({width:900,height:600});

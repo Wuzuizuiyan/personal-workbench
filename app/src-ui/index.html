@@ -43,7 +43,7 @@
   </div>
   <div class="nav-foot">
     <button class="nav" id="plugin-nav" data-view="plugin" title="插件" aria-label="插件"><span data-ico="plugin"></span><span>插件</span></button>
-    <button class="nav" data-view="settings" title="设置"><span data-ico="settings"></span><span>设置</span></button>
+    <button class="nav" id="settings-nav" data-view="settings" title="设置"><span data-ico="settings"></span><span>设置</span><i class="update-dot" id="update-dot" aria-hidden="true" hidden></i></button>
   </div>
 </nav>
 
@@ -532,9 +532,29 @@
         <button data-preference="skills" aria-pressed="false">Skill 审校</button>
         <button data-preference="sync" aria-pressed="false">数据与同步</button>
         <button data-preference="storage" aria-pressed="false">数据与备份</button>
+        <button data-preference="updates" id="updates-tab" aria-pressed="false">版本与更新<i class="update-dot" id="update-tab-dot" aria-hidden="true" hidden></i></button>
         <button data-preference="legacy" aria-pressed="false">历史核对</button>
       </nav>
       <div id="settings-page">
+        <section class="sec" data-group="updates" id="updates-panel" hidden>
+          <div class="sec-h"><h2>版本与更新</h2><span class="note">来自 GitHub Releases</span></div>
+          <div class="card"><div class="card-b">
+            <div class="set-row">
+              <div class="lb" id="update-version">正在读取本机版本…</div>
+              <div class="ds" id="update-plugins"></div>
+              <div class="ct"><button class="btn" id="update-check">立即检查更新</button></div>
+            </div>
+            <div class="set-row">
+              <div class="lb" id="update-auto-label">每日自动检查更新</div>
+              <div class="ds">运行期间每 24 小时检查一次，沿用提醒调度。确认后才会下载并校验 SHA-256。</div>
+              <div class="ct"><button class="btn sm" id="update-auto" role="switch" aria-labelledby="update-auto-label" aria-checked="false" disabled>读取中</button></div>
+            </div>
+          </div></div>
+          <p id="update-last"></p>
+          <p id="update-status" role="status"></p>
+          <div id="update-list"></div>
+          <p id="update-result" role="status"></p>
+        </section>
         <section class="sec" data-group="sync" id="replica-panel" hidden>
           <div class="sec-h"><h2>多端同步</h2><span class="note">使用自己的服务器接续工作</span></div>
           <div class="replica-overview card">

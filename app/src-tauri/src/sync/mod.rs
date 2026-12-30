@@ -194,10 +194,22 @@ fn send_now(path: &Path) -> Result<()> {
     result
 }
 
+fn draft_scope(path: &Path, bound: Option<&Binding>) -> Result<String> {
+    engine::fingerprint(&(
+        path.canonicalize()?,
+        bound.map(|b| (&b.workspace, &b.epoch)),
+    ))
+}
+
 fn status(path: &Path) -> Result<Value> {
     let c = db::connect(path)?;
-    let Some(b) = binding(&c)? else {
-        return Ok(json!({"phase":"local","conflicts":engine::count_conflicts(&c)?}));
+    let bound = binding(&c)?;
+    let scope = draft_scope(path, bound.as_ref())?;
+    let needs_primary = db::migrate::duplicate_decision_source(&c)?.is_some();
+    let Some(b) = bound else {
+        return Ok(
+            json!({"phase":"local","conflicts":engine::count_conflicts(&c)?,"scope":scope,"needs_primary":needs_primary}),
+        );
     };
     let info = last_attempt(&b.device);
     let (last, blocked): (Option<String>, Option<String>) = c.query_row(
@@ -207,7 +219,7 @@ fn status(path: &Path) -> Result<Value> {
     )?;
     let (address, name) = network::identity(path, &b).unwrap_or_default();
     Ok(
-        json!({"phase":b.phase,"workspace":b.workspace,"device":b.device,"cursor":b.cursor,
+        json!({"phase":b.phase,"scope":scope,"needs_primary":needs_primary,"workspace":b.workspace,"device":b.device,"cursor":b.cursor,
         "address":address,"name":name,"pending":engine::pending(&c)?,
         "confirming":engine::outbox(&c)?.is_some(),"conflicts":engine::count_conflicts(&c)?,
         "last":last,"error":blocked.as_ref().or_else(||info.as_ref().and_then(|v|v.error.as_ref())),
@@ -277,10 +289,22 @@ pub fn control(path: &Path, request: Value) -> Result<Value> {
         return status(path);
     }
     if action == "conflicts" {
-        return Ok(json!({"items":engine::review(&*db::connect(path)?)?}));
+        let c = db::connect(path)?;
+        let tx = c.unchecked_transaction()?;
+        return Ok(
+            json!({"scope":draft_scope(path,binding(&tx)?.as_ref())?,"items":engine::review(&tx)?}),
+        );
     }
     let _lock = locked(path)?;
     match action {
+        "sources" | "choose_primary" => {
+            let c = db::connect(path)?;
+            if action == "sources" {
+                let tx = c.unchecked_transaction()?;
+                return engine::recovery::local_sources(&tx, &request);
+            }
+            return with_immediate_tx(&c, |tx| engine::recovery::local_sources(tx, &request));
+        }
         "verify" => return verify(path),
         "pair" | "preview" => {
             if action == "pair" {
@@ -301,8 +325,11 @@ pub fn control(path: &Path, request: Value) -> Result<Value> {
             let snap = snapshot(&b, &remote)?;
             let c = db::connect(path)?;
             let tx = c.unchecked_transaction()?;
-            let mut v = engine::pairing_preview(&tx, &b, &snap, request["details"] == true)?;
+            let mut v = engine::preview_request(&tx, &b, &snap, &request)?;
             v["workspace"] = json!(b.workspace);
+            if request["details"] == true {
+                v["scope"] = json!(draft_scope(path, Some(&b))?);
+            }
             return Ok(v);
         }
         "confirm" => {
@@ -312,11 +339,12 @@ pub fn control(path: &Path, request: Value) -> Result<Value> {
             let remote = Remote::load(path, &b)?;
             let snap = snapshot(&b, &remote)?;
             ensure!(
-                engine::preview(&*db::connect(path)?, &b, &snap)?["preview"] == proof,
+                engine::preview_request(&*db::connect(path)?, &b, &snap, &request)?["preview"]
+                    == proof,
                 "内容已变化，请重新预览"
             );
             backup_before_pair(path)?;
-            engine::activate(&*db::connect(path)?, &b, &snap, proof)?;
+            engine::activate_request(&*db::connect(path)?, &b, &snap, &request)?;
             send_now(path)?;
         }
         "run" => send_now(path)?,
@@ -339,6 +367,12 @@ pub fn control(path: &Path, request: Value) -> Result<Value> {
         }
         "resolve" => {
             let active = binding(&*db::connect(path)?)?;
+            if let Some(scope) = request.get("scope") {
+                ensure!(
+                    *scope == draft_scope(path, active.as_ref())?,
+                    "工作空间已改变，请重新核对"
+                );
+            }
             if let Some(b) = active {
                 ensure!(b.phase == "ready", "请先恢复同步，再核对最新版本");
                 send_now(path)?;
@@ -445,7 +479,9 @@ pub fn maintenance_cli() -> i32 {
         ensure!(bytes.len() <= 65536, "操作参数过长");
         let mut request: Value = serde_json::from_slice(&bytes).context("需要 JSON 操作")?;
         if let Some(fields) = request.as_object_mut() {
-            fields.remove("details");
+            for field in ["details", "actions", "primary", "source_token"] {
+                fields.remove(field);
+            }
         }
         ensure!(
             matches!(
@@ -464,7 +500,11 @@ pub fn maintenance_cli() -> i32 {
         );
         let path = db::db_path();
         drop(db::open_initialized(&path)?);
-        control(&path, request)
+        let mut response = control(&path, request)?;
+        if let Some(fields) = response.as_object_mut() {
+            fields.remove("scope");
+        }
+        Ok(response)
     })();
     let (code, response) = match result {
         Ok(v) => (0, v),

@@ -68,13 +68,42 @@ fn validate_dates(start: Option<&str>, due: Option<&str>) -> anyhow::Result<()> 
     Ok(())
 }
 
+/// 确认只针对本次排期，不随任务保存。已有倒挂日期不妨碍编辑其他字段。
+fn check_schedule(
+    old: Option<&Todo>, start: Option<&str>, due: Option<&str>, allow: bool,
+) -> anyhow::Result<()> {
+    validate_dates(start, due)?;
+    let Some(start) = start else { return Ok(()) };
+    if let Some(t) = old {
+        let original = t.due_date.as_deref();
+        if Some(start) == t.start_date.as_deref() && due == original {
+            return Ok(());
+        }
+        if Some(start) != t.start_date.as_deref() && due != original
+            && original.is_some_and(|d| start > d || due.is_some_and(|new| start > new))
+        {
+            return Err(super::validation("逾期改期必须保留原截止日，请分开修改两个日期"));
+        }
+    }
+    if let Some(d) = due.filter(|d| start > *d && !allow) {
+        return Err(super::validation(format!(
+            "开工日 {start} 晚于截止日 {d}，确认保留截止日和逾期信息后请传 allow_after_due=true"
+        )));
+    }
+    Ok(())
+}
+
 pub fn create(conn: &db::Context<'_>, input: &NewTodo) -> anyhow::Result<Todo> {
+    create_confirmed(conn, input, false)
+}
+
+pub fn create_confirmed(conn: &db::Context<'_>, input: &NewTodo, allow_after_due: bool) -> anyhow::Result<Todo> {
     conn.write(|conn| {
         let title = input.title.trim();
         if title.is_empty() {
             return Err(super::validation("待办标题不能为空"));
         }
-        validate_dates(input.start_date.as_deref(), input.due_date.as_deref())?;
+        check_schedule(None, input.start_date.as_deref(), input.due_date.as_deref(), allow_after_due)?;
         if let Some(bid) = &input.board_id {
             let b = super::boards::get(conn, bid)?;
             // 写面对齐读面——归档板块列表默认读不到、也不可写入；
@@ -191,12 +220,12 @@ fn apply_patch(conn: &db::Context<'_>, t: &Todo, patch: &TodoPatch) -> anyhow::R
         .map(norm)
         .unwrap_or_else(|| t.due_date.clone());
     let sort_order = patch.sort_order.unwrap_or(t.sort_order);
-    validate_dates(start_date.as_deref(), due_date.as_deref())?;
+    check_schedule(Some(t), start_date.as_deref(), due_date.as_deref(), patch.allow_after_due.unwrap_or(false))?;
     if let Some(bid) = &board_id {
         super::boards::get(conn, bid)?;
     }
-    // C7：milestone_id 存在性同 board_id 走校验类错误（此前只靠 FK，MCP 侧落 -32603）
-    if let Some(mid) = &milestone_id {
+    // 软删除仅关闭新关联。重送相同 ID 和省略字段都保留历史引用。
+    if let Some(mid) = milestone_id.as_ref().filter(|_| milestone_id != t.milestone_id) {
         super::milestones::get(conn, mid)?;
     }
     if let Some(pid) = &project_id {
@@ -329,18 +358,15 @@ pub fn transition(
     };
     conn.write(|tx| {
         let before = get(tx, id)?;
-        if let Some(snapshot) = expected {
-            if snapshot.id != id {
-                return Err(super::validation("任务快照与目标不一致，请重新读取"));
-            }
-            // A retry may already be satisfied, even if another process wrote it.
-            let same_time = timestamp.is_none() || timestamp == before.done_at;
-            if before.status == target && same_time {
-                return Ok((before.clone(), before));
-            }
-            if snapshot != &before {
-                return Err(super::validation("任务已被更新，请核对最新内容后重试"));
-            }
+        if expected.is_some_and(|snapshot| snapshot.id != id) {
+            return Err(super::validation("任务快照与目标不一致，请重新读取"));
+        }
+        // 同一目标的重试包括无快照的新 MCP 请求。显式补录仍需核对快照。
+        if before.status == target && (timestamp.is_none() || timestamp == before.done_at) {
+            return Ok((before.clone(), before));
+        }
+        if expected.is_some_and(|snapshot| snapshot != &before) {
+            return Err(super::validation("任务已被更新，请核对最新内容后重试"));
         }
         let order = if matches!(change, StatusChange::Column(_))
             && before.status != target && target != "done"
@@ -388,7 +414,7 @@ pub fn restore(conn: &db::Context<'_>, id: &str) -> anyhow::Result<Todo> {
 
 /// 排期：backlog → 某日（拖入日历）；date=None 表示退回 backlog
 pub fn schedule(conn: &db::Context<'_>, id: &str, date: Option<&str>) -> anyhow::Result<Todo> {
-    schedule_checked(conn, id, date, None).map(|(_, after)| after)
+    schedule_checked(conn, id, date, None, false).map(|(_, after)| after)
 }
 
 pub fn schedule_checked(
@@ -396,11 +422,13 @@ pub fn schedule_checked(
     id: &str,
     date: Option<&str>,
     expected: Option<&Todo>,
+    allow_after_due: bool,
 ) -> anyhow::Result<(Todo, Todo)> {
-    if let Some(d) = date {
-        super::period::parse_date(d)?;
-    }
-    edit_existing(conn, id, expected, |tx, _| {
+    edit_existing(conn, id, expected, |tx, t| {
+        check_schedule(Some(t), date, t.due_date.as_deref(), allow_after_due)?;
+        if t.start_date.as_deref() == date {
+            return Ok(t.clone());
+        }
         tx.execute(
             "UPDATE todos SET start_date=?2, updated_at=?3 WHERE id=?1 AND deleted=0",
             rusqlite::params![id, date, conn.now_ts()],
@@ -432,12 +460,49 @@ mod tests {
         let shown = create(&ctx, &NewTodo { title: "先完成".into(), ..Default::default() }).unwrap();
         let completed = set_done(&ctx, &shown.id, true, Some("2025-01-02")).unwrap();
         let writes = c.total_changes();
+        assert_eq!(set_done(&ctx, &shown.id, true, None).unwrap(), completed);
+        assert_eq!(set_status(&ctx, &shown.id, "done").unwrap(), completed);
         assert_eq!(check(&c, &shown, true).unwrap(), completed);
         assert_eq!(check(&c, &shown, true).unwrap(), completed);
         assert_eq!(c.total_changes(), writes);
         let reopened = check(&c, &completed, false).unwrap();
         assert!(!reopened.done && reopened.done_at.is_none());
         assert_eq!(check(&c, &completed, false).unwrap(), reopened);
+        let count = |day| crate::domain::report::aggregate(&c, "day", day, false).unwrap().todos_done;
+        assert_eq!(count("2025-01-02"), 0);
+        let again = set_done(&ctx, &shown.id, true, None).unwrap();
+        assert_ne!(again.done_at, completed.done_at);
+        set_done(&ctx, &shown.id, true, Some("2025-01-02")).unwrap();
+        assert_eq!(count("2025-01-02"), 1);
+        set_done(&ctx, &shown.id, true, Some("2025-01-03")).unwrap();
+        assert_eq!((count("2025-01-02"), count("2025-01-03")), (0, 1));
+    }
+
+    #[test]
+    fn after_due_confirmation_is_transactional_and_preserves_deadline() {
+        let (c, _) = setup();
+        let ctx = crate::db::context(&c);
+        let due = "2025-01-01";
+        let late = "2025-01-02";
+        let input = NewTodo { title: "排期".into(), due_date: Some(due.into()), ..Default::default() };
+        let t = create(&ctx, &input).unwrap();
+        let equal = schedule(&ctx, &t.id, Some(due)).unwrap();
+        let writes = c.total_changes();
+        let mut patch = TodoPatch { start_date: Some(Some(late.into())), ..Default::default() };
+        assert!(schedule(&ctx, &t.id, Some(late)).is_err());
+        assert!(update(&ctx, &t.id, &patch).unwrap_err().to_string().contains("allow_after_due"));
+        patch.allow_after_due = Some(true);
+        patch.due_date = Some(None);
+        assert!(update(&ctx, &t.id, &patch).is_err());
+        assert_eq!(get(&c, &t.id).unwrap(), equal);
+        assert_eq!(c.total_changes(), writes);
+        let (_, moved) = schedule_checked(&ctx, &t.id, Some(late), Some(&equal), true).unwrap();
+        assert_eq!(moved.due_date, t.due_date);
+        let unchanged = update(&ctx, &t.id, &TodoPatch { note: Some("说明".into()), ..Default::default() }).unwrap();
+        assert_eq!(unchanged.start_date.as_deref(), Some(late));
+        patch.due_date = None;
+        patch.start_date = Some(Some("2025-01-03".into()));
+        assert_eq!(update(&ctx, &t.id, &patch).unwrap().due_date, t.due_date);
     }
 
     #[test]
@@ -508,13 +573,13 @@ mod tests {
         let latest = get(&c, &shown.id).unwrap();
         assert_eq!(shown.updated_at, latest.updated_at);
         let before_writes = c.total_changes();
-        assert!(schedule_checked(&ctx, &shown.id, Some("2026-10-09"), Some(&shown)).is_err());
+        assert!(schedule_checked(&ctx, &shown.id, Some("2026-10-09"), Some(&shown), false).is_err());
         assert!(delete_checked(&ctx, &shown.id, Some(&shown)).is_err());
         assert_eq!(c.total_changes(), before_writes);
         assert_eq!(get(&c, &shown.id).unwrap(), latest);
 
         let tx = c.unchecked_transaction().unwrap();
-        let (before, after) = schedule_checked(&crate::db::context(&tx), &shown.id, Some("2026-10-09"), Some(&latest)).unwrap();
+        let (before, after) = schedule_checked(&crate::db::context(&tx), &shown.id, Some("2026-10-09"), Some(&latest), false).unwrap();
         assert_eq!(before, latest);
         assert_eq!(after.start_date.as_deref(), Some("2026-10-09"));
         assert!(delete_checked(&crate::db::context(&tx), &shown.id, Some(&before)).is_err());
@@ -855,12 +920,15 @@ mod tests {
         )
         .unwrap();
         let before = set_done(&ctx, &t.id, true, Some("2026-10-03 10:00:00")).unwrap();
+        // 分开调整截止日和开工日，验证导出集合仍覆盖前后两个快照。
+        update(&ctx, &t.id, &TodoPatch {
+            due_date: Some(Some("2026-10-05".into())), ..Default::default()
+        }).unwrap();
         let after = update(
             &ctx,
             &t.id,
             &TodoPatch {
                 start_date: Some(Some("2026-10-04".into())),
-                due_date: Some(Some("2026-10-05".into())),
                 ..Default::default()
             },
         )
@@ -1375,13 +1443,29 @@ mod tests {
         .unwrap();
         assert!(cleared.milestone_id.is_none());
 
+        let linked = create(&ctx, &NewTodo {
+            title: "旧关联".into(), milestone_id: Some(ms.id.clone()), ..Default::default()
+        }).unwrap();
         // 软删的里程碑不可再挂（get 带 deleted=0）
         crate::domain::milestones::delete(&ctx, &ms.id).unwrap();
+        let edit = TodoPatch {
+            note: Some("保留".into()), start_date: Some(Some("2025-03-01".into())),
+            ..Default::default()
+        };
+        let saved = update(&ctx, &linked.id, &edit).unwrap();
+        assert_eq!(saved.milestone_id.as_ref(), Some(&ms.id));
+        let attach = TodoPatch { milestone_id: Some(Some(ms.id.clone())), ..Default::default() };
+        assert!(update(&ctx, &cleared.id, &attach).is_err());
+        assert!(update(&ctx, &linked.id, &attach).is_ok());
         assert!(create(
             &ctx,
             &NewTodo { title: "y".into(), milestone_id: Some(ms.id.clone()), ..Default::default() },
         )
         .is_err());
+        crate::domain::milestones::restore(&ctx, &ms.id).unwrap();
+        let restored = get(&conn, &linked.id).unwrap();
+        assert_eq!(restored.note, "保留");
+        assert_eq!(restored.milestone_id, Some(ms.id));
     }
 
     /// E1 跨实体检索（T2）：关键词与既有过滤 AND、trim 空串忽略、`%` / `_` / `\` 字面量转义、

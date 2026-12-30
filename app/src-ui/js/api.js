@@ -11,6 +11,24 @@ window.api = (() => {
     }
   };
 
+  // 返回 null 表示用户取消。只有明确同意才向后端传确认位。
+  async function confirmDates(before, next) {
+    const start = next.start_date, due = next.due_date;
+    if (!start || (start === before?.start_date && due === before?.due_date)) return {};
+    if (before?.due_date && start !== before.start_date && due !== before.due_date &&
+        (start > before.due_date || due && start > due)) {
+      U.toast('逾期改期须保留原截止日，请分开修改两个日期');
+      return null;
+    }
+    if (!due || start <= due) return {};
+    const yes = await window.Dialog.confirm({
+      title: '开工日晚于截止日',
+      message: `开工日 ${start} 晚于截止日 ${due}。将保留该截止日和逾期信息，仍要保存吗？`,
+      okText: '保留截止日并保存',
+    });
+    return yes ? { allowAfterDue: true } : null;
+  }
+
   return {
     searchWorkspace: (query, detail = false) => call('search_workspace', { query, detail }),
     listRuns: (filter) => call('list_runs', { filter }),
@@ -19,11 +37,11 @@ window.api = (() => {
     listBoards: (includeArchived = false) => call('list_boards', { includeArchived }),
     listBoardsProgress: () => call('list_boards_progress'),
     createBoard: (name, color) => call('create_board', { name, color }),
-    updateBoard: (id, name, color) => call('update_board', { id, name, color }),
-    archiveBoard: (id, archived) => call('archive_board', { id, archived }),
-    deleteBoard: (id) => call('delete_board', { id }),
-    setBoardManualProgress: (id, pct) => call('set_board_manual_progress', { id, pct }),
-    reorderBoards: (ids) => call('reorder_boards', { ids }),
+    updateBoard: (expected, name, color) => call('update_board', { id: expected.id, expected, name, color }),
+    archiveBoard: (expected, archived) => call('archive_board', { id: expected.id, expected, archived }),
+    deleteBoard: (expected) => call('delete_board', { id: expected.id, expected }),
+    setBoardManualProgress: (expected, pct) => call('set_board_manual_progress', { id: expected.id, expected, pct }),
+    reorderBoards: (ids, expected) => call('reorder_boards', { ids, expected }),
     // 待办
     getTodo: (id) => call('get_todo', { id }),
     getWorkFocus: (date = null, days = 14, includeOverdue = true, projectId = null) =>
@@ -41,8 +59,16 @@ window.api = (() => {
     // 搜索分页面：{ items, truncated }（truncated 只信后端旗标，不按 items.length 猜）
     listTodosPage: (from, to, boardId = null, includeBacklog = false, projectId = null, keyword = null) =>
       call('list_todos_page', { from, to, boardId, includeBacklog, projectId, keyword }),
-    createTodo: (input) => call('create_todo', { input }),
-    updateTodo: (id, patch, expected) => call('update_todo', { id, patch, expected }),
+    createTodo: async (input) => {
+      const confirmed = await confirmDates(null, input);
+      return confirmed && call('create_todo', { input, ...confirmed });
+    },
+    updateTodo: async (id, patch, expected) => {
+      const confirmed = await confirmDates(expected, { ...expected, ...patch });
+      if (!confirmed) return null;
+      if (confirmed.allowAfterDue) patch = { ...patch, allow_after_due: true };
+      return call('update_todo', { id, patch, expected });
+    },
     setTodoStatus: (expected, status) =>
       call('set_todo_status', { id: expected.id, status, expected }),
     reorderTodos: (status, tasks, boardId = null) => call('reorder_todos', {
@@ -57,7 +83,10 @@ window.api = (() => {
     listBacklog: (boardId = null, projectId = null) => call('list_backlog', { boardId, projectId }),
     // 独立计数：与 listBacklog 同口径（含 done；后端统计，前端不得改口径）
     getBacklogCount: (projectId = null) => call('get_backlog_count', { projectId }),
-    scheduleTodo: (expected, date) => call('schedule_todo', { id: expected.id, date, expected }),
+    scheduleTodo: async (expected, date) => {
+      const confirmed = await confirmDates(expected, { ...expected, start_date: date });
+      return confirmed && call('schedule_todo', { id: expected.id, date, expected, ...confirmed });
+    },
     // 随手记
     addQuickNote: (date, content, boardId = null, projectId = null) =>
       call('add_quick_note', { date, content, boardId, projectId }),
@@ -65,8 +94,15 @@ window.api = (() => {
     deleteQuickNote: (id) => call('delete_quick_note', { id }),
     restoreQuickNote: (id) => call('restore_quick_note', { id }),
     listNotesByDate: (date, projectId = null) => call('list_notes_by_date', { date, projectId }),
-    searchNotes: (keyword = null, boardId = null, from = null, to = null, projectId = null, noteId = null) =>
-      call('search_notes', { keyword, boardId, from, to, projectId, noteId }),
+    searchNotes: (keyword = null, boardId = null, from = null, to = null, projectId = null, noteId = null, page = null) => {
+      const args = { keyword, boardId, from, to, projectId, noteId };
+      if (page) {
+        const last = page.after;
+        const cursor = last ? { date: last.date, created_at: last.created_at, id: last.id } : null;
+        args.page = { cursor, limit: page.limit };
+      }
+      return call('search_notes', args);
+    },
     // 待决定
     listDecisions: (status = null, projectId = null, keyword = null) => call('list_decisions', { status, projectId, keyword }),
     // 搜索分页面：{ items, truncated }（200 上限 + 旗标，旧数组接口保留兼容）
@@ -108,6 +144,11 @@ window.api = (() => {
     setExportDir: (dir) => call('set_export_dir', { dir }),
     backupNow: () => call('backup_now'),
     // The settings page renders its own inline errors. Background checks stay quiet.
+    getUpdateStatus: () => call('get_update_status', {}, true),
+    setUpdateAutoCheck: enabled => call('set_update_auto_check', { enabled }, true),
+    checkForUpdates: () => call('check_for_updates', {}, true),
+    downloadDesktopUpdate: (version, fileName) => call('download_desktop_update', { version, fileName }, true),
+    downloadPluginUpdate: (pluginId, version, fileName) => call('download_plugin_update', { pluginId, version, fileName }, true),
     workspaceTeam: (request) => call('workspace_team', { request }, true),
     workspaceSync: (request) => call('workspace_sync', { request }, true),
     createFullBackup: (destination, kind = null, operationId) =>
@@ -141,6 +182,8 @@ window.api = (() => {
       call('update_link', {id: expected.id, expected, title, url, note}),
     deleteLink: (id) => call('delete_link', { id }),
     restoreLink: (id) => call('restore_link', { id }),
+    reselectLinkFile: (link, ticket = null, confirm = false) =>
+      call('reselect_link_file', { id: link.id, expectedUrl: link.url, ticket, confirm }),
     openLink: (id, expectedUrl = null) => call('open_link', { id, expectedUrl }),
     getChangeRevision: () => call('get_change_revision'),
     reviewMcpAction: (requestId = null, outcome = null) => call('review_mcp_action', { requestId, outcome }, true),

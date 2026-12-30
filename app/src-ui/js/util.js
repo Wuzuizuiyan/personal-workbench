@@ -297,5 +297,15 @@ window.U = (() => {
     el.insertAdjacentElement('afterend', btn);
   };
 
-  return { WEEK_CN, pad, fmtDate, todayStr, D, parseDate, dayLabel, daySub, ageOf, isoWeek, weekKeyOf, monthKeyOf, quarterKeyOf, periodKeyOf, periodShift, timeOf, esc, isImeComposing, DECISION_SOURCES, decisionSourceLabel, $, toast, collapsible, clamp };
+  // Duplicate historical conversions must never pick a winner by list order.
+  function noteDecisions(items){
+    const index=new Map();
+    for(const item of items){
+      const id=item.source_note_id;
+      if(id)index.set(id,index.has(id)?{ambiguous:true}:item);
+    }
+    return index;
+  }
+
+  return { noteDecisions, WEEK_CN, pad, fmtDate, todayStr, D, parseDate, dayLabel, daySub, ageOf, isoWeek, weekKeyOf, monthKeyOf, quarterKeyOf, periodKeyOf, periodShift, timeOf, esc, isImeComposing, DECISION_SOURCES, decisionSourceLabel, $, toast, collapsible, clamp };
 })();

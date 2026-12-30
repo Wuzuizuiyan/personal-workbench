@@ -194,6 +194,7 @@ try{
   await c.close();
   await recipient.click('delegations');
   await c.click('new-delegation');
+  assert.match(await c.dialog.innerText(),/无固定期限/);
   await recipient.fill({label:'丙本次试用'});
   const read=c.dialog.locator('[name=scopes][value=read]');
   assert.ok(await read.isChecked()&&await read.isDisabled());
@@ -206,6 +207,8 @@ try{
   const args=c.dialog.locator('input[readonly]').nth(1);
   await args.waitFor();
   const confirmation=await c.dialog.innerText();
+  assert.match(confirmation,/无固定期限/);
+  assert.doesNotMatch(confirmation,/9999|10000/);
   assert.doesNotMatch(confirmation,/agent_token|session_token|client_secret/);
   const active=(await t.snapshot(carol)).delegations.find(g=>g.label==='丙本次试用');
   assert.deepEqual([...active.scopes].sort(),['files','read']);
@@ -213,6 +216,7 @@ try{
   await recipient.fit();
   await c.close();
   await recipient.click('delegations');
+  assert.match(await c.dialog.innerText(),/无固定期限/);
   await c.click('agent-setup',active.id);
   assert.deepEqual(JSON.parse(await args.inputValue()),['--team-mcp',active.id]);
   await c.click('revoke-delegation',active.id);

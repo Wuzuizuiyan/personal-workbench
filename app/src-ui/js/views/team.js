@@ -176,7 +176,11 @@ window.App.registerView('team',(model,App)=>{
     epoch=T.session.epoch;
     const hasPlan=p&&planning.supported(c);
     if(overview.project!==projectId||overview.epoch!==epoch)overview={project:projectId,epoch};
-    const links=hasPlan?button('jump-work','任务清单','sm')+
+    const supportsBoards=p&&planning.hasBoards(c);
+    if(!supportsBoards)overview.kanban=false;
+    const inBoard=overview.kanban;
+    const links=hasPlan?(supportsBoards?button('toggle-board',inBoard?'项目全景':'看板',inBoard?'primary sm':'sm'):'')+
+      button('jump-work','任务清单','sm')+
       (p.owner_id===data.me.id?button('edit-project','更新目标与阶段','sm ghost'):''):'';
     const select=p?`<select class="select" aria-label="切换团队项目" id="team-project" data-no-draft>
       ${data.projects.map(row=>selectOption(row.id,row.title,row.id===p.id)).join('')}</select>`:'';
@@ -196,6 +200,22 @@ window.App.registerView('team',(model,App)=>{
         ${button('new-project','建立第一个项目','primary')}</section>`);
       return;
     }
+    overview.today=U.todayStr();
+    if(inBoard){
+      const filters=overview.boardFilters??={};
+      replace(header+message+planning.kanban(c,filters)+sharing.toolbar(c));
+      planning.bindBoard(c,root(),filters,paint);
+    }else{
+      replace(header+message+workList(c,hasPlan));
+    }
+    U.$('team-project').onchange=e=>{
+      projectId=e.target.value;
+      tab='next';notice='';
+      paint();
+    };
+  }
+
+  function workList(c,hasPlan){
     const filters=[
       ['next','我的下一步',['doing','mine','waiting','ready','later']],
       ['available','可认领',['ready','later']],
@@ -206,9 +226,8 @@ window.App.registerView('team',(model,App)=>{
     const list=groups.map(g=>`<section class="team-group" data-group="${g.key}"><h3>${g.label} <small>${g.rows.length}</small></h3>
       ${g.rows.map(t=>taskRow(c,t)).join('')}</section>`).join('');
     const empty=tab==='done'?'尚无已完成的成果。':c.tasks.length?'这栏暂时没有工作。查看全部分工，或把刚发现的缺口开成新工作。':'写明需要交付的内容和用途，指派给成员或留给大家认领。';
-    overview.today=U.todayStr();
     const summary=hasPlan?window.TeamOverview.render(c,overview,overview.today,planning.actions(c)):projectSummary(c);
-    replace(header+message+summary+sharing.toolbar(c)+`<div class="team-grid">
+    return summary+sharing.toolbar(c)+`<div class="team-grid">
       <div class="team-center">
         <div class="team-tools"><div class="team-tabs" role="group" aria-label="团队任务筛选">
           ${filters.map(([id,label,keys])=>{
@@ -219,12 +238,7 @@ window.App.registerView('team',(model,App)=>{
         ${list||`<div class="team-empty"><p>${empty}</p>${tab!=='all'&&c.tasks.length?button('tab','查看全部工作','','all'):''}</div>`}
       </div>
       ${rail(c)}
-    </div>`);
-    U.$('team-project').onchange=e=>{
-      projectId=e.target.value;
-      tab='next';notice='';
-      paint();
-    };
+    </div>`;
   }
 
   function showDialog(title,body,submit,handle,after='') {
@@ -277,6 +291,14 @@ window.App.registerView('team',(model,App)=>{
     return `<label>交给谁<select name="assignee_id" data-no-draft>${selectOption('','留给团队认领',!id)}
       ${Array.from(ctx.people.values(),m=>selectOption(m.id,ctx.name(m.id),m.id===id)).join('')}</select></label>`;
   }
+  function newAssignees(c){
+    if(!planning.hasBoards(c))return members();
+    const options=Array.from(c.people.keys(),id=>
+      `<label class="team-check"><input data-no-draft type="checkbox" name="assignee_ids" value="${esc(id)}">${esc(c.name(id))}</label>`).join('');
+    return members()+`<details class="tb-batch"><summary>批量分配 · 多选成员</summary>
+      <p>勾选的成员和上方选中的成员各收到一条独立任务，共用下方日期。重复选择只算一次，最多 64 人。</p>
+      <fieldset><legend>同时分配给</legend>${options}</fieldset></details>`;
+  }
   function taskForm(t) {
     const p=ctx.project;
     const options=ctx.tasks.filter(o=>o.id!==t?.id);
@@ -285,12 +307,21 @@ window.App.registerView('team',(model,App)=>{
       </fieldset>`:'';
     showDialog(t?'编辑工作':'新增团队工作',
       field('title','要做什么',t?.title,200)+area('purpose','这件事的用途',t?.purpose,{required:true})+
-      area('acceptance','要交回的结果',t?.acceptance,{required:true})+(t?'':members())+
+      area('acceptance','要交回的结果',t?.acceptance,{required:true})+(t?'':newAssignees(ctx))+
       planning.taskFields(ctx,t)+
       dependencies,'保存工作',(f,values)=>{
         f.depends_on=values.getAll('depends_on');
         planning.taskValues(ctx,f);
-        if(!t)f.assignee_id=f.assignee_id||null;
+        if(!t){
+          const ids=[...new Set([f.assignee_id,...values.getAll('assignee_ids')].filter(Boolean))];
+          if(ids.length>64)throw Error('一次最多分配给 64 位成员。');
+          delete f.assignee_ids;
+          if(ids.length>1){
+            delete f.assignee_id;
+            return commit({op:'task_batch_create',project_id:p.id,...f,assignee_ids:ids});
+          }
+          f.assignee_id=ids[0]||null;
+        }
         return commit(t?{op:'task_update',task_id:t.id,expected_version:t.version,...f}:
           {op:'task_create',project_id:p.id,...f});
       });
@@ -311,6 +342,11 @@ window.App.registerView('team',(model,App)=>{
         }
         return commit({op:'task_update',task_id:t.id,expected_version:t.version,...f});
       });
+    if(ctx.waits(t).length){
+      const select=form.querySelector('[name=status]');
+      for(const option of select.options)option.disabled=option.value!=='todo'&&option.value!==t.status;
+      select.after('前置工作尚未完成，可更新文字，暂不能开工或交付。');
+    }
     if(complete)form.querySelector('[name="result"]').focus();
   }
   function taskDetail(t) {
@@ -323,7 +359,7 @@ window.App.registerView('team',(model,App)=>{
       const name=t[key+'_name'],via=t[key+'_via'];
       return label+(name&&via?' · '+esc(name)+(via==='ai'?' 委托的 AI':' 本人'):'');
     };
-    const lines=[['用途',t.purpose],['交付要求',t.acceptance],[source('公开进展','progress'),t.progress],
+    const lines=[['板块',planning.hasBoards(c)?planning.boardName(c,t):''],['用途',t.purpose],['交付要求',t.acceptance],[source('公开进展','progress'),t.progress],
       ['实际卡点',t.blocked_reason],['需要协助',t.help_needed],[source('成果','result'),t.result]];
     const taskView=showDialog(t.title,`<div class="team-line"><span class="team-stage">${statuses[t.status]}</span>
       <b>${esc(c.name(t.assignee_id))}</b><span>${esc(labels[t.assignment])} · ${t.due_date?esc(t.due_date)+' 截止':'未约定日期'}</span></div>
@@ -342,10 +378,11 @@ window.App.registerView('team',(model,App)=>{
     const change={request_id:T.uuid(),...data};
     const original=pending.get(change.request_id);
     const labels={project_create:'新建项目',project_update:'项目调整',task_create:'新增工作',task_update:'更新工作',claim:'认领',assign:'分配',
+      task_batch_create:'批量分配',board_create:'新建板块',board_update:'编辑板块',board_delete:'删除板块',
       phase_create:'新增阶段',phase_update:'调整阶段',phase_activate:'切换阶段',milestone_create:'新增里程碑',
       milestone_update:'调整里程碑',milestone_finish:'确认达成',milestone_reopen:'重开里程碑',
       decision_apply:'落实关键决定',material_create:'发布资料',material_update:'更新资料',workflow_use:'选用流程',workflow_outcome:'交回结果'};
-    const title=change.title||ctx?.byId.get(change.task_id)?.title||ctx?.data.materials?.find(m=>m.id===change.material_id)?.title||
+    const title=change.title||change.name||ctx?.byId.get(change.task_id)?.title||ctx?.data.materials?.find(m=>m.id===change.material_id)?.title||
       ctx?.data.phases?.find(p=>p.id===change.phase_id)?.title||ctx?.data.milestones?.find(m=>m.id===change.milestone_id)?.title;
     const operation=original||{epoch:savedEpoch,data:change,projectId,
       label:[change.op==='project_create'?'':ctx?.project?.title,labels[change.op],title].filter(Boolean).join(' · ')};
@@ -393,11 +430,12 @@ window.App.registerView('team',(model,App)=>{
       close();
       if(original)projectId=original.projectId;
       if(data.op==='project_create'){ projectId=result.project_id; tab='next'; }
-      if(data.op==='task_create'||data.op==='assign')tab='all';
+      if(['task_create','task_batch_create','assign'].includes(data.op))tab='all';
+      if(['task_create','task_batch_create'].includes(data.op))overview.boardFilters={};
       if(data.op==='claim')tab='next';
       if(data.op==='phase_create'||data.op==='phase_activate')overview.phase=result.phase_id;
       if(data.op==='milestone_create'||data.op==='milestone_finish'||data.op==='milestone_reopen')overview.milestone=result.milestone_id;
-      notice=data.kind==='decision'?'已发布关键决定。发布本身不会调整任务或阶段。'+
+      notice=data.op==='task_batch_create'?'已分别创建 '+result.task_ids.length+' 条独立任务。':data.kind==='decision'?'已发布关键决定。发布本身不会调整任务或阶段。'+
         (Array.isArray(ctx?.data.decision_actions)?'项目负责人可打开这版资料，预览并落实到选中的工作。':'当前服务仅保存决定资料，请核对后续工作。'):
         ({decision_apply:'已落实关键决定，所选要求已一并更新。可在最近落实的决定中核对前后差异。',project_create:'已创建团队项目',claim:'已认领，已列入我负责的工作',assign:'已更新分配',task_create:'已新增工作',material_create:'已发布资料，团队成员可以查看。',material_update:'已保留旧版本并发布新版。',workflow_use:'已登记所选流程版本。实际执行后，请在资料与交接里交回使用结果。',workflow_outcome:'使用结果已记录，可按当时的版本核对。'})[data.op]||'已保存团队更新';
       await App.renderView('team');
@@ -448,7 +486,23 @@ window.App.registerView('team',(model,App)=>{
           break;
         }
         case 'tab':tab=id;paint();break;
+        case 'toggle-board':
+          if(ctx?.project&&planning.hasBoards(ctx)){overview.kanban=!overview.kanban;paint();}
+          break;
+        case 'reset-board':overview.boardFilters={};paint();break;
+        case 'delete-board':{
+          if(!ctx?.project||!planning.hasBoards(ctx)||ctx.project.owner_id!==ctx.data.me.id)break;
+          const board=ctx.data.boards.find(row=>row.id===id&&row.project_id===projectId&&!row.deleted);
+          if(!board)break;
+          const saved=epoch,valid=model.guard();
+          const ok=await window.Dialog.confirm({title:'删除板块',message:'删除「'+board.name+'」后，已有任务保留历史归属，无法再将其他任务移入。',okText:'删除板块',danger:true});
+          if(ok&&valid()&&T.isCurrent(saved)&&projectId===board.project_id){
+            await commit({op:'board_delete',board_id:id,expected_version:board.version});
+          }
+          break;
+        }
         case 'jump-work':{
+          if(overview.kanban){overview.kanban=false;paint();}
           const active=root().querySelector('.team-tabs [aria-pressed=true]');
           active?.scrollIntoView({block:'start'});
           active?.focus({preventScroll:true});
@@ -465,6 +519,7 @@ window.App.registerView('team',(model,App)=>{
           if(!current)break;
           const {planned_start:start,planned_end:end,due_date:due}=current;
           const today=U.todayStr();
+          overview.kanban=false;
           overview.view='timeline';
           overview.anchor=start&&end&&start<=today&&today<=end?today:start||end||due||today;
           if(overview.member!==(current.assignee_id||''))overview.member=null;
@@ -482,7 +537,8 @@ window.App.registerView('team',(model,App)=>{
             f=>commit({op:'assign',task_id:id,expected_version:t.version,assignee_id:f.assignee_id||null}));
           break;
         case 'progress':if(t)progressForm(t,false);break;
-        case 'complete':if(t)progressForm(t,true);break;
+        case 'complete':if(t&&!ctx.waits(t).length)progressForm(t,true);break;
+        case 'reopen-task':if(t?.status==='done')await commit({op:'task_update',task_id:id,expected_version:t.version,status:'todo'});break;
         case 'claim':if(t&&ctx.canClaim(t))await commit({op:'claim',task_id:id,expected_version:t.version});break;
         case 'start':if(t&&!ctx.blocked(t))await commit({op:'task_update',task_id:id,expected_version:t.version,status:'doing'});break;
         default:if(ctx&&!planning.action(ctx,op,id))await sharing.action(op,id,b);

@@ -150,6 +150,16 @@ try {
   // ---------- C4 update_todo 传 due_date="" 清除 ----------
   console.log('== C4 due_date 空串清除 ==');
   const t4 = await tool('create_todo', { title: 'C4 待办', start_date: '2026-10-10', due_date: '2026-10-15' });
+  for (const [action, params] of [['schedule_todo', {date:'2026-10-16'}], ['update_todo', {start_date:'2026-10-17'}]]) {
+    let denied = false;
+    const old = await tool('get_todo', {id:t4.id});
+    try { await tool(action, {id:t4.id, ...params}); } catch (e) { denied = String(e).includes('allow_after_due'); }
+    const same = await tool('get_todo', {id:t4.id});
+    ok(denied && same.start_date === old.start_date && same.due_date === old.due_date, action + ' 未确认不改期');
+    const moved = await tool(action, {id:t4.id, ...params, allow_after_due:true});
+    ok(moved.start_date === (params.date || params.start_date) && moved.due_date === old.due_date, action + ' 保留截止日');
+  }
+  await tool('schedule_todo', {id:t4.id, date:t4.start_date});
   const t4u = await tool('update_todo', { id: t4.id, due_date: '' });
   const t4v = await tool('update_todo', {id:t4.id, expected:t4u, note:'已核对进度'});
   ok(t4v.note==='已核对进度', 'C4 快照一致时允许写入');

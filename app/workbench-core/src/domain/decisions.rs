@@ -345,6 +345,36 @@ fn resolve_action(
     })
 }
 
+/// Reconstruct only explicitly reviewed, missing local provenance. The caller
+/// has already installed the reviewed pair of business rows in this transaction.
+pub fn link_legacy_action(
+    c: &Connection,
+    decision: &str,
+    todo: &str,
+    now: &str,
+) -> anyhow::Result<()> {
+    super::with_immediate_tx(c, |tx| {
+        let inserted = tx.execute(
+            "INSERT INTO sync_derived(decision_id,todo_id)
+             SELECT d.id,t.id FROM decisions d JOIN todos t ON t.project_id IS d.project_id
+             WHERE d.id=?1 AND d.deleted=0 AND d.status='decided' AND t.id=?2 AND t.deleted=0
+               AND NOT EXISTS(SELECT 1 FROM sync_derived WHERE decision_id=d.id OR todo_id=t.id)
+               AND NOT EXISTS(SELECT 1 FROM decision_followups f WHERE (f.decision_id=d.id OR f.todo_id=t.id)
+                 AND f.kind IS NOT NULL AND f.revision=(
+                   SELECT MAX(revision) FROM decision_followups WHERE decision_id=f.decision_id))",
+            rusqlite::params![decision, todo],
+        )?;
+        anyhow::ensure!(inserted == 1, "决定或行动已变化，请重新核对来源");
+        tx.execute(
+            "INSERT INTO decision_followups(decision_id,revision,operation,kind,todo_id,created_at)
+             VALUES(?1,COALESCE((SELECT MAX(revision) FROM decision_followups WHERE decision_id=?1),0)+1,
+                    'legacy','task',?2,?3)",
+            rusqlite::params![decision,todo,now],
+        )?;
+        Ok(())
+    })
+}
+
 /// The old table name is retained for compatibility with V10/V11 backups.
 pub fn spawned_task(conn: &Connection, decision_id: &str) -> anyhow::Result<Option<String>> {
     Ok(conn

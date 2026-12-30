@@ -1,32 +1,30 @@
 // Only the host's approved settings route changes a future default.
 import {requireThat} from './record.mjs';
-import {pin,readMethod} from './methods.mjs';
+import {readMethod} from './methods.mjs';
 
 export async function chooseMethod(port,data,projects,id,v){
   const scope=id.slice('method:'.length);
   const target=projects.find(p=>p.id===scope);
   requireThat(target||scope==='personal','找不到有效设置范围');
   data.methods={...data.methods};
-  if(!v.method_id&&!v.revision){delete data.methods[scope];return;}
-  const selection=pin(v);
-  const m=await readMethod(port,selection);
+  if(!v.method_id){delete data.methods[scope];return;}
+  const m=await readMethod(port,{id:v.method_id});
   requireThat(!m.project_id||m.project_id===target?.id,'项目内的方法只能用于该项目');
-  data.methods[scope]={...selection,title:m.title};
+  data.methods[scope]={id:m.id,title:m.title};
 }
 
 export async function methodTab(port,data,projects,panel){
   if(!port.supports?.('store_list'))return panel;
   const {items,truncated}=await port.call('store_list',{collection:'methods',limit:12});
   const saved=(data.methods||{});
-  const groups=[{title:'设置新工作的参考方法',info:'先查看正文。填写方法编号和版本，两个都清空可取消。更换版本只影响今后开始的工作。',
+  const groups=[{title:'设置新工作的参考方法',info:'先查看正文，填写方法编号，清空可取消。新任务跟随最新版，已开工的任务保留原版本。',
     items:[{id:'personal',name:'个人默认'},...projects].map(p=>{
       const current=saved[p.id];
       return {title:p.name,badge:current?.title||(p.id==='personal'?'未选择':'跟随个人默认'),
-        info:current?current.id+' · v'+current.revision:'',actions:[{
-          id:'method:'+p.id,label:'选择版本',title:'参考方法 · '+p.name,
-          help:'收藏与修改不自动切换默认。项目设置优先于个人设置，单次选择优先于二者。',
-          fields:[{key:'method_id',label:'方法编号',value:current?.id||''},
-            {key:'revision',label:'采用的版本号',value:String(current?.revision||'')}]
+        info:current?current.id+' · 跟随最新版':'',actions:[{
+          id:'method:'+p.id,label:'选择方法',title:'参考方法 · '+p.name,
+          help:'停用后须重新选择。新增插件或权限仍需本人批准。项目设置优先于个人设置，单次选择优先于二者。',
+          fields:[{key:'method_id',label:'方法编号',value:current?.id||''}]
         }]};
     })}];
   groups.unshift({title:'最近收藏和修订',info:items.length?'在「查看方法」输入编号可读原文。'+(truncated?'更多条目请搜索名称或用途。':''):

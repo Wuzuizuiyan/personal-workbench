@@ -376,6 +376,16 @@ pub fn validate_batch(rows: &[Record]) -> Result<()> {
     Ok(())
 }
 
+/// When a reviewed historical group changes its primary, a unique live
+/// source may have to be released before the new primary can be inserted.
+/// Stable within each pass, independent of wire order. Never modifies a row.
+pub fn source_release_first(rows: &[Record]) -> impl Iterator<Item = &Record> {
+    let release = |r: &&Record| r.kind == "decisions" && r.row["source_note_id"].is_null();
+    rows.iter()
+        .filter(release)
+        .chain(rows.iter().filter(move |r| !release(r)))
+}
+
 // Check cross-row invariants after staging all rows, before COMMIT.
 pub fn validate_links(c: &Connection) -> Result<()> {
     if let Some((note, count)) = crate::db::migrate::duplicate_decision_source(c)? {
@@ -390,6 +400,12 @@ pub fn validate_links(c: &Connection) -> Result<()> {
             ids.join("、")
         );
     }
+    validate_owners(c)
+}
+
+// Pairing may stage a user-reviewed repair of duplicate conversions. All
+// other checks still apply before preview and the full check runs at commit.
+pub fn validate_owners(c: &Connection) -> Result<()> {
     ensure!(!c.query_row("SELECT EXISTS(SELECT 1 FROM link_folders f
        LEFT JOIN link_folders p ON f.parent_id=p.id
        LEFT JOIN link_folders g ON p.parent_id=g.id

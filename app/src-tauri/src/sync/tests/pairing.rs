@@ -514,3 +514,202 @@ fn unpublished_deleted_descendants_stay_local_but_confirmed_deletes_propagate() 
     assert_eq!(upload.rows[0].row["id"], l.id);
     assert_eq!(upload.rows[0].row["deleted"], 1);
 }
+
+#[test]
+fn reviewed_action_uses_only_selected_local_or_remote_id_and_rejects_stale_preview() {
+    for choose_remote in [false, true] {
+        let c = replica("preview");
+        let (d, t) = decided(&c);
+        decisions::detach_spawned_task(&c, &d, &t).unwrap();
+        let mut snap = server_copy(&c);
+        let remote = snap.rows.iter_mut().find(|r| r.kind == "todos").unwrap();
+        remote.row["id"] = json!("remote-task");
+        remote.row["note"] = json!("服务器任务的详细说明");
+        let other = todo(&c);
+        change(&c, &other, "行动");
+        let b = state(&c);
+        let original = collect(&c, false).unwrap();
+        let v = pairing_preview(&c, &b, &snap, true).unwrap();
+        assert!(preview(&c, &b, &snap).unwrap().get("candidates").is_none());
+        assert_eq!(v["candidates"]["todos"].as_object().unwrap().len(), 3);
+        assert_eq!(
+            v["candidates"]["todos"]["remote-task"][1]["note"],
+            "服务器任务的详细说明"
+        );
+        assert_eq!(v["candidates"]["decisions"][&d][1]["resolution"], "结论");
+        assert_eq!(collect(&c, false).unwrap(), original);
+        assert!(decisions::spawned_task(&c, &d).unwrap().is_none());
+        let chosen = if choose_remote { "remote-task" } else { &t };
+        let request = json!({"preview":v["preview"],"actions":{(d.clone()):chosen}});
+        let mut stale = snap.clone();
+        stale.rows[0].row["updated_at"] = json!("changed");
+        assert!(activate_request(&c, &b, &stale, &request).is_err());
+        assert!(activate_request(
+            &c,
+            &b,
+            &snap,
+            &json!({"preview":v["preview"],"actions":{(d.clone()):"absent"}})
+        )
+        .is_err());
+        assert_eq!(collect(&c, false).unwrap(), original);
+        activate_request(&c, &b, &snap, &request).unwrap();
+        assert_eq!(
+            decisions::spawned_task(&c, &d).unwrap().as_deref(),
+            Some(chosen)
+        );
+        assert_eq!(
+            decisions::get(&c, &d)
+                .unwrap()
+                .followup
+                .unwrap()
+                .todo_id
+                .as_deref(),
+            Some(chosen)
+        );
+        assert_eq!(todos::list_backlog(&c, None, None).unwrap().len(), 3);
+        for r in original {
+            assert_eq!(
+                current(&c, &r.kind, r.id().unwrap()).unwrap().unwrap().row,
+                r.row
+            );
+        }
+        let upload = freeze(&c, &state(&c)).unwrap().unwrap();
+        assert!(upload
+            .rows
+            .iter()
+            .all(|r| r.kind == "todos" && r.row.get("decision_id").is_none()));
+        flush(&c);
+        assert_eq!(count_conflicts(&c).unwrap(), 0);
+    }
+}
+
+fn duplicate_history() -> Connection {
+    let c = Connection::open_in_memory().unwrap();
+    db::migrate::apply_through(&c, 11).unwrap();
+    c.execute_batch("INSERT INTO quick_notes(id,date,content,created_at,updated_at)
+          VALUES('n','2026-12-01','原记','t','t');
+        INSERT INTO decisions(id,title,context,status,resolution,source_note_id,source_ref,created_date,created_at,updated_at)
+          VALUES('a','原题','背景甲','decided','结论甲','n',NULL,'2026-12-01','t','t'),
+                ('b','原题','背景乙','dropped','结论乙','n','来源乙','2026-12-01','t','t')").unwrap();
+    db::migrate::run(&c).unwrap();
+    start_preview(&c);
+    c
+}
+
+#[test]
+fn source_review_is_read_only_then_recovers_both_replicas_with_real_bases() {
+    for (local, remote, primary) in [(true, false, "b"), (false, true, "a"), (true, true, "a")] {
+        let c = if local {
+            duplicate_history()
+        } else {
+            replica("preview")
+        };
+        let server = if remote {
+            duplicate_history()
+        } else {
+            replica("preview")
+        };
+        let snap = server_copy(&server);
+        let before = collect(&c, false).unwrap();
+        let b = state(&c);
+        let first = pairing_preview(&c, &b, &snap, true).unwrap();
+        assert!(first.get("preview").is_none());
+        assert!(preview(&c, &b, &snap).is_err());
+        assert_eq!(first["sources"]["n"]["notes"][0]["row"]["content"], "原记");
+        let mut req =
+            json!({"details":true,"source_token":first["source_token"],"primary":{"n":"bad"}});
+        assert!(preview_request(&c, &b, &snap, &req).is_err());
+        req["primary"]["n"] = json!(primary);
+        let v = preview_request(&c, &b, &snap, &req).unwrap();
+        assert_eq!(collect(&c, false).unwrap(), before);
+        assert_eq!(server_copy(&server).rows, snap.rows);
+        req["preview"] = v["preview"].clone();
+        let mut forged = req.clone();
+        forged["primary"]["n"] = json!(if primary == "a" { "b" } else { "a" });
+        assert!(activate_request(&c, &b, &snap, &forged).is_err());
+        assert_eq!(collect(&c, false).unwrap(), before);
+        activate_request(&c, &b, &snap, &req).unwrap();
+        let frozen = freeze(&c, &state(&c)).unwrap().unwrap();
+        assert_eq!(frozen.after, Some(4));
+        for r in source_release_first(&frozen.rows) {
+            assert_eq!(r.rev, if remote { 4 } else { 0 });
+            r.put(&server).unwrap();
+        }
+        flush(&c);
+        for peer in [&server, &c] {
+            validate_links(peer).unwrap();
+            let a = decisions::get(peer, "a").unwrap();
+            let b = decisions::get(peer, "b").unwrap();
+            assert_eq!(a.source_note_id.is_some(), primary == "a");
+            assert_eq!(b.source_note_id.is_some(), primary == "b");
+            assert_eq!(b.source_ref.as_deref(), Some("来源乙"));
+            if primary == "b" {
+                assert_eq!(a.source_ref.as_deref(), Some("n"));
+            }
+            assert_eq!(a.resolution.as_deref(), Some("结论甲"));
+            assert_eq!(b.resolution.as_deref(), Some("结论乙"));
+            assert_eq!(b.status, "dropped");
+            assert_eq!(b.context, "背景乙");
+        }
+        assert_eq!(count_conflicts(&c).unwrap(), 0);
+        assert!(freeze(&c, &state(&c)).unwrap().is_none());
+    }
+}
+
+#[test]
+fn local_primary_selection_rechecks_every_history_row_and_queues_only_released_sources() {
+    let c = duplicate_history();
+    c.execute_batch("UPDATE sync_state SET phase='ready',capture=1")
+        .unwrap();
+    let view = || recovery::local_sources(&c, &json!({"action":"sources"})).unwrap();
+    let first = view();
+    assert!(validate_links(&c).is_err());
+    c.execute_batch("UPDATE decisions SET context='改动' WHERE id='a'; DELETE FROM sync_dirty;")
+        .unwrap();
+    let choose = |v: Value| {
+        with_immediate_tx(&c, |tx| {
+            recovery::local_sources(
+                tx,
+                &json!({"action":"choose_primary","source_token":v["source_token"],"primary":{"n":"a"}}),
+            )
+        })
+    };
+    assert!(choose(first).is_err());
+    assert!(validate_links(&c).is_err());
+    choose(view()).unwrap();
+    let rows = collect(&c, true).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].id().unwrap(), "b");
+    validate_links(&c).unwrap();
+}
+
+#[test]
+fn explicit_primary_can_replace_a_prior_repair_on_either_replica() {
+    for repaired_server in [true, false] {
+        let c = duplicate_history();
+        let server = duplicate_history();
+        let peer = if repaired_server { &server } else { &c };
+        // A prior repair kept a and converted b's FK to its original description.
+        peer.execute("UPDATE decisions SET source_note_id=NULL WHERE id='b'", [])
+            .unwrap();
+        let snap = server_copy(&server);
+        let b = state(&c);
+        let v = pairing_preview(&c, &b, &snap, true).unwrap();
+        let mut choice = json!({"source_token":v["source_token"],"primary":{"n":"b"}});
+        choice["preview"] = preview_request(&c, &b, &snap, &choice).unwrap()["preview"].clone();
+        activate_request(&c, &b, &snap, &choice).unwrap();
+        let out = freeze(&c, &state(&c)).unwrap().unwrap();
+        for record in source_release_first(&out.rows) {
+            record.put(&server).unwrap();
+        }
+        flush(&c);
+        assert_eq!(count_conflicts(&c).unwrap(), 0);
+        for conn in [&c, &server] {
+            validate_links(conn).unwrap();
+            assert_eq!(decisions::get(conn, "a").unwrap().source_note_id, None);
+            let chosen = decisions::get(conn, "b").unwrap();
+            assert_eq!(chosen.source_note_id.as_deref(), Some("n"));
+            assert_eq!(chosen.source_ref.as_deref(), Some("来源乙"));
+        }
+    }
+}

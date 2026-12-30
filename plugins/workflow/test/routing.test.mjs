@@ -318,7 +318,7 @@ test('新改动和用户纠正使推演失效，不接受跳步或把工作台�
 
 test('工作流与复盘声明彼此真实版本，并遵守宿主的扩展容量',()=>{
   const flow=JSON.parse(file('manifest.json')),retro=JSON.parse(file('../retrospective/manifest.json'));
-  assert.deepEqual([flow.version,retro.version],['2.7.0','1.1.3']);
+  assert.deepEqual([flow.version,retro.version],['2.7.1','1.1.4']);
   for(const s of [flow.extension.hint,flows.common.join(''),file(flow.extension.guide),file('README.md')]){
     for(const word of ['端到端主路径','有出处','backlog','已核实事实、推断、示意例和未知项'])assert.ok(s.includes(word),word);
   }

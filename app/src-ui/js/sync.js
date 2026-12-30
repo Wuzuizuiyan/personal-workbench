@@ -1,5 +1,4 @@
-// All network and credential operations live in Rust. This view only keeps
-// short-lived form input and a preview identifier for the current window.
+// Network and credentials stay in Rust. Only unsent merge text persists here.
 window.WorkbenchSync = (() => {
   const types = {
     projects:'项目', boards:'板块', milestones:'里程碑', todos:'任务',
@@ -47,10 +46,46 @@ window.WorkbenchSync = (() => {
   const note = text => el('p',text,'replica-note');
   let current, busy=false, polling=false, serial=0, loaded='', preview=null, feedback='';
   let reviewItems=[], initialized=false;
-  // Merge text belongs to one exact conflict version. Keep it in this window
-  // only, and never use an older version as the new patch.
   const edits=new Map();
-  const recordKey=item=>JSON.stringify([item.kind,item.id]);
+  const prefix=scope=>'workbench.merge.v1.'+scope+'.';
+  const recordKey=item=>prefix(item.scope)+JSON.stringify([item.kind,item.id]);
+  const mergeFields=['name','title','content','note','context','description'];
+  function storageError(){
+    feedback='无法读写本机合并草稿，请先复制未提交的文字。';
+    $('alert').textContent=feedback;
+    $('alert').hidden=false;
+  }
+  function persist(item){
+    if(!item.scope)return;
+    const key=recordKey(item), versions=edits.get(key);
+    try{
+      if(versions?.size)localStorage.setItem(key,JSON.stringify([...versions].map(([token,values])=>[token,[...values]])));
+      else localStorage.removeItem(key);
+    }catch{storageError();}
+  }
+  function restoreText(item){
+    const key=recordKey(item);
+    if(!item.scope || edits.has(key))return;
+    try{
+      const raw=localStorage.getItem(key);
+      if(!raw)return;
+      const versions=new Map();
+      for(const [token,pairs] of JSON.parse(raw)){
+        const values=new Map(pairs.filter(([field,text])=>mergeFields.includes(field) && typeof text==='string'));
+        if(typeof token==='string' && values.size)versions.set(token,values);
+      }
+      if(versions.size)edits.set(key,versions);
+    }catch{storageError();}
+  }
+  function removeResolved(scope,pending){
+    if(!scope)return;
+    try{
+      for(let i=localStorage.length-1;i>=0;i--){
+        const key=localStorage.key(i);
+        if(key?.startsWith(prefix(scope)) && !pending.has(key))localStorage.removeItem(key);
+      }
+    }catch{storageError();}
+  }
 
   function trackText(item,field,input,original) {
     const key=recordKey(item);
@@ -65,6 +100,7 @@ window.WorkbenchSync = (() => {
       else values.set(field,input.value);
       if(!values.size)versions.delete(item.token);
       if(!versions.size)edits.delete(key);
+      persist(item);
     });
   }
 
@@ -76,6 +112,10 @@ window.WorkbenchSync = (() => {
       const text=[...values].map(([field,value])=>(fields[field]||field)+'\n'+value).join('\n\n');
       const old=more('版本已变化，查看上次未提交的文字',note('请重新核对后复制需要的内容。'),el('pre',text));
       old.className='replica-previous';
+      const copy=action('复制旧稿','copy-old','sm');
+      const clear=action('清空旧稿','clear-old','sm');
+      clear.dataset.version=token;
+      old.append(row(copy,clear));
       container.append(old);
     }
   }
@@ -123,7 +163,99 @@ window.WorkbenchSync = (() => {
     return box;
   }
 
+  // Keep both lists unselected. A source can be on either side of the pair.
+  const chosenActions=new Map();
+  function picker(title,rows){
+    const label=el('label',title), select=el('select'), detail=el('pre');
+    select.dataset.noDraft='';
+    const option=(id,text)=>{
+      const entry=el('option',text);
+      entry.value=id;
+      select.append(entry);
+    };
+    option('','请选择');
+    for(const [id,[side,item]] of rows)option(id,side+' · '+item.title+' · '+id);
+    select.onchange=()=>{
+      const record=rows.get(select.value)?.[1];
+      detail.hidden=!record;
+      detail.textContent=record?Object.entries(record).map(([key,value])=>
+        (fields[key]||key)+'　'+(value??'—')).join('\n'):'';
+    };
+    select.onchange();
+    label.append(select);
+    return {label,select,detail};
+  }
+
+  function candidates(box,v){
+    const decisions=new Map(Object.entries(v.candidates?.decisions||{}));
+    const todos=Object.entries(v.candidates?.todos||{});
+    if(!decisions.size || !todos.length)return;
+    const section=more('核对旧决定与行动任务的来源',
+      note('只列出缺少明确关联的记录。先选决定，再核对同项目任务的编号和备注。可以跳过，未选中的记录仍分别保留。'));
+    const decision=picker('原决定',decisions), task=el('div'), list=el('div');
+    section.append(decision.label,decision.detail,task,list);
+    function show(){
+      list.replaceChildren();
+      for(const [d,t] of chosenActions){
+        const remove=el('button','取消关联','btn sm');
+        remove.type='button';
+        remove.onclick=()=>{if(!busy){chosenActions.delete(d);show();}};
+        list.append(row(el('span',d+' → '+t),remove));
+      }
+    }
+    decision.select.addEventListener('change',()=>{
+      task.replaceChildren();
+      const id=decision.select.value;
+      if(!id)return;
+      const project=decisions.get(id)[1].project_id;
+      const choices=new Map(todos.filter(([, [,item]])=>item.project_id===project));
+      if(!choices.size){task.append(note('同项目没有可选任务。'));return;}
+      const todo=picker('行动任务',choices);
+      const add=el('button','加入本次关联','btn sm');
+      add.type='button';
+      add.disabled=true;
+      todo.select.addEventListener('change',()=>{add.disabled=!todo.select.value;});
+      add.onclick=()=>{
+        if(busy || !todo.select.value)return;
+        for(const [d,t] of chosenActions)if(t===todo.select.value && d!==id){
+          U.toast('这项任务已选给其他决定，请先取消原选择。');return;
+        }
+        chosenActions.set(id,todo.select.value);
+        show();
+        task.replaceChildren();
+        decision.select.value='';
+        decision.select.onchange();
+      };
+      task.append(todo.label,todo.detail,row(add),note('加入后仍需确认同步才会保存本机关联。'));
+    });
+    show();
+    box.append(section);
+  }
+
+  function renderSources(v,waiting){
+    const box=group('选择随手记的主关联');
+    box.append(note('同一条随手记有多条历史决定。请逐条核对，其他决定将保留原文、结论和来源说明。'));
+    for(const [id,group] of Object.entries(v.sources)){
+      box.append(el('h4','随手记 · '+id));
+      for(const {side,row} of group.notes)box.append(el('pre',side+' · '+row.content));
+      const choices=new Map();
+      for(const {side,row} of group.decisions){
+        const previous=choices.get(row.id);
+        choices.set(row.id,[previous?'两端':side,row]);
+        box.append(more(side+' · '+row.title+' · '+row.id,
+          el('pre',Object.entries(row).map(([k,value])=>(fields[k]||k)+'　'+(value??'—')).join('\n'))));
+      }
+      const select=picker('主关联',choices);
+      select.select.dataset.source=id;
+      box.append(select.label,select.detail);
+    }
+    box.append(row(action(waiting?'预览选择结果':'确认主关联',waiting?'stage-primary':'choose_primary','primary'),
+      action('取消选择','cancel-primary')));
+    return box;
+  }
+
   function renderPreview(v){
+    if(v.sources)return renderSources(v,true);
     const box=group('确认首次同步');
     const table=el('table',null,'replica-table');
     function line(titles,head=false){
@@ -152,6 +284,8 @@ window.WorkbenchSync = (() => {
       };
       box.append(section);
     }
+    if(v.primary)box.append(note('以下随手记和主决定将在确认后关联。其余历史决定保留来源说明，两端的关联改动将同步。'),el('pre',pairs(v.primary)));
+    candidates(box,v);
     const links=v.local.file_links+v.remote.file_links;
     if(links){
       const list=el('ul',null,'replica-preview-list');
@@ -163,6 +297,9 @@ window.WorkbenchSync = (() => {
       row(action('确认并开始同步','confirm','primary'),action('重新预览','preview'),action('取消配对','detach','ghost')));
     return box;
   }
+
+  const pairs=entries=>Object.entries(entries).map(([from,to])=>from+' → '+to).join('\n');
+  let historyReview=null;
 
   function device(s){
     const box=group('当前设备');
@@ -207,11 +344,16 @@ window.WorkbenchSync = (() => {
         s.confirming?'有写入等待回执':''].filter(Boolean).join(' · ');
     $('alert').textContent=feedback||s.error||'';
     $('alert').hidden=!$('alert').textContent;
-    const key=[s.workspace||'',s.device||'',s.phase,!!s.conflicts].join('|');
-    if(!s.conflicts || (current && current.workspace!==s.workspace)) {
+    const key=JSON.stringify([s.scope,s.workspace,s.device,s.phase,!!s.conflicts,!!s.needs_primary]);
+    if(!s.conflicts && (current?.scope!==s.scope || current?.conflicts))removeResolved(s.scope,new Set());
+    if(!s.conflicts || (current && (current.scope!==s.scope || current.workspace!==s.workspace))) {
       reviewItems=[];
       edits.clear();
       $('review').replaceChildren();
+    }
+    if(current && (current.scope!==s.scope || current.device!==s.device)){
+      historyReview=null;
+      if(preview?.scope!==s.scope || preview?.workspace!==s.workspace){preview=null;chosenActions.clear();}
     }
     current=s;
     if(!force && loaded===key)return;
@@ -220,6 +362,10 @@ window.WorkbenchSync = (() => {
     controls.replaceChildren();
     body.replaceChildren();
     if(s.conflicts)controls.append(action('处理冲突','conflicts','primary'));
+    if(!waiting && s.needs_primary){
+      controls.append(action('核对同源决定','sources','primary'));
+      if(historyReview)body.append(renderSources(historyReview,false));
+    }
     if(local){
       if(!s.conflicts)controls.append(action('连接服务器','open','primary'));
       body.append(note('连接后，服务器上的工作台可在这台电脑关机时独立读写。其他设备需单独配对。'));
@@ -239,12 +385,16 @@ window.WorkbenchSync = (() => {
     if(check)check.disabled=s.phase!=='ready' || !!s.conflicts;
   }
 
-  function review(rows){
+  function review({items:rows,scope}){
+    if(scope!==current.scope){feedback='工作空间已改变，请重新打开冲突清单。';return;}
+    rows=rows.map(item=>({...item,scope}));
     const host=$('review');
     host.replaceChildren();
     reviewItems=rows;
     const pending=new Set(rows.map(recordKey));
     for(const key of edits.keys())if(!pending.has(key))edits.delete(key);
+    removeResolved(scope,pending);
+    for(const item of rows)restoreText(item);
     if(!rows.length)return;
     const box=group('需要你核对的修改');
     box.append(note('同步时保留了本机草稿。请对比后再选择。处理一项后，会重新读取剩余内容。'));
@@ -273,12 +423,14 @@ window.WorkbenchSync = (() => {
       d.dataset.reviewIndex=i;
       d.open=i===0 || edits.has(recordKey(item));
       previousText(item,d);
+      if(item.kind==='links' && mine.url?.startsWith('file://') && item.local_file_text_only!==false)
+        d.append(note('无法确认本机文件来源。采用草稿后路径仅供查看，请到项目资料中重新选择本机文件并确认。'));
       if(item.derived)d.append(note('本机还派生了任务「'+item.derived.title+'」。为防止重复，它保存在完整记录里。'));
       const locked=item.kind==='report_sections' ||
         (item.kind==='decisions' && (cloud.status!=='pending' || !!item.derived));
       const commands=row(action('复制完整记录','copy','sm'));
       if(!locked){
-        const keys=['name','title','content','note','context','description'].filter(k=>
+        const keys=mergeFields.filter(k=>
           Object.hasOwn(cloud,k) && cloud[k]!==mine[k]);
         if(keys.length && !cloud.deleted){
           const form=el('div',null,'replica-merge');
@@ -292,7 +444,7 @@ window.WorkbenchSync = (() => {
             label.append(input);
             form.append(label);
           }
-          form.append(note('仅改写以上文字，其他字段采用'+other+'版本。'),action('保存合并结果','merge','primary'));
+          form.append(note('仅改写以上文字，其他字段采用'+other+'版本。'),row(action('保存合并结果','merge','primary'),action('清空合并文字','clear-edit')));
           const editor=more('手动合并文字',form);
           editor.open=!!edits.get(recordKey(item))?.has(item.token);
           d.append(editor);
@@ -342,6 +494,11 @@ window.WorkbenchSync = (() => {
       U.$('launch-seg').querySelector('button[aria-pressed=true]')?.focus({preventScroll:true});
       return;
     }
+    if(act==='cancel-primary'){
+      preview=historyReview=null;
+      render(current,true);
+      return;
+    }
     const request={action:act};
     if(act==='pair'||act==='preview')request.details=true;
     let updatedReview=false, result, refreshView=false;
@@ -355,9 +512,24 @@ window.WorkbenchSync = (() => {
       if(act==='pair'){
         Object.assign(request,{address:$('address').value.trim(),name:$('name').value.trim(),ticket:$('ticket').value.trim()});
         $('ticket').value='';
+      }else if(act==='stage-primary'||act==='choose_primary'){
+        const waiting=act==='stage-primary', source=waiting?preview:historyReview;
+        const selects=[...$('body').querySelectorAll('select[data-source]')];
+        if(!source || !selects.length || selects.some(s=>!s.value)){U.toast('请为每条随手记选择主关联');return;}
+        request.primary=Object.fromEntries(selects.map(s=>[s.dataset.source,s.value]));
+        request.source_token=source.source_token;
+        if(waiting)Object.assign(request,{action:'preview',details:true});
+        else{
+          if(!await Dialog.confirm({title:'确认主关联？',message:pairs(request.primary)+'\n其余决定保留为历史记录，启用同步时会发送这次修改。',okText:'确认主关联'}))return;
+          refreshView=true;
+        }
       }else if(act==='confirm'){
+        if(preview?.primary)Object.assign(request,{primary:preview.primary,source_token:preview.source_token});
+        if(chosenActions.size)request.actions=Object.fromEntries(chosenActions);
         if(!preview || !await Dialog.confirm({
-          title:'开始双向同步？',message:'这台设备会与 '+current.address+' 共享已预览的九类业务数据。服务器上的授权用户可以读写这些内容。',
+          title:'开始双向同步？',message:'这台设备会与 '+current.address+' 共享已预览的九类业务数据。服务器上的授权用户可以读写这些内容。'+
+            (request.primary?'\n随手记 → 主决定\n'+pairs(request.primary):'')+
+            (request.actions?'\n本机补认的决定 → 任务\n'+pairs(request.actions):''),
           okText:'确认同步'
         }))return;
         request.preview=preview.preview;
@@ -370,10 +542,24 @@ window.WorkbenchSync = (() => {
           message:warning+(offline?'还需在服务端撤销此设备的授权。':'这台电脑会停止与服务器交换数据。'),
           okText:offline?'离线解除':'解除绑定',danger:true}))return;
         Object.assign(request,{action:'detach',keep_local:true,offline});
-      }else if(['local','remote','merge','copy'].includes(act)){
+      }else if(['local','remote','merge','copy','clear-edit','clear-old','copy-old'].includes(act)){
         const d=target.closest('[data-review-index]');
         const item=reviewItems[Number(d.dataset.reviewIndex)];
         if(!item || !d.isConnected)return;
+        if(act==='copy-old'){
+          await navigator.clipboard.writeText(target.closest('.replica-previous').querySelector('pre').textContent);
+          U.toast('已复制旧稿');
+          return;
+        }
+        if(act==='clear-edit'||act==='clear-old'){
+          if(!await Dialog.confirm({title:target.textContent+'？',message:'只删除这个版本的未提交文字，冲突记录仍保留。',okText:'清空',danger:true}))return;
+          const key=recordKey(item),versions=edits.get(key);
+          versions?.delete(act==='clear-old'?target.dataset.version:item.token);
+          if(!versions?.size)edits.delete(key);
+          persist(item);
+          review({items:reviewItems,scope:current.scope});
+          return;
+        }
         if(act==='copy'){
           await navigator.clipboard.writeText(d.querySelector('pre').textContent);
           U.toast('已复制这项记录');
@@ -385,25 +571,29 @@ window.WorkbenchSync = (() => {
           message:act==='remote'?'这会关闭本机草稿及其早期版本。请先复制需要保留的内容。':
           item.detached?'核对通过后将修改本机内容，当前未连接服务器。':'核对通过后将保存为一次新的修改，并在同步时传到服务器。',
           okText:target.textContent,danger:act==='remote'}))return;
-        resolving={key:recordKey(item),fields:[...d.querySelectorAll('textarea')]};
+        resolving={key:recordKey(item),item,fields:[...d.querySelectorAll('textarea')]};
         for(const input of resolving.fields)input.readOnly=true;
-        Object.assign(request,{action:'resolve',choice:act,token:item.token,patch});
+        Object.assign(request,{action:'resolve',choice:act,token:item.token,scope:item.scope,patch});
         refreshView=updatedReview=true;
       }
       panel.setAttribute('aria-busy','true');
       $('detail').textContent=act==='confirm'?'正在校验备份并同步，请稍候…':'正在处理，请稍候…';
       result=await api.workspaceSync(request);
-      if(resolving)edits.delete(resolving.key);
-      if(act==='pair'||act==='preview')preview=result;
+      if(resolving){edits.delete(resolving.key);persist(resolving.item);}
+      if(act==='sources')historyReview=result;
+      if(act==='choose_primary')historyReview=null;
+      if(request.action==='pair'||request.action==='preview'){preview=result;chosenActions.clear();}
+      if(act==='confirm' && request.actions)feedback='已核对本机关联　'+pairs(request.actions);
       if(request.action==='detach'||act==='confirm')preview=null;
-      if(request.action==='detach' && current.conflicts)updatedReview=true;
+      if(request.action==='detach' && current.conflicts){render(result,true);updatedReview=true;}
       if(act==='verify')U.toast('已核对 '+result.summary.total+' 项内容，两端一致');
-      if(act==='conflicts')review(result.items);
-      if(updatedReview)review((await api.workspaceSync({action:'conflicts'})).items);
+      if(act==='conflicts')review(result);
+      if(updatedReview)review(await api.workspaceSync({action:'conflicts'}));
       if(refreshView || act==='run'||act==='resume')await App.refreshCurrentView();
     }catch(e){
       feedback=String(e);
-      if(act==='confirm')preview=null;
+      if(act==='confirm'||act==='stage-primary')preview=null;
+      if(act==='choose_primary')historyReview=null;
     }finally{
       if(resolving)for(const input of resolving.fields)input.readOnly=false;
       delete request.ticket;
@@ -411,7 +601,7 @@ window.WorkbenchSync = (() => {
       busy=false;
       try{
         const next=await api.workspaceSync({action:'status'});
-        if(!busy)render(next,!!result && !['copy','conflicts'].includes(act) || act==='confirm');
+        if(!busy)render(next,!!result && !['copy','conflicts'].includes(act) || ['confirm','stage-primary','choose_primary'].includes(act));
       }catch{
         $('alert').textContent=feedback||'操作完成后无法读取状态，请重试。';
         $('alert').hidden=false;

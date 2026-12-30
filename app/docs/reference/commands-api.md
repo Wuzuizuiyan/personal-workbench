@@ -1,29 +1,19 @@
 # Tauri Command API 参考
 
 > status: active
-> updated: 2026-12-20
-
-## 工作空间
-
-| 命令 | 参数 | 返回 | 写后动作 | 前端入口 |
-| --- | --- | --- | --- | --- |
-| `search_workspace` | `query: Value, detail: bool` | `Value` | — | `api.searchWorkspace(query, detail)` |
-| `list_runs` | `filter: runs::Filter` | `runs::Page` | — | `api.listRuns(filter)` |
-| `read_run` | `query: runs::Read` | `runs::Record` | — | `api.readRun(query)` |
-
-`commands/workspace.rs` 以 `list_runs(filter)` 显示项目和任务摘要，`read_run(query)` 显示原始承诺与执行历史，字段见[执行接口](./plugin-extensions.md#执行接口)。界面只读此投影，编辑任务不改写执行。
-
-
-> **当前源码 · 主窗口 110 个命令**。以 `src-tauri/src/lib.rs::generate_handler!` 的注册表为准。
-> 业务命令在 `commands.rs` 和 `commands/materials.rs`，跨进程修订号在 `desktop.rs`，Skill 审校在 `skill_commands.rs`，备份恢复在 `backup_commands.rs`。仅创建 `main` 窗口。
-> 0.3.0 已移除助理、会话窗、模型配置、授权和派发命令。外部 AI 的 49 个工具与 9 个资源见 [MCP 接口](./mcp-api.md)。
-> 前端封装：`src-ui/js/api.js`（所有 `invoke` 都经此层，统一错误提示）。
-> 返回的 DTO 字段见 [`data-model.md §7`](./data-model.md)。
-> `scripts/static-check.mjs` D8 核对注册表、Rust 命令、`api.js` 与下方现行表格。折叠的旧签名仅用于对应历史版本的代码。
-
----
+> updated: 2026-12-30
 
 ## 1. 概览
+
+主窗口注册 116 个命令，按职责分为 15 组。注册入口是 `src-tauri/src/lib.rs` 的 `generate_handler!`。
+前端通过 `src-ui/js/api.js` 统一调用，返回字段见[数据模型 §7](./data-model.md#7-共享与桌面数据结构)。
+
+- 业务入口包括 `commands.rs`、`commands/materials.rs`、`commands/reselect.rs` 和 `commands/workspace.rs`。
+- 跨进程修订号由 `desktop.rs` 管理，Skill 审校和备份恢复分别见 `skill_commands.rs`、`backup_commands.rs`。
+- 外部客户端使用[个人 MCP](./mcp-api.md) 的 49 个工具和 9 个资源模板。旧助理和会话命令已退役，折叠的签名仅供追溯。
+- `scripts/static-check.mjs` D8 核对注册表、Rust 命令、前端封装和本文的现行签名。
+
+### 调用与返回
 
 - **分层**　业务命令负责取连接、调用领域层和转换错误。登录项由 `startup.rs` 处理，文件维护命令另校验主窗口。
 - **返回类型**：成功 `Ok(T)`，失败 `Err(String)`（前端 toast 提示）。
@@ -34,11 +24,10 @@
 
 ---
 
-## 2. 分组索引（14 组 / 110 个）
+## 2. 分组索引（15 组 / 116 个）
 
 | 组 | 数量 | 命令 |
 |---|---|---|
-| 工作空间 | 3 | list_runs, read_run, search_workspace |
 | 板块 | 9 | list_boards, list_boards_progress, list_board_open_counts, create_board, update_board, archive_board, delete_board, set_board_manual_progress, reorder_boards |
 | 待办 | 16 | get_todo, list_todos_by_date, list_todos_for_day, list_calendar_todos, list_todos_range, list_todos_page, create_todo, update_todo, set_todo_status, reorder_todos, delete_todo, restore_todo, complete_todo, list_backlog, get_backlog_count, schedule_todo |
 | 随手记 | 7 | list_calendar_note_dates, list_notes_by_date, add_quick_note, update_quick_note, delete_quick_note, restore_quick_note, search_notes |
@@ -48,20 +37,14 @@
 | 全景 | 6 | get_work_focus, get_event_stream, get_pano_summary, get_pano_gantt, get_pano_macro, get_upcoming |
 | 导出 / 设置 / 团队 / 同步 / 完整备份 | 17 | workspace_team, workspace_sync, export_report, export_today, export_all_json, get_setting, get_migration_report, set_setting, get_export_dir, set_export_dir, backup_now, seed_demo, create_full_backup, preview_backup_file, restore_full_backup, backup_progress, cancel_backup_wait |
 | 项目（V2） | 6 | list_projects, create_project, update_project, archive_project, delete_project, reorder_projects |
-| 链接文件夹 / 链接（V2） | 11 | get_project_materials, list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link |
+| 链接文件夹 / 链接（V2） | 12 | get_project_materials, list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link, reselect_link_file |
 | 本机插件和授权 | 9 | plugin_inventory, export_plugin_data, execute_plugin, plugin_settings, list_plugins, read_plugin_entry, inspect_plugin_extension, set_plugin_extension, open_plugins_dir |
 | 跨进程同步及本人确认 | 2 | get_change_revision, review_mcp_action |
 | Skill 修订闸门（V8，仅 GUI） | 8 | skill_catalog, propose_skill_template, open_skills_dir, list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
+| 版本与更新 | 5 | get_update_status, set_update_auto_check, check_for_updates, download_desktop_update, download_plugin_update |
+| [工作空间](#工作空间) | 3 | search_workspace, list_runs, read_run |
 
-> 表内 110 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
-> 全景双模式新增 1 个：`get_pano_gantt`（时间条：42 天窗口待办跨度 + 里程碑按板块分组，见 §3.7）。
-> D2 S1 宏观里程碑视图（2026-10-15）新增 1 个：`get_pano_macro`（全景第三模式 `macro`：方向（板块）泳道 × 里程碑节点；无参、窗口策略内置（默认 12 月档）；**不消费项目过滤**，见 §3.7 尾注）。同批 `update_milestone` 扩可选 `phase` 入参（阶段 / 期次，V6 列，见 §3.6）。
-> 全景首屏重构（2026-10-14）新增 1 个：`list_todos_for_day`（日视图口径对外读口，全景「最近几天」未做/要做(今天) 区块消费，见 §3.2）。
-> 批 3 新增 6 个：`restore_todo / restore_quick_note / restore_milestone / restore_link`（C1 软删除撤销）、`complete_todo`（C2 done_at 回填）、`export_all_json`（全量 JSON 导出，当前实现见 §3.8）。
-> 0.3.0 弃用随旧仓库预设引入的 `get_agent_default_repo`，新版没有模型工作目录配置。
-> V3.1 S3 曾新增 `backup_now`（旧 C7 SQLite 滚动备份）；当前已改为完整备份兼容入口（旧 String 返回，见 §3.8），C7 滚动备份仅保留启动自动备份。
-> V3.1 S5 引入 `reorder_todos`。现行命令只重排可见项，跨列移到未完成列尾由 `set_todo_status` 处理。
-> V3/V5 的助理、会话和密钥命令以及 V8/V9 的 Pi 命令已退役。历史签名见 §3.11、§3.12、§3.14 和 §3.16。
+> 表内 116 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
 > 「联动导出」列 ✅ 表示该操作可在提交后触发报告刷新，具体日期与条件见各行。
 
 ---
@@ -75,12 +58,14 @@
 | `list_boards` | `include_archived: Option<bool>` | `Vec<Board>` | — | `api.listBoards` |
 | `list_boards_progress` | — | `Vec<BoardWithProgress>` | — | `api.listBoardsProgress` |
 | `create_board` | `name: String, color: String` | `Board` | — | `api.createBoard` |
-| `update_board` | `id: String, name: Option<String>, color: Option<String>` | `Board` | — | `api.updateBoard` |
-| `archive_board` | `id: String, archived: bool` | `Board` | — | `api.archiveBoard` |
-| `delete_board` | `id: String` | `()` | — | `api.deleteBoard` |
-| `set_board_manual_progress` | `id: String, pct: Option<i64>` | `Board` | — | `api.setBoardManualProgress` |
-| `reorder_boards` | `ids: Vec<String>` | `()` | — | `api.reorderBoards` |
+| `update_board` | `id: String, name: Option<String>, color: Option<String>, expected: Board` | `Board` | — | `api.updateBoard` |
+| `archive_board` | `id: String, archived: bool, expected: Board` | `Board` | — | `api.archiveBoard` |
+| `delete_board` | `id: String, expected: Board` | `()` | — | `api.deleteBoard` |
+| `set_board_manual_progress` | `id: String, pct: Option<i64>, expected: Board` | `Board` | — | `api.setBoardManualProgress` |
+| `reorder_boards` | `ids: Vec<String>, expected: Vec<Board>` | `()` | — | `api.reorderBoards` |
 
+> 已有板块的写命令必须带所见快照，事务内比对完整字段，包括同一秒内的改名、换色和进度。排序的 `expected` 取 `list_boards(true)` 返回的原序全表（含归档），`ids` 是目标顺序，不得重复、漏项或加入未知 ID。冲突后重新读取再提交。
+>
 > 校验：名称非空、颜色 `#rrggbb`、`pct ∈ 0..=100`；删除时若板块下有待办/里程碑/随手记/待决定则拒绝（提示先归档）。`set_board_manual_progress(pct=None)` 恢复自动。
 
 ### 3.2 待办（13 个基础命令，其余见查询接口）
@@ -91,7 +76,7 @@
 | `list_todos_by_date` | `date: String` | `Vec<Todo>` | — | `api.listTodosByDate` |
 | `list_todos_for_day` | `date: String` | `Vec<Todo>` | — | `api.listTodosForDay` |
 | `list_todos_range` | `from, to: String, board_id: Option<String>, include_backlog: Option<bool>, project_id: Option<String>, keyword: Option<String>` | `Vec<Todo>` | — | `api.listTodosRange` |
-| `create_todo` | `input: NewTodo` | `Todo` | ✅ 变更后 start/due/done_at + today（`todos::export_dates`） | `api.createTodo` |
+| `create_todo` | `input: NewTodo, allow_after_due: Option<bool>` | `Todo` | ✅ 变更后 start/due/done_at + today（`todos::export_dates`） | `api.createTodo` |
 | `update_todo` | `id: String, patch: TodoPatch, expected: Todo` | `Todo` | ✅ 变更前后 start/due/done_at + today（覆盖日、周、月、季、年）。须传最近读取的完整快照，事务内不匹配则拒绝 | `api.updateTodo` |
 | `set_todo_status` | `id, status: String, expected: Todo` | `TodoTransition` | ✅ 实际变更时导出前后日期及今天 | `api.setTodoStatus(expected, status)` |
 | `reorder_todos` | `status: String, board_id: Option<String>, order: Vec<TodoPosition>` | `()` | — | `api.reorderTodos` |
@@ -99,7 +84,7 @@
 | `restore_todo` | `id: String` | `Todo` | ✅ 恢复后 start/due/done_at + today | `api.restoreTodo` |
 | `complete_todo` | `id: String, done: bool, done_at: Option<String>, expected: Todo` | `TodoTransition` | ✅ 实际变更时导出前后日期及今天 | `api.completeTodo(expected, done, doneAt)` |
 | `list_backlog` | `board_id: Option<String>, project_id: Option<String>` | `Vec<Todo>` | — | `api.listBacklog` |
-| `schedule_todo` | `id: String, date: Option<String>, expected: Todo` | `Todo` | ✅ 变更前后 start/due/done_at + today | `api.scheduleTodo` |
+| `schedule_todo` | `id: String, date: Option<String>, expected: Todo, allow_after_due: Option<bool>` | `Todo` | ✅ 变更前后 start/due/done_at + today | `api.scheduleTodo` |
 
 > `NewTodo`（`workbench-core/src/domain/todos.rs`）= `{ title, board_id?, milestone_id?, project_id?, note?, start_date?, due_date? }`；`start_date` / `due_date` 只收规范 `YYYY-MM-DD`；`start_date` 缺省即进 backlog。
 > `TodoTransition` 返回 `{ task: Todo, applied: bool }`。两种操作均须带上用户所见的完整快照。目标已达成时返回当前记录和 `applied=false`，不改完成时间，不提供撤销。若目标尚未达成且内容已变化，则拒绝写入并由界面重读。
@@ -114,6 +99,8 @@
 > `list_todos_range` / `list_backlog` 的 `project_id`（V2，S4）省略 = 全部，旧行为不变。
 > `list_todos_by_date`：**start-only 排期口径**（`todos::list_by_date`，仅 `start_date = date`）——全景「今日一行」与「最近几天·已做」同源，见 `data-model.md` §9（2026-10-14 修正：此前本行误记为日视图口径，代码实态一直是 start-only；日视图口径由 `list_todos_for_day` 承担）。
 > `list_todos_for_day`（全景首屏重构，2026-10-14）：日视图口径（`todos::list_for_day`）的显式对外读口——全景「最近几天」区块的 未做（往日）/ 要做（今天）消费；与 `list_todos_by_date` 并存不互改。
+> 新建和排期的 `allow_after_due`、编辑的 `patch.allow_after_due` 默认关闭。日历、详情、看板共享确认框。开工日严格晚于截止日才需确认，取消不提交，确认后保留原截止日及逾期信息。已确认过的日期未动时可继续编辑其他字段。里程碑软删除后可保留原关联，不能新挂已删除目标。
+>
 > `schedule_todo(date=None)` = 退回 backlog。
 
 ### 3.3 随手记（6）
@@ -126,10 +113,11 @@
 | `update_quick_note` | `id, content: String` | `QuickNote` | ✅ `[date]` | `api.updateQuickNote` |
 | `delete_quick_note` | `id: String` | `()` | ✅ `[date]` | `api.deleteQuickNote` |
 | `restore_quick_note` | `id: String` | `QuickNote` | ✅ `[date]` | `api.restoreQuickNote` |
-| `search_notes` | `keyword?, board_id?, from?, to?, project_id?, note_id?: Option<String>` | `Vec<QuickNote>` | — | `api.searchNotes`，末参按原记录 id 与其他条件同时筛选，先过滤再限量 |
+| `search_notes` | `keyword?, board_id?, from?, to?, project_id?, note_id?: Option<String>, page?: NotePage` | `Vec<QuickNote>` | — | `api.searchNotes`，可按原记录 ID 与其他条件同时筛选，先过滤再限量 |
 
-> `search_notes` 全部参数可选，按 `date DESC, created_at DESC` 返回；关键词为 `content LIKE %kw%`（灵感池数据源）。
-> `project_id`（V2，S4）省略 = 全部；**旧条目不回填**，`NULL` 即全局视图。
+> `search_notes` 全部参数可选，按 `date DESC, created_at DESC, id DESC` 返回；关键词为 `content LIKE %kw%`（灵感池数据源）。
+> 不传 `page` 兼容原数组接口（最多 500 条）。项目与灵感池传 `page: { limit, cursor }`，limit 为 1 到 100，首批 cursor 为 null。返回至多 limit + 1 条，额外一条仅判断还有下一页。续读传上一批最后一条**已显示**记录的 `{date, created_at, id}`，其余筛选不变。全局分页在数据库内排除归档项目，显式指定项目可查看该项目历史。
+> 不分页时 `project_id`（V2，S4）省略 = 全部；**旧条目不回填**，`NULL` 即全局视图。
 > `restore_quick_note`（批 3，C1）：软删除撤销，语义同 `restore_todo`。
 
 ### 3.4 待决定（5）
@@ -220,13 +208,19 @@
 | `cancel_backup_wait` | `operationId` | `()` | — | `api.cancelBackupWait` |
 | `seed_demo` | — | `usize`（插入条数） | — | `api.seedDemo` |
 
+> 任务变动后刷新当期及后继周、月、季、年报。只因环比受到影响时不补建文件。未能验证生成摘要或检测到手改时保留文件，显式导出返回提示。
+>
 > `export_report` 支持全部五种周期（季/年导出到 `reports/{quarterly,yearly}/`）；`export_today` 只导出今日「日报 + 周报 + 月报」三文件（手动今日导出，不等于写操作联动链）；**写操作联动链自 2026-10-21 起为日/周/月/季/年五文件**（`export_after_dates`，见 [`architecture.md`](./architecture.md)）。`set_export_dir` 空串报错；`seed_demo` 已注入过时报错。
 > `get_migration_report`（2026-10-21）：GUI 只读 V7 迁移报告，普通用户可查看规范化明细与不可解析原值；不存在返回 `{}`；**不**借此开放 MCP settings 全读面。
 > `set_setting` 将持久化偏好交给 `domain/settings.rs` 的 REGISTRY 校验。`ui.launch` 仅接受 `off`、`window`、`tray`，由 `startup.rs` 操作当前用户的工作台登录项。`get_setting` 对该项另可返回 `unavailable` 或 `conflict`。MCP 更改此项需本人在本机确认。
 > `export_all_json`（兼容旧 GUI 返回 `String`）：可信 main 窗口校验后 `spawn_blocking` 调 `export_all_snapshot`，与完整备份共用一致快照/维护门，导出全部业务表（含软删除行）到 `{export_dir}/json/`；旧 `export_all(conn)` 只留测试/兼容，不再生产接线。
 > `workspace_team` 只接受可信主窗口。通过 action 选择账号、团队快照、项目与工作变更、本机私人安排、资料交接或本人授权管理。登录前需核对 inspect 读取的 expected，身份凭据留在系统凭据库。登录后调用需带本次 epoch，操作与返回值见[团队接口](team-api.md)及[资料与委托](team-materials.md)。不经个人同步、插件或通用桌面代理转发。
 
-> `workspace_sync` 限可信主窗口，阻塞操作在后台线程执行。request.action 可取 status、pair、preview、confirm、run、verify、pause、resume、conflicts、resolve、detach。基本参数见[自托管说明](./self-hosting.md)。配对信息只在提交时传入，不记录到设置。预览的 details 请求只对主窗口返回具体差异及文件路径。conflicts 返回修改前、本机、远端和派生草稿。resolve 必须带最新核对 token，choice 可为 remote、local 或 merge，合并时 patch 仅接受指定文字字段。绑定状态下先检查服务器最新进度，草稿已变则拒绝。
+> `workspace_sync` 限可信主窗口，阻塞操作在后台线程执行。request.action 可取 status、pair、preview、confirm、run、verify、pause、resume、conflicts、resolve、detach、sources、choose_primary。基本参数见[自托管说明](./self-hosting.md)。配对信息只在提交时传入，不记录到设置。预览的 details 请求只对主窗口返回具体差异及文件路径。conflicts 返回修改前、本机、远端和派生草稿。resolve 必须带最新核对 token，choice 可为 remote、local 或 merge，合并时 patch 仅接受指定文字字段。绑定状态下先检查服务器最新进度，草稿已变则拒绝。
+
+- status 的 scope 为数据路径、空间和代次的摘要，needs_primary 表示本机有重复的随手记来源。conflicts 在同一读快照返回 scope 和 items。主窗口 resolve 回传 scope、token，只有提交合并时传入文字 patch。
+- 主窗口的 pair 或 preview 如遇同源历史，先返回 sources 与 source_token。用 preview 带回 source_token 和 primary（随手记 ID 到主决定 ID 的映射）可查看选择后的差异，未写入。confirm 原样带回 primary、source_token 和新 preview 指纹。未在配对预览中时，sources 和 choose_primary 可凭同一份清单的令牌及 primary 单独核对本机。
+- 详细预览的 candidates.decisions 与 candidates.todos 分别按 ID 提供设备侧和原始行。confirm 可带 actions（决定 ID 到任务 ID 的映射）。只记录已确认的关系。候选变化、跨项目、已关联或重复指向同一任务均拒绝，操作员命令行不能提交这些选择。
 >
 > `backup_now`（兼容旧 GUI 返回 `String`，已改 async）：可信 main 窗口校验后 `spawn_blocking` 调 `backup::create_backup(..., "full")`；默认输出 db 同级 `backups/<uuid>.json` 独立完整包，不覆盖 DB，不再走仅 SQLite 的 C7 滚动备份，也不在调用线程持维护 guard。
 > 完整备份五命令：`create_full_backup / preview_backup_file / restore_full_backup / backup_progress / cancel_backup_wait`，均只接受可信 main 窗口；创建、预览与恢复在后台执行，进度及取消等待为短同步调用；`operationId` 是前端生成的非零安全整数，仅关联操作，不替代窗口身份校验。create 等维护空闲且可取消等待；预览最多 2 个并行；恢复只接受已显示且哈希相同的包，恢复前自动备份、失败回滚、恢复撤权且不自动续跑。自动滚动 DB 备份（仅 SQLite）保留既有开关，与完整备份不是同一 C7 链路；DTO/覆盖范围见 [`data-model.md §11`](./data-model.md#11-完整备份格式与恢复-dto)。
@@ -245,7 +239,7 @@
 > 校验：名称非空、颜色 `#rrggbb`；`description` 传空串清除。归档语义：项目下待办/灵感默认过滤隐藏，数据保留（前端过滤，后端只翻转 `archived`）。
 > 删除 = 软删除，但项目下还有链接文件夹 / 待办 / 随手记 / 待决定时拒绝（提示先归档）。
 
-### 3.10 项目资料（11 个命令）
+### 3.10 项目资料（12 个命令）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
@@ -259,11 +253,14 @@
 | `update_link` | `id: String, expected: Link, title?, url?, note?: Option<String>` | `Link` | 原始快照必传，写锁内校验修改字段。`null` 保留最新值 | `api.updateLink` |
 | `delete_link` | `id: String` | `()` | — | `api.deleteLink` |
 | `restore_link` | `id: String` | `Link` | — | `api.restoreLink` |
+| `reselect_link_file` | `id: String, expected_url: String, ticket: Option<String>, confirm: bool` | `null` 或选取结果、保存结果 | — | `api.reselectLinkFile` |
 | `open_link` | `id: String, expected_url?: String` | `()` | — | `api.openLink` |
+
+只读文本路径可从可信主窗口调用 `reselect_link_file`。首次不带 ticket、confirm 为 false，仅弹出原生文件选择框。取消返回 null，选定返回 {ticket, url}。第二次传回同一链接 ID、原 URL 和一次性 ticket，取消时 confirm 为 false，确认时为 true。后端只使用本次原生选择的文件，校验原地址、仅展示状态、归属、归档及目标可用性，通过后返回 {id, url}。命令不打开文件，之后仍走 `open_link`。普通 `update_link` 不能直接把只读文件路径换成另一个本机路径。
 
 概览传空项目，返回所有有效项目（含归档）的顶层目录，链接数组为空。详情传项目 ID，在同一读快照内取该项目有效文件夹、链接和跨设备路径标识。按 `folder_id` 分组，不依赖数组下标对应。其他设备的本地路径会标为 `text_only`。实际打开时按当前 URL 重新核对。
 
-桌面新建、修改和删除文件夹或链接时，六个写命令先在写事务里反查当前项目。项目已归档时拒绝操作，避免旧窗口提交到只读项目。归档不影响资料读取和 `restore_link` 撤销。MCP 的桌面操作复用这里的检查。
+桌面新建、修改和删除文件夹或链接时，六个写命令先在写事务里反查当前项目。项目已归档时拒绝操作，避免旧窗口提交到只读项目。归档不影响资料读取和 `restore_link` 撤销。核心层在写事务中再次校验，覆盖 MCP 的 create_link_folder 和 add_link。同步回放独立执行。
 
 > 「链接文件夹」= 项目页左列「**项目相关**」区块的文件夹（C6 改名；V2 时是分组链接列表，**V4/C6 起真嵌套树**：`parent_id`，≤3 层、不跨项目、父链不成环——守卫在 `domain/links.rs::check_parent`）；链接优先，只存标题 + URL + 备注，不抓 favicon。
 > 校验：URL 仅支持 `http/https/file`（≤2048 字符，scheme 白名单在 domain 层收口，`javascript:` 等永远拒绝），标题非空；文件夹下还有链接**或子文件夹**时拒绝删除文件夹。
@@ -485,6 +482,34 @@
 - **旧兼容**：`export_all_json` / `backup_now` 保留旧 `String` 返回，但已 async + 可信 main + `spawn_blocking`；`backup_now` 输出 DB 旁 `backups/<uuid>.json` 独立完整包。旧 C7 仅指启动滚动 SQLite 备份，不替代本组。
 - **DTO/范围**：见 [`data-model.md §11`](./data-model.md#11-完整备份格式与恢复-dto)。
 
+
+<a id="工作空间"></a>
+
+### 3.19 工作空间（3）
+
+| 命令 | 参数 | 返回 | 写后动作 | 前端入口 |
+| --- | --- | --- | --- | --- |
+| `search_workspace` | `query: Value, detail: bool` | `Value` | — | `api.searchWorkspace(query, detail)` |
+| `list_runs` | `filter: runs::Filter` | `runs::Page` | — | `api.listRuns(filter)` |
+| `read_run` | `query: runs::Read` | `runs::Record` | — | `api.readRun(query)` |
+
+`commands/workspace.rs` 以 `list_runs(filter)` 显示项目和任务摘要，`read_run(query)` 显示原始承诺与执行历史，字段见[执行接口](./plugin-extensions.md#执行接口)。界面只读此投影，编辑任务不改写执行。
+
+### 3.20 版本与更新（5）
+
+以下异步命令仅供主窗口使用。表内为 Rust 参数名，前端传入 `pluginId` 和 `fileName`。
+
+| 命令 | 参数 | 返回 | 写后动作 | 前端入口 |
+| --- | --- | --- | --- | --- |
+| `get_update_status` | 无 | `Status` | 本机读缓存和已启用插件 | `api.getUpdateStatus()` |
+| `set_update_auto_check` | `enabled: bool` | `Status` | 保存本机自动检查开关 | `api.setUpdateAutoCheck(enabled)` |
+| `check_for_updates` | 无 | `Status` | 忽略时间限制，更新缓存，发出 `workbench:updates` | `api.checkForUpdates()` |
+| `download_desktop_update` | `version, file_name: String` | `Saved` | 校验后 Windows 启动安装器，Linux 打开目录并给出安装命令 | `api.downloadDesktopUpdate(version, fileName)` |
+| `download_plugin_update` | `plugin_id, version, file_name: String` | `Saved` | 仅保存已校验的 ZIP | `api.downloadPluginUpdate(pluginId, version, fileName)` |
+
+`Status` 返回 `auto_check`、`last_checked_at`（Unix 秒，未检查为空）、`last_error`、`current_version`、`platform`、`source`、`enabled_plugins`（编号到版本的映射）、`desktop_update`（可为空）和 `plugin_updates`。检查请求失败时保留可用缓存，错误见 `last_error`。命令拒绝并发检查，存储失败直接报错。
+
+候选含 `plugin_id`（桌面为空）、`current_version`、`version`、`notes`、`file_name`、`file_url`、`sums_url`。用户确认后仅回传所见版本、文件名和插件编号。后端重新读取并验证候选，不接受调用方提供的地址或保存位置。下载成功返回 `Saved { path, message }`。失败直接报错，不执行未通过校验的包。
 
 ## 4. AppState 与连接管理
 

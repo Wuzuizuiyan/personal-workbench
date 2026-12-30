@@ -1,13 +1,15 @@
 # 个人工作台
 
 > status: active
-> updated: 2026-12-29
+> updated: 2026-12-31
 
 **把今天要做的事、还没想定的问题和已经做过的选择留在同一个地方。** 这是一款支持 Windows 和 Linux 的本地桌面应用，面向独立游戏开发者和需要在多个项目间切换的个人。
 
 ![铅印风格的全景页，展示截止提醒、上次的工作和今天的任务](./app/docs/design/decisions-20261218/press.png)
 
 ## 下载桌面版
+
+0.9.0 正在准备发行，安装包和插件配套版本见[升级须知](./STATUS.md)。下列链接保留现有发行版。
 
 [Linux amd64 0.8.1](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.8.1) · [Windows x64 0.8.0](https://github.com/Wuzuizuiyan/personal-workbench/releases/tag/v0.8.0) · [升级须知](./STATUS.md) · [如何启用插件](./plugins/README.md)
 

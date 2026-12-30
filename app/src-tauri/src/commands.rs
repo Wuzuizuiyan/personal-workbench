@@ -2,6 +2,7 @@
 //! 这里只做连接管理、错误转 String、写后联动 Markdown 导出。
 
 pub mod materials;
+pub mod reselect;
 pub mod workspace;
 
 use crate::db;
@@ -119,22 +120,24 @@ pub fn create_board(state: State<AppState>, name: String, color: String) -> Resu
 
 #[tauri::command]
 pub fn update_board(
-    state: State<AppState>,
-    id: String,
-    name: Option<String>,
-    color: Option<String>,
+    state: State<AppState>, id: String, expected: model::Board,
+    name: Option<String>, color: Option<String>,
 ) -> Result<model::Board, String> {
-    boards::update(&conn(&state)?.context(), &id, name.as_deref(), color.as_deref()).map_err(|e| e.to_string())
+    boards::edit_checked(&conn(&state)?.context(), &id, &expected, |tx, id| {
+        boards::update(tx, id, name.as_deref(), color.as_deref())
+    }).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn archive_board(state: State<AppState>, id: String, archived: bool) -> Result<model::Board, String> {
-    boards::set_archived(&conn(&state)?.context(), &id, archived).map_err(|e| e.to_string())
+pub fn archive_board(state: State<AppState>, id: String, archived: bool, expected: model::Board) -> Result<model::Board, String> {
+    boards::edit_checked(&conn(&state)?.context(), &id, &expected, |tx, id| {
+        boards::set_archived(tx, id, archived)
+    }).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn delete_board(state: State<AppState>, id: String) -> Result<(), String> {
-    boards::delete(&conn(&state)?.context(), &id).map_err(|e| e.to_string())
+pub fn delete_board(state: State<AppState>, id: String, expected: model::Board) -> Result<(), String> {
+    boards::edit_checked(&conn(&state)?.context(), &id, &expected, boards::delete).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -142,13 +145,16 @@ pub fn set_board_manual_progress(
     state: State<AppState>,
     id: String,
     pct: Option<i64>,
+    expected: model::Board,
 ) -> Result<model::Board, String> {
-    boards::set_manual_progress(&conn(&state)?.context(), &id, pct).map_err(|e| e.to_string())
+    boards::edit_checked(&conn(&state)?.context(), &id, &expected, |tx, id| {
+        boards::set_manual_progress(tx, id, pct)
+    }).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn reorder_boards(state: State<AppState>, ids: Vec<String>) -> Result<(), String> {
-    boards::reorder(&conn(&state)?.context(), &ids).map_err(|e| e.to_string())
+pub fn reorder_boards(state: State<AppState>, ids: Vec<String>, expected: Vec<model::Board>) -> Result<(), String> {
+    boards::reorder_checked(&conn(&state)?.context(), &ids, Some(&expected)).map_err(|e| e.to_string())
 }
 
 // ==================== 待办 ====================
@@ -245,9 +251,9 @@ pub fn list_todos_page(
 }
 
 #[tauri::command]
-pub fn create_todo(state: State<AppState>, input: todos::NewTodo) -> Result<model::Todo, String> {
+pub fn create_todo(state: State<AppState>, input: todos::NewTodo, allow_after_due: Option<bool>) -> Result<model::Todo, String> {
     let c = conn(&state)?;
-    let t = todos::create(&c.context(), &input).map_err(|e| e.to_string())?;
+    let t = todos::create_confirmed(&c.context(), &input, allow_after_due.unwrap_or(false)).map_err(|e| e.to_string())?;
     refresh_reports(&c, ReportChange::Todo { before: None, after: Some(&t) });
     Ok(t)
 }
@@ -370,9 +376,10 @@ pub fn schedule_todo(
     id: String,
     date: Option<String>,
     expected: model::Todo,
+    allow_after_due: Option<bool>,
 ) -> Result<model::Todo, String> {
     let c = conn(&state)?;
-    let (before, t) = todos::schedule_checked(&c.context(), &id, date.as_deref(), Some(&expected))
+    let (before, t) = todos::schedule_checked(&c.context(), &id, date.as_deref(), Some(&expected), allow_after_due.unwrap_or(false))
         .map_err(|e| e.to_string())?;
     refresh_reports(&c, ReportChange::Todo { before: Some(&before), after: Some(&t) });
     Ok(t)
@@ -454,8 +461,9 @@ pub fn search_notes(
     to: Option<String>,
     project_id: Option<String>,
     note_id: Option<String>,
+    page: Option<quick_notes::NotePage>,
 ) -> Result<Vec<model::QuickNote>, String> {
-    quick_notes::search_with_id(
+    quick_notes::search_page(
         &*conn(&state)?,
         keyword.as_deref(),
         board_id.as_deref(),
@@ -463,6 +471,7 @@ pub fn search_notes(
         to.as_deref(),
         project_id.as_deref(),
         note_id.as_deref(),
+        page.as_ref(),
     )
     .map_err(|e| e.to_string())
 }
@@ -741,6 +750,62 @@ pub async fn export_all_json(
     joined.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
+// 版本与更新仅限主窗口。下载只接收确认时看到的版本和文件名，不接收 URL 或落盘目录。
+#[tauri::command]
+pub async fn get_update_status(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+) -> Result<crate::updater::Status, String> {
+    crate::desktop::require_main_window(&window)?;
+    crate::updater::status(state.db_path.clone(), None).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_update_auto_check(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<crate::updater::Status, String> {
+    crate::desktop::require_main_window(&window)?;
+    crate::updater::status(state.db_path.clone(), Some(enabled)).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    window: tauri::WebviewWindow,
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::updater::Status, String> {
+    crate::desktop::require_main_window(&window)?;
+    crate::updater::check(&app, state.db_path.clone(), true).await
+        .map_err(|e| e.to_string())?.ok_or_else(|| "请稍后再检查更新".into())
+}
+
+#[tauri::command]
+pub async fn download_desktop_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    version: String,
+    file_name: String,
+) -> Result<crate::updater::Saved, String> {
+    crate::desktop::require_main_window(&window)?;
+    crate::updater::download(state.db_path.clone(), None, version, file_name).await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn download_plugin_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    plugin_id: String,
+    version: String,
+    file_name: String,
+) -> Result<crate::updater::Saved, String> {
+    crate::desktop::require_main_window(&window)?;
+    crate::updater::download(state.db_path.clone(), Some(plugin_id), version, file_name).await
+        .map_err(|e| format!("{e:#}"))
+}
+
 #[tauri::command]
 pub fn get_setting(state: State<AppState>, key: String) -> Result<Option<String>, String> {
     let c = conn(&state)?;
@@ -985,7 +1050,10 @@ pub fn set_plugin_extension(
 ) -> Result<(), String> {
     crate::desktop::require_main_window(&window)?;
     crate::mcp::extensions::set_enabled(&*conn(&state)?, &state.db_path, &id, &expected, enabled)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    use tauri::Emitter;
+    let _ = window.emit("workbench:updates", ());
+    Ok(())
 }
 
 /// Shell/Explorer 边界转换：`std::fs::canonicalize` 在 Windows 返回

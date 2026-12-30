@@ -9,6 +9,120 @@ window.App.registerView('settings', (model, App) => {
   let skillMounted = false;
   let backupRestore = null;
   const COLOR_NAMES = ['蓝色','橙色','绿色','紫色','玫红色','青色','金色','灰色'];
+  // Only the native scheduler checks in the background. A status read is local.
+  let updatesMounted = false, busy = false, refreshPending = false, updateSeq = 0;
+  let updateState;
+  function updateMessage(id, text, error = false) {
+    const el = U.$(id);
+    el.textContent = text;
+    el.classList.toggle('error', error);
+  }
+
+  function setUpdateBusy(value) {
+    busy = value;
+    U.$('update-check').disabled = value;
+    U.$('update-auto').disabled = value || !updateState;
+    for (const button of U.$('update-list').querySelectorAll('button')) button.disabled = value;
+  }
+
+  async function runUpdate(action) {
+    if (busy) return;
+    ++updateSeq;
+    setUpdateBusy(true);
+    try { await action(); }
+    catch (e) { updateMessage('update-result', e.message || String(e), true); }
+    finally {
+      setUpdateBusy(false);
+      if (refreshPending) {
+        refreshPending = false;
+        await refreshUpdates();
+      }
+    }
+  }
+
+  function confirmDownload(item, label, linux) {
+    return runUpdate(async () => {
+      const next = item.plugin_id ? '只保存 ZIP 文件，不会自动安装或启用。' :
+        linux ? '校验通过后打开下载目录，并显示安装命令。' : '校验通过后将启动 Windows 安装程序，请先保存工作。';
+      if (!await Dialog.confirm({
+        title: label + ' ' + item.version,
+        message: '从 GitHub 下载 ' + item.file_name + ' 并核对同一版本的 SHA-256。' + next,
+        okText: label,
+      })) return;
+      updateMessage('update-result', '正在下载并校验 ' + item.file_name + '…');
+      const saved = item.plugin_id
+        ? await api.downloadPluginUpdate(item.plugin_id, item.version, item.file_name)
+        : await api.downloadDesktopUpdate(item.version, item.file_name);
+      updateMessage('update-result', saved.message + '\n' + saved.path);
+    });
+  }
+
+  function displayUpdates(state) {
+    updateState = state;
+    const items = [state.desktop_update, ...state.plugin_updates].filter(Boolean);
+    const names = { workflow: '工作流', retrospective: '工作复盘', library: '资料索引' };
+    const name = id => Object.hasOwn(names, id) ? names[id] : id;
+    const installed = Object.entries(state.enabled_plugins).map(([id, v]) => name(id) + ' ' + v);
+    U.$('update-version').textContent = '个人工作台 ' + state.current_version;
+    U.$('update-plugins').textContent = installed.length ? '已启用插件　' + installed.join(' · ') : '暂无已启用插件';
+    const toggle = U.$('update-auto');
+    toggle.disabled = busy;
+    toggle.setAttribute('aria-checked', String(state.auto_check));
+    toggle.textContent = state.auto_check ? '已开启' : '已关闭';
+    U.$('update-last').textContent = state.last_checked_at == null ? '尚未检查更新' :
+      '上次检查　' + new Date(state.last_checked_at * 1000).toLocaleString('zh-CN');
+    U.$('update-dot').hidden = U.$('update-tab-dot').hidden = !items.length;
+    const title = items.length ? '设置，有 ' + items.length + ' 项更新' : '设置';
+    U.$('settings-nav').title = title;
+    U.$('settings-nav').setAttribute('aria-label', title);
+    U.$('updates-tab').setAttribute('aria-label', items.length ? '版本与更新，有可用更新' : '版本与更新');
+    updateMessage('update-status', state.last_error || (items.length ? '有 ' + items.length + ' 项可用更新' :
+      state.last_checked_at == null ? '' : '暂未发现可用更新'), !!state.last_error);
+    const linux = state.platform === 'linux';
+    U.$('update-list').replaceChildren(...items.map(item => {
+      const article = document.createElement('article');
+      const title = document.createElement('h3');
+      title.textContent = (item.plugin_id ? name(item.plugin_id) : '桌面版') + '　' +
+        item.current_version + ' → ' + item.version;
+      const notes = document.createElement('p');
+      notes.textContent = item.notes || '此版本未提供更新日志。';
+      const button = document.createElement('button');
+      button.className = item.plugin_id ? 'btn' : 'btn primary';
+      button.textContent = item.plugin_id ? '下载插件包 (.zip)' : linux ? '下载安装包' : '下载并安装';
+      button.onclick = () => confirmDownload(item, button.textContent, linux);
+      article.append(title, notes, button);
+      return article;
+    }));
+  }
+
+  async function refreshUpdates() {
+    if (busy) { refreshPending = true; return; }
+    const mine = ++updateSeq;
+    try {
+      const state = await api.getUpdateStatus();
+      if (mine === updateSeq) displayUpdates(state);
+    } catch (e) {
+      if (mine === updateSeq) updateMessage('update-status', '读取更新状态失败。' + (e.message || String(e)), true);
+    }
+  }
+
+  async function mountUpdates() {
+    if (updatesMounted) return;
+    updatesMounted = true;
+    U.$('update-auto').onclick = () => runUpdate(async () => {
+      displayUpdates(await api.setUpdateAutoCheck(!updateState.auto_check));
+      updateMessage('update-result', '');
+    });
+    U.$('update-check').onclick = () => runUpdate(async () => {
+      updateMessage('update-result', '正在检查更新…');
+      displayUpdates(await api.checkForUpdates());
+      updateMessage('update-result', '');
+    });
+    try { await window.__TAURI__?.event?.listen('workbench:updates', refreshUpdates); }
+    catch { /* Opening the tab also refreshes local state. */ }
+    await refreshUpdates();
+  }
+
   function initGroups() {
     const tabs=[...document.querySelectorAll('#view-settings [data-preference]')];
     const panels=[...document.querySelectorAll('#settings-page [data-group]')];
@@ -16,6 +130,7 @@ window.App.registerView('settings', (model, App) => {
       tab.onclick=()=>{
         for (const b of tabs) b.setAttribute('aria-pressed',String(b===tab));
         for (const p of panels) p.hidden=p.dataset.group!==tab.dataset.preference;
+        if (tab.dataset.preference==='updates') void refreshUpdates();
         if (tab.dataset.preference==='legacy') loadMigrationReport();
         if (tab.dataset.preference==='sync') WorkbenchSync.show();
         else WorkbenchSync.hide();
@@ -291,6 +406,7 @@ window.App.registerView('settings', (model, App) => {
   let refreshLaunch, refreshMinimize;
   function init() {
     initGroups();
+    void mountUpdates();
     WorkbenchSync.init();
     const linux = /^Linux/i.test(globalThis.navigator?.platform || '');
     if (linux) {
@@ -429,6 +545,7 @@ window.App.registerView('settings', (model, App) => {
   }
 
   async function render(isCurrent = model.begin()) {
+    if (!U.$('updates-panel').hidden) void refreshUpdates();
     void refreshLaunch();
     void refreshMinimize();
     await App.refreshBoards();
@@ -445,7 +562,8 @@ window.App.registerView('settings', (model, App) => {
     // 所有板块操作都可直接用键盘找到。
     const el = U.$('settings-boards');
     el.innerHTML = App.catalog.boards.length ? '' : '<div class="empty">还没有板块</div>';
-    App.catalog.boards.forEach((b,index) => {
+    const shownBoards = App.catalog.boards;
+    shownBoards.forEach((b,index) => {
       const row = document.createElement('div');
       row.className = 'b-line';
       row.dataset.boardId=b.id;
@@ -470,22 +588,22 @@ window.App.registerView('settings', (model, App) => {
           if (act === 'rename') {
             const v = await Dialog.prompt('板块改名', '板块名称', b.name);
             if (!v?.trim() || v.trim()===b.name) return;
-            await api.updateBoard(b.id, v.trim(), null);
+            await api.updateBoard(b, v.trim(), null);
           } else if (act === 'color') {
             const v = await Dialog.prompt('板块换色', '颜色', b.color, { hint: '格式 #rrggbb，如 #5b8def' });
             if (!v || v===b.color) return;
             if (!/^#[0-9a-f]{6}$/i.test(v.trim())) {U.toast('颜色应为六位色值，如 #327665');return}
-            await api.updateBoard(b.id, null, v.trim());
+            await api.updateBoard(b, null, v.trim());
           } else if (act === 'archive') {
-            await api.archiveBoard(b.id, !b.archived);
+            await api.archiveBoard(b, !b.archived);
           } else if (act === 'up' || act === 'down') {
-            const ids = App.catalog.boards.map((x) => x.id);
+            const ids = shownBoards.map((x) => x.id);
             const i = ids.indexOf(b.id);
             if (i<0) return;
             const j = act === 'up' ? i - 1 : i + 1;
             if (j < 0 || j >= ids.length) return;
             [ids[i], ids[j]] = [ids[j], ids[i]];
-            await api.reorderBoards(ids);
+            await api.reorderBoards(ids, shownBoards);
           } else if (act === 'delete') {
             const okDel = await Dialog.confirm({
               title: '删除板块',
@@ -494,7 +612,7 @@ window.App.registerView('settings', (model, App) => {
               danger: true,
             });
             if (!okDel) return;
-            await api.deleteBoard(b.id);
+            await api.deleteBoard(b);
           }
           await App.renderView('settings');
           if (!model.active()) return;

@@ -49,6 +49,17 @@ fn personal_mcp_reports_only_local_expiry_without_mutating_the_session() {
         .with_timezone(&chrono::FixedOffset::east_opt(8 * 3600).unwrap())
         .to_rfc3339();
     check(Some(s), "signed_in", Some(true));
+    let mut permanent = session();
+    permanent.expires_at = "9999-12-31T00:00:00.000Z".into();
+    let mut vault = Vault::temporary();
+    vault.set(Some(permanent)).unwrap();
+    let status = connection_status(&vault);
+    assert_eq!(status["status"], "signed_in");
+    assert_eq!(status["signed_in"], true);
+    assert_eq!(status["expires_at"], Value::Null);
+    assert_eq!(status["server_verified"], false);
+    assert!(status["next"].as_str().unwrap().contains("无固定期限"));
+    assert!(Client::active(&mut vault, None).unwrap().is_some());
     let mut expired = session();
     expired.expires_at = (Utc::now() - Span::hours(1)).to_rfc3339();
     check(Some(expired), "expired", Some(false));
@@ -264,10 +275,7 @@ fn no_private_or_nested_fields_cross_the_public_port() {
         "material_id":"m","expected_version":2,"request_id":Uuid::new_v4().to_string(),
         "tasks":[{"task_id":"t","expected_version":3,"acceptance":"仅首次启动"}]});
     personal::public_change(&apply).unwrap();
-    assert_eq!(
-        personal::validate_change(&apply, true).unwrap_err().code,
-        "input"
-    );
+    personal::validate_change(&apply, true).unwrap();
     for key in [
         "private",
         "steps",
@@ -452,17 +460,55 @@ fn personal_backup_neither_resurrects_team_login_nor_rewinds_private_notes() {
 }
 
 #[test]
-fn plan_writes_are_for_members_and_never_accept_private_content() {
+fn member_and_delegated_plan_writes_never_accept_private_content() {
     let mut change = json!({"op":"task_update","task_id":"t","request_id":Uuid::new_v4().to_string(),
         "expected_version":1,"planned_start":"2027-01-13","planned_end":null,"milestone_id":"m"});
     personal::public_change(&change).unwrap();
-    assert!(personal::validate_change(&change, true).is_err());
+    personal::validate_change(&change, true).unwrap();
     change["planned_end"] = json!({"note":"private"});
     assert!(personal::public_change(&change).is_err());
     let mut phase = json!({"op":"phase_activate","phase_id":"p","reason":"通过",
         "request_id":Uuid::new_v4().to_string(),"expected_version":2,"project_version":4});
     personal::public_change(&phase).unwrap();
-    assert!(personal::validate_change(&phase, true).is_err());
+    personal::validate_change(&phase, true).unwrap();
     phase["private"] = json!({"steps":[]});
     assert!(personal::public_change(&phase).is_err());
+    assert!(personal::validate_change(&phase, true).is_err());
+}
+
+#[test]
+fn batch_and_board_fields_are_checked_before_dispatch() {
+    let batch = json!({"op":"task_batch_create","project_id":"p","title":"测试","purpose":"核对","acceptance":"可用",
+        "request_id":Uuid::new_v4().to_string(),"assignee_ids":["a","b"],"board_id":"group","planned_start":"2028-02-29"});
+    let board = json!({"op":"board_update","request_id":Uuid::new_v4().to_string(),"board_id":"group","expected_version":1,
+        "color":"#123abc","manual_progress":0,"sort_order":-5});
+    let assign = json!({"op":"assign","task_id":"t","assignee_id":null,"expected_version":2,"request_id":Uuid::new_v4().to_string()});
+    for agent in [true, false] {
+        for request in [&batch, &board, &assign] {
+            personal::validate_change(request, agent).unwrap();
+        }
+        for (request, key, value) in [
+            (&batch, "assignee_ids", json!([])),
+            (&batch, "assignee_ids", json!(["a", "a"])),
+            (&batch, "assignee_ids", json!(["a", note()])),
+            (&batch, "board_id", note()),
+            (&batch, "planned_end", json!("2028-02-28")),
+            (&batch, "due_date", json!("2028-02-30")),
+            (&board, "manual_progress", json!(100.5)),
+            (&board, "manual_progress", json!(-1)),
+            (&board, "board_id", Value::Null),
+            (&board, "color", json!("url(test)")),
+            (&assign, "assignee_id", note()),
+            (&assign, "expected_version", json!(0)),
+        ] {
+            let mut bad = request.clone();
+            bad[key] = value;
+            assert!(personal::validate_change(&bad, agent).is_err());
+        }
+    }
+    for op in ["project_create", "delegate", "revoke", "login"] {
+        let mut denied = json!({"op":op,"request_id":Uuid::new_v4().to_string()});
+        denied["title"] = json!("禁止");
+        assert!(personal::validate_change(&denied, true).is_err());
+    }
 }

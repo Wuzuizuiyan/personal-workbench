@@ -491,3 +491,43 @@ fn queued_operation_survives_abrupt_application_exit() {
     assert_eq!(pending(&c).unwrap(), 1);
     flush(&c);
 }
+
+#[test]
+fn conflict_scope_survives_restart_but_separates_paths_spaces_and_epochs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("first.db");
+    let other = dir.path().join("second.db");
+    for p in [&path, &other] {
+        drop(db::open_initialized(p).unwrap());
+    }
+    let scope = |path: &std::path::Path| {
+        control(path, json!({"action":"status"})).unwrap()["scope"].clone()
+    };
+    let local = scope(&path);
+    assert_eq!(scope(&path), local);
+    assert_ne!(scope(&other), local);
+    let c = db::connect(&path).unwrap();
+    c.execute_batch(
+        "INSERT INTO sync_state(id,workspace,epoch,device,phase)
+        VALUES(1,'workspace','epoch','dev','ready')",
+    )
+    .unwrap();
+    let one = scope(&path);
+    assert_ne!(one, local);
+    assert_eq!(
+        control(&path, json!({"action":"conflicts"})).unwrap()["scope"],
+        one
+    );
+    c.execute_batch("UPDATE sync_state SET workspace='two'")
+        .unwrap();
+    assert_ne!(scope(&path), one);
+    c.execute_batch("UPDATE sync_state SET workspace='workspace',epoch='other'")
+        .unwrap();
+    assert_ne!(scope(&path), one);
+    let err = control(
+        &path,
+        json!({"action":"resolve","scope":one,"token":"stale","choice":"remote"}),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("工作空间"));
+}

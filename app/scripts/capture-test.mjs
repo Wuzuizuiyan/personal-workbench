@@ -66,7 +66,11 @@ try {
         case 'search_notes': {
           // 模拟超出普通窗口的旧记录与迟到响应。
           if (a.keyword === '样机') await new Promise((r) => { fixture.release = r; });
-          return notes.filter((n) => matches(n, n.content) && (a.noteId ? n.id === a.noteId : n.id !== 'older'));
+          const rows = notes.filter((n) => matches(n, n.content) && (a.noteId ? n.id === a.noteId : n.id !== 'older'));
+          if (!a.page) return rows;
+          const { cursor, limit } = a.page;
+          const start = cursor ? rows.findIndex(n => n.id === cursor.id) + 1 : 0;
+          return rows.slice(start, start + limit + 1);
         }
         case 'add_quick_note': {
           if (fixture.fail) throw new Error('模拟保存失败');
@@ -379,10 +383,17 @@ try {
   await page.evaluate(() => {
     fixture.notes.length = 0;
     for (let i = 0; i < 500; i++) fixture.notes.push({
-      id: 'bulk' + i, date: U.todayStr(), content: '场景交互'.repeat(i % 5 ? 1 : 80),
+      id: 'bulk' + i, date: U.todayStr(), created_at: U.todayStr() + ' 10:00:00', content: '场景交互'.repeat(i % 5 ? 1 : 80),
     });
     return Capture.notes();
   });
+  const loadMore = loc('#pool-list').getByRole('button', { name:'加载更多' });
+  for (let count=50; count<500; count+=50) {
+    assert.equal(await loc('#pool-list .n-row').count(), count);
+    await loadMore.click();
+    assert.equal((await calls('search_notes')).at(-1).page.cursor.id, 'bulk' + (count-1));
+  }
+  assert.equal(await loadMore.count(), 0);
   assert.equal(await loc('#pool-list .n-row').count(), 500);
   assert.equal(await loc('#pool-list .u-clamp-btn').count(), 100);
   const firstLong = loc('#pool-list .u-clamp-btn').first();

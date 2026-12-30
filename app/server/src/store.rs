@@ -149,7 +149,7 @@ pub fn upload(c: &Connection, actor: &str, input: &Upload) -> Result<Value> {
         }
     }
     c.execute_batch("PRAGMA defer_foreign_keys=ON;")?;
-    for item in &input.rows {
+    for item in source_release_first(&input.rows) {
         item.put(c)?;
     }
     validate_links(c)?;

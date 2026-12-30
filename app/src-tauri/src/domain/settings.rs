@@ -57,6 +57,10 @@ fn is_dir_or_empty(v: &str) -> bool {
 const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "ui.style", default: "press", internal: false, validate: is_style },
     SettingSpec { key: "ui.minimize_to_tray", default: "1", internal: false, validate: is_switch },
+    SettingSpec { key: "update.auto_check", default: "true", internal: false, validate: is_switch },
+    SettingSpec { key: "update.last_checked_at", default: "", internal: true, validate: any },
+    SettingSpec { key: "update.etag", default: "", internal: true, validate: any },
+    SettingSpec { key: "update.cached_result", default: "", internal: true, validate: any },
     SettingSpec { key: "theme", default: "auto", internal: false, validate: is_theme },
     SettingSpec { key: "overdue_hour", default: "21", internal: false, validate: is_hour },
     SettingSpec { key: "export_dir", default: "", internal: false, validate: any },
