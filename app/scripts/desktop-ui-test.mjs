@@ -88,6 +88,8 @@ async function run(call) {
     assert.equal(added.length,1);
     assert.equal(backlog.length,before.size+1);
     const action=await call('get_todo',{id:added[0].id});
+    assert.equal(resolved.followup.kind,'task');
+    assert.equal(resolved.followup.todo_id,action.id);
     assert.equal(action.title,'制作回港邮戳动效');
     assert.equal(action.project_id,resolved.project_id);
     assert.equal(action.board_id,resolved.board_id);
@@ -100,6 +102,7 @@ async function run(call) {
     const garden=(await call('list_decisions',{project_id:ids.projects.garden,status:'decided'}))
       .items.find(d=>d.id===ids.decisions.garden);
     assert.equal(garden.resolution,'保留手动微调，暂不增加吸附。');
+    assert.equal(garden.followup.kind,'record');
     assert.equal(garden.source_note_id,ids.notes.garden);
     assert.deepEqual(new Set((await call('list_backlog',{})).items.map(t=>t.id)),new Set(backlog.map(t=>t.id)));
     assert.equal((await call('list_decisions',{status:'pending'})).items.length,0);

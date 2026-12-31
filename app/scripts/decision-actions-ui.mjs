@@ -21,8 +21,10 @@ export async function testDecisionUI(mcp,legacy) {
     queue=response.catch(()=>{});
     return response;
   }
-  const writes=[],errors=[];
+  const writes=[],errors=[],ranges=[];
   const project_id=(await call('create_project',{name:'界面试用',color:'#214e59'})).id;
+  const checkRange=route=>assert.deepEqual(ranges.splice(0),
+    [['0001-01-01','9999-12-31',null,true,project_id]],route);
   const create=title=>call('create_decision',{project_id,title,context:'根据交接实际体验核对'});
   const decisions=async()=>(await call('list_decisions',{project_id})).items;
   const read=async d=>(await decisions()).find(v=>v.id===d.id);
@@ -33,6 +35,8 @@ export async function testDecisionUI(mcp,legacy) {
     if(name==='set_setting')return;
     if(['list_boards','list_projects','list_backlog'].includes(name))return (await call(name,query)).items;
     if(['list_todos_range','list_todos_page'].includes(name)){
+      // Keep the raw desktop arguments. MCP accepts omitted dates, Tauri requires both.
+      if(name==='list_todos_range')ranges.push([args.from,args.to,args.boardId,args.includeBacklog,args.projectId]);
       const page=await call('list_todos',query);
       return name==='list_todos_page'?page:page.items;
     }
@@ -116,6 +120,7 @@ export async function testDecisionUI(mcp,legacy) {
     else assert.equal(await field('route').inputValue(),'record','默认留依据，避免误生成待办');
     await save();
     assert.equal((await read(record)).resolution,'沿用原名');
+    assert.equal(ranges.length,0,'仅记录无需读取任务');
     assert.equal((await tasks()).length,0);
     await open(spawn);
     await field('answer').fill('增加并发认领测试');
@@ -123,6 +128,7 @@ export async function testDecisionUI(mcp,legacy) {
     await field('taskTitle').fill('验证并发认领');
     await fits();
     await save();
+    if(!legacy)checkRange('生成任务前应核对项目内同名任务');
     const [task]=await tasks();
     assert.equal(task.title,'验证并发认领');
     assert.equal(task.start_date,null);
@@ -165,9 +171,11 @@ export async function testDecisionUI(mcp,legacy) {
     await el('.capture-overlay [data-save]').click();
     await el('.capture-error').waitFor();
     assert.match(await el('.capture-error').innerText(),/同名/);
+    checkRange('创建前重新检查重名');
     assert.equal(writes.length,count);
     await field('route').selectOption('task');
     await field('existing').selectOption(task.id);
+    checkRange('关联已有行动时读取项目任务');
     await save();
     assert.equal((await read(linked)).followup.todo_id,task.id);
     assert.equal((await tasks()).length,1);
@@ -181,9 +189,11 @@ export async function testDecisionUI(mcp,legacy) {
     await field('answer').fill('只继续讨论');
     await field('route').selectOption('current');
     await field('existing').selectOption(task.id);
+    checkRange('改变当前工作时重新读取进行中任务');
     assert.deepEqual(await field('existing').evaluate(e=>[...e.options].map(o=>o.value).filter(Boolean)),[task.id]);
     await save();
     assert.equal((await read(current)).followup.kind,'current');
+    assert.equal((await read(current)).followup.todo_id,task.id);
     assert.deepEqual((await tasks()).map(t=>t.id).sort(),[task.id,backlog.id].sort());
     await call('complete_todo',{id:task.id});
     await open(linked,'verify','decided');

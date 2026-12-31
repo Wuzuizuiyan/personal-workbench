@@ -88,17 +88,21 @@ function Find-TrialControl([string]$Name,[string]$Kind='Button') {
     $labels = ($controls | ForEach-Object { $_.Current.Name }) -join ' | '
     throw "未找到 $Kind $Name / 当前控件 $labels"
 }
-function Invoke-TrialAction([string]$Name) {
+function Invoke-TrialAction([string]$Name,[string]$Kind='Button') {
     # 改主题及调整窗口时 WebView 会重绘，只允许重新查找无写入的导航入口。
     for ($tryIndex=0; $tryIndex -lt 3; $tryIndex++) {
         try {
-            $button = Find-TrialControl $Name
+            $button = Find-TrialControl $Name $Kind
             $pattern = $null
             if ($button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) {
                 $pattern.Invoke()
             } elseif ($button.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$pattern)) {
                 $pattern.Toggle()
-            } else { throw '缺少 Invoke 和 Toggle 模式' }
+            } elseif ($Kind -eq 'ComboBox' -and $button.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) {
+                $pattern.Expand()
+            } elseif ($Kind -eq 'ListItem' -and $button.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)) {
+                $pattern.Select()
+            } else { throw "控件不支持预期操作 $Kind / $Name" }
             break
         } catch {
             $cause=$_.Exception.GetBaseException()
@@ -290,9 +294,11 @@ try {
         Save-TrialView 'decisions'
         Invoke-TrialAction '^做出决定$'
         Set-TrialInput '你的结论' '回港时只展示邮戳，保留安静的结尾。' 'Edit'
-        Set-TrialInput '任务标题' '制作回港邮戳动效' 'Edit'
+        Invoke-TrialAction '接下来做什么' 'ComboBox'
+        Invoke-TrialAction '^生成未排期任务$' 'ListItem'
+        Set-TrialInput '下一步行动' '制作回港邮戳动效' 'Edit'
         Save-TrialView 'record-and-create'
-        Invoke-TrialAction '^记录并生成任务$'
+        Invoke-TrialAction '^记录并生成未排期任务$'
         $null = Find-TrialControl '^已决定\s*1$'
         Invoke-TrialAction '^已决定'
         $null = Find-TrialControl '回港时只展示邮戳' 'Text'
@@ -307,10 +313,7 @@ try {
         $null = Find-TrialControl '手柄微调比较费力' 'Text'
         Invoke-TrialAction '^做出决定$'
         Set-TrialInput '你的结论' '保留手动微调，暂不增加吸附。' 'Edit'
-        $spawn = Find-TrialControl '同时生成一条未排期任务' 'CheckBox'
-        $toggle = $spawn.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-        if ($toggle.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { throw '未排期任务初始选项异常' }
-        $toggle.Toggle()
+        $null = Find-TrialControl '接下来做什么' 'ComboBox'
         $null = Find-TrialControl '^仅记录结论$'
         Save-TrialView 'record-only'
         Invoke-TrialAction '^仅记录结论$'

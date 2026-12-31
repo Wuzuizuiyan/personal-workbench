@@ -40,7 +40,7 @@ window.DecisionActions = (() => {
       ${verify ? '<button class="btn" data-verify>记录验证结果</button>' : ''}
     </section>`;
   }
-  const tasks = async d => (await api.listTodosRange(null,null,null,true,d.project_id))
+  const tasks = async d => (await api.listTodosRange('0001-01-01','9999-12-31',null,true,d.project_id))
     .filter(t => (t.project_id || null) === (d.project_id || null));
   async function writable(d) {
     if (d.project_id) await App.refreshProjects();
