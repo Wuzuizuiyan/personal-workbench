@@ -386,6 +386,100 @@ async fn workflow_reconnect_preserves_confirmed_scope() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "requires distribution files"]
+async fn workflow_selects_and_transfers_in_one_run() -> Result<()> {
+    let f = Fixture::new();
+    f.install("workflow")?;
+    let task = f.task()?;
+    let preview = f
+        .workflow("catalog", &task, json!({"goal":"设计角色成长草案"}), false)
+        .await?;
+    assert_eq!(preview["selection"]["profile"], "design");
+    let start = f
+        .workflow(
+            "begin",
+            &task,
+            json!({"goal":"设计角色成长草案","why":"验证前期体验","acceptance":"成长反馈可见","next":"对比节奏"}),
+            true,
+        )
+        .await?;
+    assert_eq!(start["route"]["next"]["id"], "explore");
+    let mut v = start.clone();
+    for (id, summary) in [
+        ("explore", "比较即时解锁和累计解锁"),
+        ("sample", "两关成长表"),
+        ("evaluate", "两关内可看到成长反馈"),
+    ] {
+        v = f
+            .workflow(
+                "progress",
+                &task,
+                json!({"head":v["head"],"step":id,"summary":summary,
+                    "evidence":["示例表前两行","未覆盖长期平衡"]}),
+                true,
+            )
+            .await?;
+    }
+    assert_eq!(v["can_finish"], true);
+    let switch = json!({"to":"development","collaboration":"solo","reason":"制作可操作示例",
+        "solo_basis":{"scope":"设计角色成长草案","reason":"仅对两关草案做离线试验",
+            "source":"示例会话第 2 条","quote":"这次可以由你单人完成本任务"},
+        "carry":"两关成长表 <draft>","source":"示例用户选定即时解锁，允许制作"});
+    let next = f
+        .workflow(
+            "progress",
+            &task,
+            json!({"head":v["head"],"switch_profile":switch}),
+            true,
+        )
+        .await?;
+    assert_eq!(next["run_id"], start["run_id"]);
+    assert_eq!(next["plan"], start["plan"]);
+    assert_eq!(next["effective"]["profile"], "development");
+    assert_eq!(next["route"]["transfers"][0]["previous"], json!([2, 3, 4]));
+    assert_eq!(next["can_finish"], false);
+    let filter = json!({"project_id":task["project_id"]});
+    let list = f.operation("workflow", "list", filter.clone(), false).await?;
+    assert_eq!(list[0]["route"]["next"], "交回实现");
+    let html = f.operation("workflow", "view", filter, false).await?;
+    let html = html.as_str().unwrap();
+    assert!(html.contains("两关成长表 &lt;draft&gt;") && !html.contains("<draft>"));
+    let built = f
+        .workflow(
+            "progress",
+            &task,
+            json!({"head":next["head"],"summary":"完成两关示例",
+                "step":{"id":"build","version":"demo-01"},"evidence":["两关离线样例"]}),
+            true,
+        )
+        .await?;
+    assert_eq!(built["can_finish"], false);
+    let checked = f
+        .workflow(
+            "progress",
+            &task,
+            json!({"head":built["head"],"summary":"已核对两关反馈",
+                "step":{"id":"check","version":"demo-01","procedure":"从第一关连续运行两关","limits":"尚未独立验证长期体验"},
+                "evidence":["本地运行示例两关可见反馈","单人自查，未独立验收"]}),
+            true,
+        )
+        .await?;
+    assert_eq!(checked["acceptance_basis"]["state"], "self_check");
+    assert_eq!(checked["can_finish"], true);
+    let closed = f
+        .workflow(
+            "finish",
+            &task,
+            json!({"head":checked["head"],"result":"两关示例已交付"}),
+            true,
+        )
+        .await?;
+    assert_eq!(closed["audit"]["route"]["profile"], "development");
+    assert_eq!(closed["audit"]["delivered"], true);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires distribution files"]
 async fn workflow_handoff() -> Result<()> {
     let f = Fixture::new();
     let version = f.install("workflow")?;
@@ -419,11 +513,16 @@ async fn workflow_handoff() -> Result<()> {
     assert_eq!(decided["plan"]["goal"], "原始目标");
     assert_eq!(decided["effective"]["goal"], "候选目标");
     assert_eq!(decided["pending"], json!([]));
+    assert_eq!(decided["can_finish"], false);
+    let evidence = json!({"head":decided["head"],"summary":"核对目标调整回执","deliverable":1,
+        "alignment":"同时保留原定和调整后的目标","next":"交付",
+        "evidence":["记录中的原始目标和候选目标分别保留，待决定已清空"]});
+    let checked = f.workflow("progress", &task, evidence, true).await?;
     let delivered = f
         .workflow(
             "finish",
             &task,
-            json!({"head":decided["head"],"result":"记录可回查"}),
+            json!({"head":checked["head"],"result":"记录可回查"}),
             true,
         )
         .await?;
