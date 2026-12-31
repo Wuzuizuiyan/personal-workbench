@@ -18,6 +18,8 @@ use std::{
 };
 
 const QUERIES: &[&str] = &[
+    "get_update_status",
+    "plugin_update_status request_id",
     "plugin_inventory",
     "list_plugin_records plugin_id collection prefix? include_archived? limit? offset?",
     "read_plugin_record plugin_id collection key revision?",
@@ -60,6 +62,12 @@ const QUERIES: &[&str] = &[
 ];
 
 const ACTIONS: &[&str] = &[
+    "set_update_auto_check enabled",
+    "check_for_updates",
+    "download_desktop_update version file_name",
+    "download_plugin_update plugin_id version file_name",
+    "prepare_plugin_update plugin_id version file_name",
+    "install_plugin_update request_id expected",
     "export_plugin_data plugin_id",
     "execute_plugin plugin_id action params request_id expected?",
     "register_object object project_id? title summary locator version availability metadata? expected_revision?",
@@ -97,9 +105,11 @@ const ACTIONS: &[&str] = &[
 ];
 
 const REVIEW: &[&str] = &[
+    "request_plugin_update request_id expected",
     "open_team server?",
     "open_plugins_dir",
-    "open_link id",
+    "open_link id expected_url?",
+    "reselect_link_file id expected_url target_url",
     "open_skills_dir",
     "set_plugin_extension id expected enabled",
     "apply_skill_revision todo_id fingerprint",
@@ -158,7 +168,6 @@ const ALIASES: &[(&str, &str)] = &[
 const PREFERENCES: &[&str] = &[
     "theme",
     "ui.style",
-    "ui.minimize_to_tray",
     "ui.current_project",
     "pano_mode",
     "pano_stream_days",
@@ -201,6 +210,8 @@ pub(super) fn catalog() -> Value {
     }
     json!({"items":out, "preferences":PREFERENCES,"review_preferences":PRIVATE,
     "guide":[
+        "reselect_link_file 只处理 text_only 的本机资料。传 id、expected_url、target_url（file:/// 本机完整地址）。如本人已在主窗口委托相同资料和文件，会自动匹配单次许可并完成。未委托则提交一次核对，按 review_status 回查后再读 list_links。不会打开文件。",
+        "版本更新先查 get_update_status，手动检查用 check_for_updates。download_desktop_update 仅校验保存，不启动程序。插件用 prepare_plugin_update 检查配套与权限。已有本机委托时凭 request_id、expected 调 install_plugin_update；否则经 request_plugin_update 申请一次。用 plugin_update_status 核对最终结果，另查 list_plugin_extensions 验证可用。勿把文字同意当成授权凭据。",
         "已批准扩展的写入需要可回查时，用 execute_plugin 传 plugin_id、action、params、稳定 request_id。先查 plugin_receipt，再决定如何继续。停用后，plugin_inventory、list_plugin_records、read_plugin_record、export_plugin_data 仍可取回用户资料。",
         "discover 用 query 按需找对象与工具，按 next_offset 续读。describe_object 传 object {source,kind,id} 核对版本、依赖、授权与相关执行。register_object 只维护 external/ 来源，更新带 expected_revision，metadata 可含 keywords、refs 和 capability。",
         "list_runs 可按项目、待办、提供者或 object {source,kind,id} 查执行摘要。read_run 默认只取原约定和最新事件，历史从 after=0 开始按 next_after 续读。",
@@ -225,6 +236,13 @@ pub(super) async fn call(
 ) -> Result<Json<DesktopResponse>, McpError> {
     let outcome = tokio::task::spawn_blocking(move || {
         let params = request.params.unwrap_or_else(|| json!({}));
+        if crate::updater::handles(&request.action) {
+            validate(&request.action, &params, write)?;
+            // This worker has no DB lock. Reuse the MCP runtime for the network
+            // phase and keep the existing validation/transport error boundary.
+            return tokio::runtime::Handle::current()
+                .block_on(crate::updater::desktop_operation(db, &request.action, params));
+        }
         execute(&db, &request.action, &params, write)
     })
     .await
@@ -306,6 +324,9 @@ pub(super) fn validate(action: &str, p: &Value, write: bool) -> Result<bool> {
 
 fn execute(db: &Path, action: &str, p: &Value, write: bool) -> Result<Value> {
     if validate(action, p, write)? {
+        if action == commands::reselect::ACTION {
+            return commands::reselect::mcp(db, p);
+        }
         return review::submit(db, action, p);
     }
     if action == "team_connection" {
@@ -384,6 +405,7 @@ fn execute(db: &Path, action: &str, p: &Value, write: bool) -> Result<Value> {
             for &key in PREFERENCES.iter().chain(PRIVATE) {
                 values[key] = json!(settings::get(&c, key)?);
             }
+            values["ui.minimize_to_tray"] = json!(settings::get(&c, "ui.minimize_to_tray")?);
             Ok(values)
         }
         "get_change_revision" => Ok(json!(db::revision::current(&*db::connect(db)?)?)),

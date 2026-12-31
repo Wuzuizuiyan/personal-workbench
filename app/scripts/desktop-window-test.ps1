@@ -157,8 +157,14 @@ try {
     if ($Stage -eq 'minimize') {
         $null = Find-TrialControl '^视觉风格 · 铅印'
         $null = [TrialWindow]::ShowWindowAsync($handle,6)
+        for ($i=0; $i -lt 40 -and -not [TrialWindow]::IsIconic($handle); $i++) { Start-Sleep -Milliseconds 150 }
+        Start-Sleep -Milliseconds 750
+        if (-not [TrialWindow]::IsWindowVisible($handle) -or -not [TrialWindow]::IsIconic($handle) -or $process.HasExited) { throw '最小化后主窗未留在任务栏' }
+    }
+    if ($Stage -eq 'close') {
+        if (-not $process.CloseMainWindow()) { throw '未能向隔离主窗口发送关闭请求' }
         for ($i=0; $i -lt 40 -and [TrialWindow]::IsWindowVisible($handle); $i++) { Start-Sleep -Milliseconds 150 }
-        if ([TrialWindow]::IsWindowVisible($handle) -or $process.HasExited) { throw '最小化没有收至托盘' }
+        if ([TrialWindow]::IsWindowVisible($handle) -or $process.HasExited) { throw '关闭后没有保留托盘进程' }
     }
     if ($Stage -eq 'restored') {
         $null = Find-TrialControl '^视觉风格 · 铅印'
@@ -252,14 +258,11 @@ try {
         Invoke-TrialAction '^关闭任务面板$'
         Invoke-TrialAction '^设置$'
         Save-TrialView 'settings'
-        Invoke-TrialAction '^留在任务栏$'
-        Start-Sleep -Milliseconds 550
         $null = [TrialWindow]::ShowWindowAsync($handle,6)
         Start-Sleep -Milliseconds 750
-        if (-not [TrialWindow]::IsWindowVisible($handle) -or -not [TrialWindow]::IsIconic($handle)) { throw '已选择留在任务栏，主窗口却未按偏好最小化' }
+        if (-not [TrialWindow]::IsWindowVisible($handle) -or -not [TrialWindow]::IsIconic($handle)) { throw '设置页最小化后未留在任务栏' }
         $null = [TrialWindow]::ShowWindowAsync($handle,9)
         Start-Sleep -Milliseconds 550
-        Invoke-TrialAction '^移至托盘$'
         Invoke-TrialAction '^Skill 审校$'
         $null = Find-TrialControl '^生成工具说明提案$'
         Save-TrialView 'skill'

@@ -1,7 +1,9 @@
-//! GUI only. The reminder tick checks two settings. Network and plugin inspection
+//! Shared by the trusted desktop and local MCP. Network and plugin inspection
 //! run only when due or explicitly requested. No DB guard spans a network await.
 mod download;
+mod install;
 mod releases;
+pub(crate) use install::recover;
 #[cfg(test)]
 mod tests;
 
@@ -39,6 +41,8 @@ struct Candidate {
 
 #[derive(Serialize, Deserialize, Debug)]
 pub struct Status {
+    #[serde(default, skip_deserializing)]
+    prepared_updates: Vec<serde_json::Value>,
     auto_check: bool,
     last_checked_at: Option<i64>,
     last_error: Option<String>,
@@ -115,6 +119,7 @@ fn load(conn: &Connection, path: &Path, source: &Source) -> Result<(Status, Stri
         .filter(|s| s.source == source.api.as_str() && s.platform == std::env::consts::OS);
     let mut etag = String::new();
     let mut status = cache.unwrap_or_else(|| Status {
+        prepared_updates: vec![],
         auto_check: true,
         last_checked_at: None,
         last_error: None,
@@ -175,7 +180,9 @@ pub(crate) async fn status(path: PathBuf, enabled: Option<bool>) -> Result<Statu
         if let Some(on) = enabled {
             settings::set(&conn, AUTO, if on { "true" } else { "false" })?;
         }
-        Ok(load(&conn, &path, &Source::current()?)?.0)
+        let mut value = load(&conn, &path, &Source::current()?)?.0;
+        value.prepared_updates = install::pending(&path);
+        Ok(value)
     })
     .await?
 }
@@ -231,6 +238,7 @@ async fn refresh(path: PathBuf, manual: bool) -> Result<Option<Status>> {
     let status = tokio::task::spawn_blocking(move || -> Result<_> {
         let conn = db::connect(&path)?;
         save(&conn, &mut status, &etag, chrono::Utc::now().timestamp())?;
+        status.prepared_updates = install::pending(&path);
         Ok(status)
     })
     .await??;
@@ -242,6 +250,7 @@ pub(crate) async fn download(
     plugin_id: Option<String>,
     expected: String,
     file_name: String,
+    launch: bool,
 ) -> Result<Saved> {
     let _guard = DOWNLOAD
         .try_lock()
@@ -256,5 +265,94 @@ pub(crate) async fn download(
     );
     let installed = status.installed(id).context("请先核对本机启用版本")?;
     let (sums, file) = update.validate(&source, id, installed, std::env::consts::OS)?;
-    download::fetch(&source, update, sums, file).await
+    download::fetch(&source, update, sums, file, launch).await
+}
+
+// MCP accepts fixed action names only. In particular, it cannot pass the
+// trusted-window grant, revoke or direct installation variants.
+pub(crate) fn handles(action: &str) -> bool {
+    matches!(
+        action,
+        "get_update_status"
+            | "check_for_updates"
+            | "set_update_auto_check"
+            | "download_plugin_update"
+            | "download_desktop_update"
+            | "install_plugin_update"
+            | "request_plugin_update"
+            | "prepare_plugin_update"
+            | "plugin_update_status"
+    )
+}
+
+pub(crate) async fn desktop_operation(
+    path: PathBuf,
+    action: &str,
+    p: serde_json::Value,
+) -> Result<serde_json::Value> {
+    use serde_json::to_value;
+    match action {
+        "get_update_status" => Ok(to_value(status(path, None).await?)?),
+        "set_update_auto_check" => Ok(to_value(
+            status(
+                path,
+                Some(p["enabled"].as_bool().context("enabled 应为布尔值")?),
+            )
+            .await?,
+        )?),
+        "check_for_updates" => Ok(to_value(refresh(path, true).await?.context("检查未完成")?)?),
+        "download_plugin_update" | "download_desktop_update" => {
+            let id = if action == "download_plugin_update" {
+                Some(value(&p, "plugin_id")?)
+            } else {
+                None
+            };
+            Ok(to_value(
+                download(
+                    path,
+                    id,
+                    value(&p, "version")?,
+                    value(&p, "file_name")?,
+                    false,
+                )
+                .await?,
+            )?)
+        }
+        "prepare_plugin_update" => {
+            install::prepare(
+                path,
+                value(&p, "plugin_id")?,
+                value(&p, "version")?,
+                value(&p, "file_name")?,
+            )
+            .await
+        }
+        "install_plugin_update" => install::operation(path, p, install::Action::Delegated).await,
+        "request_plugin_update" => install::operation(path, p, install::Action::Request).await,
+        "plugin_update_status" => install::operation(path, p, install::Action::Read).await,
+        _ => anyhow::bail!("未知更新操作"),
+    }
+}
+
+fn value(p: &serde_json::Value, key: &str) -> Result<String> {
+    Ok(p[key]
+        .as_str()
+        .with_context(|| format!("请核对参数 {key}"))?
+        .to_owned())
+}
+
+pub(crate) async fn window_operation(
+    path: PathBuf,
+    p: serde_json::Value,
+) -> Result<serde_json::Value> {
+    use install::Action;
+    let action = match p["op"].as_str() {
+        Some("prepare") => return desktop_operation(path, "prepare_plugin_update", p).await,
+        Some("preview") => Action::Read,
+        Some("apply") => Action::Window,
+        Some("grant") => Action::Grant,
+        Some("revoke") => Action::Revoke,
+        _ => anyhow::bail!("未知插件更新操作"),
+    };
+    install::operation(path, p, action).await
 }

@@ -2,6 +2,9 @@
 //! only explicitly visible history; private payloads must not propagate.
 use super::*;
 
+#[path = "update_tests.rs"]
+mod update_tests;
+
 fn publish_execution(f: &Fixture, project_id: &Value, summary: &str) -> Result<Value> {
     let c = f.host.access()?;
     let method =

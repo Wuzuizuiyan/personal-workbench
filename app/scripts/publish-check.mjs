@@ -42,6 +42,16 @@ const workflowImages = new Map([
   ['plugins/workflow/images/project.png','ec31ec8253544ccbb2ebd11519c3de0b68dc40b9fd7d394f50c66aca6b53ee3d'],
 ]);
 const approvedAdditions = [
+  // 0.9.1 桌面与 MCP 对照、限定许可、插件升级和隔离测试。
+  'app/docs/reference/mcp-parity.md',
+  'app/scripts/mcp-parity.mjs',
+  'app/scripts/team-home-linked-test.mjs',
+  'app/scripts/team-home-ui-test.mjs',
+  'app/scripts/update-pair-test.mjs',
+  'app/src-tauri/src/desktop/grant.rs',
+  'app/src-tauri/src/mcp/extensions/update_tests.rs',
+  'app/src-tauri/src/updater/install.rs',
+  'app/src-tauri/src/updater/install_tests.rs',
   // 0.9.0 文件重选、报告保护与同步恢复。
   'app/src-tauri/src/commands/reselect.rs',
   'app/src-tauri/src/export/markdown/managed.rs',
@@ -437,11 +447,14 @@ export function dualInputs(target,id,version,winFolder,winHash,debHash) {
 }
 
 function prepare(upload, linuxHash, dual) {
-  const id=cleanPublic();
   const app=join(root,'app');
+  const run = (...args)=>execFileSync(process.execPath,args,{cwd:app,stdio:'inherit',windowsHide:true});
+  run('scripts/mcp-parity.mjs');
+  const id=cleanPublic();
   const cfg=JSON.parse(regular(join(app,'src-tauri/tauri.conf.json')));
   const tag='v'+cfg.version;
-  requireSafe(!upload || tag!=='v0.9.0' || dual, 'v0.9.0 必须通过 --dual 一次上传两个平台和合并清单');
+  requireSafe(!upload || !['v0.9.0','v0.9.1'].includes(tag) || dual,
+    tag+' 必须通过 --dual 一次上传两个平台和合并清单');
   if(dual) requireSafe(process.platform==='win32' && dual.length===3, '双端核对需要 Windows 和三个参数');
   const linux=process.platform==='linux' || linuxHash!==undefined;
   if (linuxHash!==undefined) {
@@ -459,7 +472,6 @@ function prepare(upload, linuxHash, dual) {
     }
   }
   if(upload) verifyRemoteTag();
-  const run = (...args)=>execFileSync(process.execPath,args,{cwd:app,stdio:'inherit',windowsHide:true});
   run('scripts/generate-skill-reference.mjs','--check');
   run('scripts/build-consistency.test.mjs');
   run('scripts/release-guard.test.mjs');

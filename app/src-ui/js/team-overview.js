@@ -50,7 +50,7 @@ window.TeamOverview=(()=>{
     const lists=()=>new Map(c.tasks.map(t=>[t.id,[]]));
     const following=lists(),issues=lists(),impact=lists();
     const note=(t,txt)=>issues.get(t.id).push(txt);
-    const threatened=new Set(),propagate=new Map();
+    const threatened=new Set(),propagate=new Map(),overdueNotes=new Map();
     const risk=(t,txt)=>{note(t,txt);threatened.add(t);};
     const block=(t,txt)=>{risk(t,txt);propagate.set(t,txt);};
     for(const t of c.tasks){
@@ -61,6 +61,7 @@ window.TeamOverview=(()=>{
       if(t.blocked_reason)block(t,'受阻 · '+t.blocked_reason);
       if(t.due_date&&t.due_date<today){
         const over='已过截止日 '+short(t.due_date);
+        overdueNotes.set(t.id,over);
         if(!end||end<today)block(t,over);
         else risk(t,over);
       }
@@ -95,7 +96,37 @@ window.TeamOverview=(()=>{
       }
     }
     const affected=new Set(c.tasks.filter(t=>issues.get(t.id).length));
-    return {phases,milestones,byMilestone,following,issues,affected,threatened,impact};
+    return {phases,milestones,byMilestone,following,issues,affected,threatened,impact,overdueNotes};
+  }
+
+  // One entry per affected task, even if it is both late and blocked.
+  // Do not apply schedule filters here. Home should always surface a risk.
+  function attention(c,today){
+    const {issues,phases,milestones,overdueNotes}=model(c,today);
+    const horizon=offset(today,6)||'9999-12-31';
+    const items=[];
+    let overdue=0,soon=0,blocked=0;
+    const add=(kind,id,title,owner,due,reasons=[])=>{
+      const dated=due&&due<=horizon;
+      if(!dated&&!reasons.length)return;
+      if(reasons.length)blocked++;
+      if(dated){if(due<today)overdue++;else soon++;}
+      const label=dated?[(due<today?'逾期':due===today?'今天截止':'即将截止')+' · '+short(due)]:[];
+      items.push({kind,id,title,owner,due,reason:[...label,...reasons].join(' · ')});
+    };
+    for(const t of c.tasks){
+      if(t.status==='done')continue;
+      const waiting=c.waits(t);
+      const reasons=issues.get(t.id).filter(x=>x!==overdueNotes.get(t.id));
+      if(waiting.length)reasons.push('等待 '+waiting.map(id=>c.byId.get(id)?.title||'前置工作').join('、'));
+      if(t.help_needed)reasons.push('需要 '+t.help_needed);
+      add('task',t.id,t.title,t.assignee_id,t.due_date,reasons);
+    }
+    for(const m of milestones)if(!m.done_at)add('milestone',m.id,'里程碑 · '+m.title,m.owner_id,m.target_date);
+    const active=phases.find(p=>p.id===c.project.current_phase_id);
+    if(active)add('phase',active.id,'阶段 · '+active.title,c.project.owner_id,active.due_date);
+    const labels=[overdue&&overdue+' 项逾期',blocked&&blocked+' 项受阻或有风险',soon&&soon+' 项近 7 天截止'].filter(Boolean);
+    return {items:items.sort((a,b)=>byDate(a.due,b.due)),label:labels.join('　')};
   }
 
   function details(c,t,today) {
@@ -325,5 +356,5 @@ window.TeamOverview=(()=>{
       </aside></div>
     </section>`;
   }
-  return Object.freeze({render,details,change});
+  return Object.freeze({render,details,change,attention});
 })();

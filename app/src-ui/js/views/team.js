@@ -52,9 +52,10 @@ window.App.registerView('team',(model,App)=>{
     pending.clear();
     notice='';
     tab='next';
+    planning.releaseBoard();
     root()?.replaceChildren();
   }
-  const replace=html=>{root().innerHTML=html;};
+  const replace=html=>{planning.releaseBoard();root().innerHTML=html;};
   // A reviewed address is a suggestion for the empty form only. The user
   // submits the form to contact the server and separately chooses to log in.
   function prefillAddress(server) {
@@ -131,20 +132,28 @@ window.App.registerView('team',(model,App)=>{
   }
 
   function projectSummary(c) {
-    const p=c.project;
-    const complete=c.tasks.filter(t=>t.status==='done').length;
-    return `<section class="team-objective">
-      <div class="team-objective-main">
-        <div class="team-line"><span class="team-stage">${esc(p.stage)}</span><span>负责人　${esc(c.name(p.owner_id))}</span>
-        ${p.owner_id===c.data.me.id?button('edit-project','更新目标与阶段','sm ghost'):''}</div>
-        <h2>${esc(p.title)}</h2><p class="team-goal">${esc(p.goal)}</p>
-      </div>
-      <div class="team-criteria"><div class="team-line"><strong>进入下一阶段的条件</strong>
-        <span>已完成 ${complete} / ${c.tasks.length}</span></div>
-        <p>${esc(p.exit_criteria)}</p>
-        ${p.stage_reason?' <small>阶段依据　'+esc(p.stage_reason)+'</small>':''}
-      </div>
+    const p=c.project, alerts=window.TeamOverview.attention(c,overview.today);
+    return `<section class="team-objective team-brief">
+      <div class="team-line"><span class="team-stage" title="${esc(p.stage)}">${esc(p.stage)}</span>
+        <span class="team-goal" title="${esc(p.goal)}">${esc(p.goal)}</span>
+        ${button('goal','目标与阶段','sm ghost')}</div>
+      ${alerts.items.length?button('attention',alerts.label+' ›','sm ghost team-attention'):''}
     </section>`;
+  }
+  function goals(c){
+    const p=c.project;
+    showDialog('目标与阶段',`<h3>${esc(p.title)} · ${esc(p.stage)}</h3>
+      <p>负责人　${esc(c.name(p.owner_id))} · 已完成 ${c.tasks.filter(t=>t.status==='done').length} / ${c.tasks.length}</p>
+      <section><h3>共同目标</h3><p>${esc(p.goal)}</p></section>
+      <section><h3>进入下一阶段的条件</h3><p>${esc(p.exit_criteria)}</p></section>
+      ${p.stage_reason?`<section><h3>阶段依据</h3><p>${esc(p.stage_reason)}</p></section>`:''}`);
+  }
+
+  function attention(c){
+    const {items}=window.TeamOverview.attention(c,overview.today);
+    showDialog('需要关注 · '+items.length,items.map(i=>
+      `<button type="button" class="team-shortcut" data-team="${i.kind==='task'?'task':'attention-'+i.kind}" data-id="${esc(i.id)}">
+        <b>${esc(i.title)}</b><span>${esc(c.name(i.owner))} · ${esc(i.reason)}</span></button>`).join(''));
   }
 
   function rail(c) {
@@ -154,18 +163,42 @@ window.App.registerView('team',(model,App)=>{
     return `<aside class="team-side">
       ${stuck.length?`<section><h3>需要协助 <small>${stuck.length}</small></h3>${stuck.map(t=>
         `<button class="team-shortcut" data-team="task" data-id="${esc(t.id)}"><b>${esc(t.title)}</b><span>${esc(c.name(t.assignee_id))} · ${esc(t.blocked_reason)}</span>${t.help_needed?'<span>需要 '+esc(t.help_needed)+'</span>':''}</button>`).join('')}</section>`:''}
-      <section><h3>成员分工 <small>${people.length}</small></h3>
+      <section><details data-team-fold="members"><summary>成员分工 · ${people.length}</summary>
         ${people.map(m=>{const tasks=c.tasks.filter(t=>t.assignee_id===m.id&&t.status!=='done');return `<div class="team-person"><b>${esc(c.name(m.id))}${m.id===c.data.me.id?' · 我':''}</b><span>${tasks.length?'负责 '+tasks.length+' 项':'暂无在办'}</span></div>`;}).join('')}
-      </section>
-      <section><h3>最近动态</h3>
+      </details></section>
+      <section><details data-team-fold="events"><summary>最近动态 · ${events.length}</summary>
         ${events.map(e=>`<div class="team-event"><b>${esc(e.actor_name)}${e.via==='ai'?' 的 AI':''}</b><time>${esc(time(e.at))}</time>
           <p>${esc(e.summary)}</p></div>`).join('')||'<p>项目进展会出现在这里。</p>'}
-      </section>
+      </details></section>
     </aside>`;
   }
   function time(at) {
     const value=new Date(at);
     return Number.isNaN(value.getTime())?'':value.toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  }
+
+  const scroller=()=>root().closest('.content');
+  function navigate(page,focus){
+    const old=overview.page||'home';
+    const positions=overview.positions??={};
+    positions[old]={y:scroller().scrollTop,x:root().querySelector('.tb-metrics')?.scrollLeft||0};
+    if(page==='home'&&overview.fromStrip){
+      // Opening a metric is a temporary view. Restore the user's saved
+      // board even after a detour via the task's schedule.
+      const {id,filters,position}=overview.fromStrip;
+      overview.boardFilters=filters;
+      positions.board=position;
+      delete overview.fromStrip;
+      focus=()=>[...root().querySelectorAll('[data-team=open-board]')].find(el=>el.dataset.id===id);
+    }
+    overview.page=page;
+    paint();
+    const position=positions[page];
+    scroller().scrollTop=position?.y||0;
+    const strip=root().querySelector('.tb-metrics');
+    if(strip)strip.scrollLeft=position?.x||0;
+    const target=focus?.()||root().querySelector('.team-switch [aria-pressed=true]');
+    target?.focus({preventScroll:true});
   }
 
   function paint() {
@@ -175,25 +208,44 @@ window.App.registerView('team',(model,App)=>{
     projectId=p?.id||null;
     epoch=T.session.epoch;
     const hasPlan=p&&planning.supported(c);
-    if(overview.project!==projectId||overview.epoch!==epoch)overview={project:projectId,epoch};
+    const changing=overview.project!==projectId||overview.epoch!==epoch;
+    if(changing){
+      overview={project:projectId,epoch};
+      scroller().scrollTop=0;
+    }
     const supportsBoards=p&&planning.hasBoards(c);
-    if(!supportsBoards)overview.kanban=false;
-    const inBoard=overview.kanban;
-    const links=hasPlan?(supportsBoards?button('toggle-board',inBoard?'项目全景':'看板',inBoard?'primary sm':'sm'):'')+
-      button('jump-work','任务清单','sm')+
-      (p.owner_id===data.me.id?button('edit-project','更新目标与阶段','sm ghost'):''):'';
+    if(!hasPlan||(!supportsBoards&&overview.page==='board'))overview.page='home';
+    const page=overview.page||'home';
+    const switcher=(name,label,current)=>`<button type="button" data-team="${name}" aria-pressed="${page===current}">${label}</button>`;
+    const links=hasPlan?`<nav class="team-switch" aria-label="团队项目视图">
+      ${switcher('home','全景','home')}${supportsBoards?switcher('toggle-board','看板','board'):''}${switcher('schedule','排期','schedule')}
+    </nav>`:'';
     const select=p?`<select class="select" aria-label="切换团队项目" id="team-project" data-no-draft>
       ${data.projects.map(row=>selectOption(row.id,row.title,row.id===p.id)).join('')}</select>`:'';
     const header=`<div class="team-header">
-      <div class="team-line"><b>${esc(data.team_name)}</b><span>${esc(c.name(data.me.id))}</span>${select}</div>
-      <div class="team-line">${links}${button('reload','刷新','sm ghost')}${p?button('new-project','新建项目','sm'):''}${button('logout','退出团队账号','sm ghost')}</div>
+      <div class="team-line team-location"><b title="${esc(data.team_name)}">${esc(data.team_name)}</b>${select}${links}</div>
+      <div class="team-line team-actions">${p?sharing.toolbar(c):''}
+        ${button('reload','刷新','sm ghost')}
+        ${p?`<details class="team-more"><summary>更多</summary><div>
+          ${p.owner_id===data.me.id?button('edit-project','更新目标与阶段','sm ghost'):''}
+          ${button('new-project','新建项目','sm ghost')}
+          <small>${esc(c.name(data.me.id))}</small>${button('logout','退出团队账号','sm ghost')}
+        </div></details>`:button('logout','退出团队账号','sm ghost')}
+      </div>
     </div>`;
-    const retryRows=Array.from(pending.values(),item=>{
+    const retryRows=Array.from(pending.values(),(item,index)=>{
       const {request_id:id}=item.data;
-      return `<div class="team-banner" role="status"><span>尚未确认送达 · ${esc(item.label)}。重试会沿用原请求编号。${item.data.upload_id?'文件选择后仅暂存 30 分钟，超时请先核对该项目是否已有相同附件。':''}</span>
+      return `<div class="team-banner" role="status">
+        <button type="button" class="team-retry-info" data-team="retry-info" data-id="${esc(id)}">
+          <strong>尚未确认送达${pending.size>1?' '+(index+1)+'/'+pending.size:''}</strong>
+          <span class="team-retry-reason">${esc(item.reason)}</span>
+          ${item.project?`<span class="team-retry-project">${esc(item.project)}</span>`:''}
+          <span>${esc(item.label)}</span><b>详情 ›</b>
+        </button>
         ${button('retry','核对并重试','sm',id)}${button('dismiss','放弃本机重试','sm ghost',id)}</div>`;
     }).join('');
-    const message=retryRows+(pending.size?'<p>只在当前登录和程序内保留重试信息。放弃重试不会撤回已送达的修改。</p>':'')+(notice?`<div class="team-banner" role="status">${esc(notice)}${button('dismiss','收起','sm ghost')}</div>`:'');
+    const reminders=pending.size?`<section class="team-retries" aria-label="尚未确认送达的修改">${retryRows}</section>`:'';
+    const message=reminders+(notice?`<div class="team-banner" role="status">${esc(notice)}${button('dismiss','收起','sm ghost')}</div>`:'');
     if(!p){
       replace(header+message+`<section class="team-intro"><div class="team-emblem">${ICO.team}</div>
         <h2>从团队目标开始</h2><p>团队还没有项目。写下要达成的目标、现在的阶段和进入下一阶段的条件，成员就能补充分工、主动认领。</p>
@@ -201,21 +253,37 @@ window.App.registerView('team',(model,App)=>{
       return;
     }
     overview.today=U.todayStr();
-    if(inBoard){
-      const filters=overview.boardFilters??={};
-      replace(header+message+planning.kanban(c,filters)+sharing.toolbar(c));
-      planning.bindBoard(c,root(),filters,paint);
-    }else{
-      replace(header+message+workList(c,hasPlan));
+    if(!changing&&root().querySelector('[data-team-fold]')){
+      overview.openFolds=[...root().querySelectorAll('[data-team-fold][open]')].map(el=>el.dataset.teamFold);
     }
+    const oldStrip=!changing&&root().querySelector(page==='board'?'.tb-board .tb-metrics':'.tb-strip .tb-metrics');
+    const stripLeft=oldStrip?.scrollLeft||0;
+    if(page==='board'){
+      const filters=overview.boardFilters??={};
+      replace(header+message+planning.kanban(c,filters));
+      planning.bindBoard(c,root(),filters,paint);
+    }else if(page==='schedule'){
+      replace(header+message+`<div class="team-line">${button('jump-work','任务清单','sm')}${button('new-task','新增工作','sm primary')}</div>`+
+        window.TeamOverview.render(c,overview,overview.today,planning.actions(c)));
+    }else{
+      replace(header+message+projectSummary(c)+planning.strip(c)+workList(c));
+      if(supportsBoards)planning.bindBoard(c,root(),{},paint);
+      for(const el of root().querySelectorAll('[data-team-fold]'))el.open=overview.openFolds?.includes(el.dataset.teamFold)||false;
+    }
+    const strip=root().querySelector('.tb-metrics');
+    if(strip)strip.scrollLeft=stripLeft;
+    const more=root().querySelector('.team-more');
+    more.onkeydown=e=>{if(e.key==='Escape'){more.open=false;more.querySelector('summary').focus();e.stopPropagation();}};
+    more.onfocusout=e=>{if(e.relatedTarget&&!more.contains(e.relatedTarget))more.open=false;};
     U.$('team-project').onchange=e=>{
+      if(busy){e.target.value=projectId;return;}
       projectId=e.target.value;
       tab='next';notice='';
       paint();
     };
   }
 
-  function workList(c,hasPlan){
+  function workList(c){
     const filters=[
       ['next','我的下一步',['doing','mine','waiting','ready','later']],
       ['available','可认领',['ready','later']],
@@ -226,8 +294,7 @@ window.App.registerView('team',(model,App)=>{
     const list=groups.map(g=>`<section class="team-group" data-group="${g.key}"><h3>${g.label} <small>${g.rows.length}</small></h3>
       ${g.rows.map(t=>taskRow(c,t)).join('')}</section>`).join('');
     const empty=tab==='done'?'尚无已完成的成果。':c.tasks.length?'这栏暂时没有工作。查看全部分工，或把刚发现的缺口开成新工作。':'写明需要交付的内容和用途，指派给成员或留给大家认领。';
-    const summary=hasPlan?window.TeamOverview.render(c,overview,overview.today,planning.actions(c)):projectSummary(c);
-    return summary+sharing.toolbar(c)+`<div class="team-grid">
+    return `<div class="team-grid">
       <div class="team-center">
         <div class="team-tools"><div class="team-tabs" role="group" aria-label="团队任务筛选">
           ${filters.map(([id,label,keys])=>{
@@ -385,7 +452,8 @@ window.App.registerView('team',(model,App)=>{
     const title=change.title||change.name||ctx?.byId.get(change.task_id)?.title||ctx?.data.materials?.find(m=>m.id===change.material_id)?.title||
       ctx?.data.phases?.find(p=>p.id===change.phase_id)?.title||ctx?.data.milestones?.find(m=>m.id===change.milestone_id)?.title;
     const operation=original||{epoch:savedEpoch,data:change,projectId,
-      label:[change.op==='project_create'?'':ctx?.project?.title,labels[change.op],title].filter(Boolean).join(' · ')};
+      project:change.op==='project_create'?'':ctx?.project?.title,
+      label:[labels[change.op],title].filter(Boolean).join(' · ')};
     busy=true;
     root().setAttribute('aria-busy','true');
     try {
@@ -399,7 +467,7 @@ window.App.registerView('team',(model,App)=>{
       // Only the desktop login owns delivery tracking. Changing the active
       // page must not hide a failed write or resurrect a confirmed one.
       const uncertain=['offline','unavailable'].includes(failure?.code);
-      if(uncertain)pending.set(change.request_id,operation);
+      if(uncertain)pending.set(change.request_id,{...operation,reason:T.message(failure)});
       else if(!failure||failure.code==='conflict')pending.delete(change.request_id);
       if(!valid()){
         if(model.active()&&!dialog)await App.renderView('team');
@@ -421,7 +489,8 @@ window.App.registerView('team',(model,App)=>{
         }
         if(uncertain){
           close();
-          notice=msg;
+          // The cause belongs to this request, including after switching projects.
+          notice='';
           await App.renderView('team');
           return;
         }
@@ -443,6 +512,8 @@ window.App.registerView('team',(model,App)=>{
   }
   async function onClick(e) {
     const b=e.target.closest('button[data-team],button[data-overview]');
+    const menu=root().querySelector('.team-more[open]');
+    if(menu&&(b||!menu.contains(e.target)))menu.open=false;
     if(!b||!model.active()||busy)return;
     if(b.dataset.overview&&ctx&&planning.supported(ctx)){
       if(window.TeamOverview.change(overview,b,U.todayStr())){
@@ -480,14 +551,54 @@ window.App.registerView('team',(model,App)=>{
           if(id){pending.delete(id);notice='已放弃这次本机重试。已送达的修改不会撤回。';}
           else notice='';
           paint();break;
+        case 'retry-info':{
+          const item=pending.get(id);
+          if(item&&T.isCurrent(item.epoch))showDialog('尚未确认送达',`
+            <p>${esc(item.reason)}</p>
+            ${item.project?`<p>原项目　${esc(item.project)}</p>`:''}
+            <p>${esc(item.label)}</p>
+            ${item.data.upload_id?'<p>文件选择后仅暂存 30 分钟，超时请先核对该项目是否已有相同附件。</p>':''}
+            <p>重试会沿用原请求编号。仅本次登录和程序内保留，放弃重试不会撤回已送达的修改。</p>`);
+          break;
+        }
         case 'retry':{
           const item=pending.get(id);
           if(item&&T.isCurrent(item.epoch))await commit(item.data);
           break;
         }
         case 'tab':tab=id;paint();break;
+        case 'goal':goals(ctx);break;
+        case 'attention':attention(ctx);break;
+        case 'attention-phase':case 'attention-milestone':{
+          close();
+          if(!ctx?.project||!planning.supported(ctx))break;
+          const phase=op==='attention-phase';
+          Object.assign(overview,{phase:phase?id:null,milestone:phase?null:id,member:null,unscheduled:false});
+          navigate('schedule');
+          root().querySelector(phase?'.to-phase':'.to-focus')?.scrollIntoView({block:'nearest'});
+          break;
+        }
+        case 'home':
+          if(overview.page&&overview.page!=='home')navigate('home');
+          break;
+        case 'schedule':
+          if(planning.supported(ctx)&&overview.page!=='schedule')navigate('schedule');
+          break;
+        case 'open-board':case 'filter-board':
+          if(!planning.hasBoards(ctx))break;
+          if(op==='open-board'){
+            overview.fromStrip={id,filters:overview.boardFilters||{},position:overview.positions?.board};
+            overview.boardFilters={board:id};
+            if(overview.positions)delete overview.positions.board;
+            navigate('board',()=>root().querySelector('[data-board-filter=board]'));
+          }else{
+            overview.boardFilters.board=id;
+            paint();
+            root().querySelector('[data-board-filter=board]')?.focus({preventScroll:true});
+          }
+          break;
         case 'toggle-board':
-          if(ctx?.project&&planning.hasBoards(ctx)){overview.kanban=!overview.kanban;paint();}
+          if(ctx?.project&&planning.hasBoards(ctx)&&overview.page!=='board')navigate('board');
           break;
         case 'reset-board':overview.boardFilters={};paint();break;
         case 'delete-board':{
@@ -502,7 +613,7 @@ window.App.registerView('team',(model,App)=>{
           break;
         }
         case 'jump-work':{
-          if(overview.kanban){overview.kanban=false;paint();}
+          if(overview.page!=='home')navigate('home');
           const active=root().querySelector('.team-tabs [aria-pressed=true]');
           active?.scrollIntoView({block:'start'});
           active?.focus({preventScroll:true});
@@ -519,13 +630,13 @@ window.App.registerView('team',(model,App)=>{
           if(!current)break;
           const {planned_start:start,planned_end:end,due_date:due}=current;
           const today=U.todayStr();
-          overview.kanban=false;
           overview.view='timeline';
           overview.anchor=start&&end&&start<=today&&today<=end?today:start||end||due||today;
           if(overview.member!==(current.assignee_id||''))overview.member=null;
           if(overview.milestone!==current.milestone_id)overview.milestone=null;
           if(start||end)overview.unscheduled=false;
-          paint();
+          if(overview.page!=='schedule')navigate('schedule');
+          else paint();
           const row=[...root().querySelectorAll('.to-row-link[data-team=task]')].find(el=>el.dataset.id===id);
           row?.scrollIntoView({block:'center',inline:'nearest'});
           row?.focus({preventScroll:true});
@@ -592,6 +703,7 @@ window.App.registerView('team',(model,App)=>{
     close();
     ++signin;
     if(attempting){attempting=false;T.cancel().catch(()=>{});}
+    planning.releaseBoard();
     root().replaceChildren();
   }
   async function render(current=model.begin()) {

@@ -142,7 +142,7 @@ impl<H: Host> Business<H> {
                 project_id: norm(p.project_id),
                 start_date: norm(p.start_date),
                 due_date: norm(p.due_date),
-                ..Default::default()
+                sort_order: p.sort_order,
             },
             p.expected.as_ref(),
         )
@@ -171,7 +171,7 @@ impl<H: Host> Business<H> {
             at: p.done_at.as_deref(),
         };
         let (before, t) =
-            todos::transition(&self.host.context(&c), &p.id, None, change).map_err(err)?;
+            todos::transition(&self.host.context(&c), &p.id, p.expected.as_ref(), change).map_err(err)?;
         if before == t {
             return Ok(Json(t));
         }
@@ -204,7 +204,7 @@ impl<H: Host> Business<H> {
     }
 
     #[tool(
-        description = "更新随手记内容（自纠写错/写重；只改内容，日期与板块/项目归属不变；删除不开——MCP 无删除类工具）",
+        description = "更新随手记正文，日期、板块和项目归属不变。桌面删除或恢复请查 list_desktop_operations。",
         annotations(read_only_hint = false)
     )]
     async fn update_quick_note(
@@ -331,7 +331,7 @@ impl<H: Host> Business<H> {
     ) -> Result<Json<model::Todo>, McpError> {
         let c = self.host.access()?;
         let (before, t) =
-            todos::schedule_checked(&self.host.context(&c), &p.id, Some(&p.date), None, p.allow_after_due.unwrap_or(false))
+            todos::schedule_checked(&self.host.context(&c), &p.id, Some(&p.date), p.expected.as_ref(), p.allow_after_due.unwrap_or(false))
                 .map_err(err)?;
         self.host.refresh(
             &c,
@@ -349,11 +349,11 @@ impl<H: Host> Business<H> {
     )]
     async fn unschedule_todo(
         &self,
-        Parameters(p): Parameters<IdParam>,
+        Parameters(p): Parameters<UnscheduleParams>,
     ) -> Result<Json<model::Todo>, McpError> {
         let c = self.host.access()?;
         let (before, t) =
-            todos::schedule_checked(&self.host.context(&c), &p.id, None, None, false).map_err(err)?;
+            todos::schedule_checked(&self.host.context(&c), &p.id, None, p.expected.as_ref(), false).map_err(err)?;
         self.host.refresh(
             &c,
             ReportChange::Todo {
@@ -423,7 +423,7 @@ impl<H: Host> Business<H> {
     )]
     async fn complete_milestone(
         &self,
-        Parameters(p): Parameters<CompleteTodoParams>,
+        Parameters(p): Parameters<CompleteMilestoneParams>,
     ) -> Result<Json<model::Milestone>, McpError> {
         let c = self.host.access()?;
         let (before, m) = milestones::set_done_with_previous(
@@ -564,15 +564,16 @@ impl<H: Host> Business<H> {
     }
 
     #[tool(
-        description = "检索灵感池，可按随手记 id、关键词、板块、项目和日期区间筛选",
+        description = "检索灵感池，可按随手记 id、关键词、板块、项目和日期区间筛选。每页最多 500 条，truncated 为真时保持筛选，传 cursor=next_cursor 续读。",
         annotations(read_only_hint = true)
     )]
     async fn search_notes(
         &self,
         Parameters(p): Parameters<SearchNotesParams>,
-    ) -> Result<Json<Items<model::QuickNote>>, McpError> {
+    ) -> Result<Json<NoteResults>, McpError> {
         let c = self.host.access()?;
-        quick_notes::search_with_id(
+        let limit = p.limit.unwrap_or(500);
+        let mut items = quick_notes::search_mcp_page(
             &c,
             p.keyword.as_deref(),
             p.board_id.as_deref(),
@@ -580,9 +581,18 @@ impl<H: Host> Business<H> {
             p.to.as_deref(),
             p.project_id.as_deref(),
             p.note_id.as_deref(),
+            &quick_notes::NotePage { limit, cursor: p.cursor },
+            p.include_archived.unwrap_or(true),
         )
-        .map(|v| Json(Items { items: v }))
-        .map_err(err)
+        .map_err(err)?;
+        let truncated = items.len() > limit;
+        items.truncate(limit);
+        let next_cursor = items.last().filter(|_| truncated).map(|note| quick_notes::NoteCursor {
+            date: note.date.clone(),
+            created_at: note.created_at.clone(),
+            id: note.id.clone(),
+        });
+        Ok(Json(NoteResults { items, truncated, next_cursor }))
     }
 
     /// 三态切换（与 GUI 看板拖列同入口）：done 同步写 done_at，反向改回清除
@@ -647,7 +657,7 @@ impl<H: Host> Business<H> {
     }
 
     #[tool(
-        description = "更新项目：改名/改色/改描述（只改传入字段；description 传空串 = 清除；删除不开——MCP 无删除类工具）",
+        description = "更新项目名称、颜色或描述。只改传入字段，description 传空串清除。可传完整项目快照 expected 保护旧值。",
         annotations(read_only_hint = false)
     )]
     async fn update_project(
@@ -655,12 +665,13 @@ impl<H: Host> Business<H> {
         Parameters(p): Parameters<UpdateProjectParams>,
     ) -> Result<Json<model::Project>, McpError> {
         let c = self.host.access()?;
-        projects::update(
+        projects::update_checked(
             &self.host.context(&c),
             &p.id,
             p.name.as_deref(),
             p.color.as_deref(),
             p.description.as_deref(),
+            p.expected.as_ref(),
         )
         .map(Json)
         .map_err(err)

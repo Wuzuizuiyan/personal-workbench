@@ -149,6 +149,7 @@ window.api = (() => {
     checkForUpdates: () => call('check_for_updates', {}, true),
     downloadDesktopUpdate: (version, fileName) => call('download_desktop_update', { version, fileName }, true),
     downloadPluginUpdate: (pluginId, version, fileName) => call('download_plugin_update', { pluginId, version, fileName }, true),
+    installPluginUpdate: request => call('install_plugin_update', { request }, true),
     workspaceTeam: (request) => call('workspace_team', { request }, true),
     workspaceSync: (request) => call('workspace_sync', { request }, true),
     createFullBackup: (destination, kind = null, operationId) =>
@@ -182,8 +183,8 @@ window.api = (() => {
       call('update_link', {id: expected.id, expected, title, url, note}),
     deleteLink: (id) => call('delete_link', { id }),
     restoreLink: (id) => call('restore_link', { id }),
-    reselectLinkFile: (link, ticket = null, confirm = false) =>
-      call('reselect_link_file', { id: link.id, expectedUrl: link.url, ticket, confirm }),
+    reselectLinkFile: (link, ticket = null, confirm = false, delegate = false, revokeGrant = null) =>
+      call('reselect_link_file', { id: link.id, expectedUrl: link.url, ticket, confirm, delegate, revokeGrant }),
     openLink: (id, expectedUrl = null) => call('open_link', { id, expectedUrl }),
     getChangeRevision: () => call('get_change_revision'),
     reviewMcpAction: (requestId = null, outcome = null) => call('review_mcp_action', { requestId, outcome }, true),

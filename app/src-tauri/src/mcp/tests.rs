@@ -4,6 +4,12 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream};
 
 pub(super) async fn rpc(io: &mut BufReader<DuplexStream>, id: i32, method: &str, params: Value) -> Value {
+    let message = rpc_message(io, id, method, params).await;
+    assert!(message["result"].is_object(), "{message}");
+    message["result"].clone()
+}
+
+async fn rpc_message(io: &mut BufReader<DuplexStream>, id: i32, method: &str, params: Value) -> Value {
     let msg = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     io.get_mut()
         .write_all(format!("{msg}\n").as_bytes())
@@ -16,8 +22,7 @@ pub(super) async fn rpc(io: &mut BufReader<DuplexStream>, id: i32, method: &str,
         .unwrap();
     let message: Value = serde_json::from_str(&line).unwrap();
     assert_eq!(message["id"], id, "{message}");
-    assert!(message["result"].is_object(), "{message}");
-    message["result"].clone()
+    message
 }
 
 pub(super) async fn start(srv: WorkbenchMcp) -> (BufReader<DuplexStream>, tokio::task::JoinHandle<()>) {
@@ -59,8 +64,37 @@ fn desktop_catalog_covers_user_operations_but_not_the_review_channel() {
     let rows = data["items"].as_array().unwrap();
     let source = std::fs::read_to_string("src/lib.rs").unwrap();
     let handlers = source.split("generate_handler![").nth(1).unwrap().split(']').next().unwrap();
-    for route in handlers.lines().filter_map(|line| line.split("//").next()?.trim().strip_suffix(',')) {
-        let Some((_, name)) = route.rsplit_once("::") else { continue };
+    let routes = handlers.lines().map(|line| line.split("//").next().unwrap())
+        .collect::<Vec<_>>().join("\n");
+    let names = routes.split(',').map(str::trim).filter(|s| !s.is_empty())
+        .map(|s| s.rsplit("::").next().unwrap()).collect::<Vec<_>>();
+    let mut gaps = Vec::new();
+    let server = WorkbenchMcp::new(PathBuf::from("unused.db"), None);
+    let mut routes_seen = std::collections::BTreeSet::new();
+    for row in rows {
+        let name = row["action"].as_str().unwrap();
+        let tool = row["tool"].as_str().unwrap();
+        if !routes_seen.insert((name, tool)) { gaps.push(format!("重复入口 {name}/{tool}")); }
+        if server.get_tool(tool).is_none() { gaps.push(format!("未注册工具 {name}/{tool}")); }
+        if matches!(tool, "desktop_query" | "desktop_action") {
+            let write = tool == "desktop_action";
+            let mut p = json!({});
+            for arg in row["params"].as_array().unwrap() {
+                let arg = arg.as_str().unwrap();
+                if !arg.ends_with('?') { p[arg] = json!("sample"); }
+            }
+            if name == "workspace_sync" { p["action"] = json!(if write {"run"} else {"status"}); }
+            if name == "set_setting" { p["key"] = json!("theme"); }
+            if operations::validate(name, &p, write).ok() != row["review"].as_bool() {
+                gaps.push(format!("必填或审核声明不一致 {name}/{tool}"));
+            }
+            p["approve"] = json!(true);
+            if operations::validate(name, &p, write).is_ok() {
+                gaps.push(format!("接受未声明自批参数 {name}/{tool}"));
+            }
+        }
+    }
+    for &name in &names {
         // These two authority boundaries belong to the signed-in person.
         // A delegated AI has no access to the user's full team session.
         if matches!(name, "review_mcp_action" | "workspace_team") {
@@ -71,12 +105,20 @@ fn desktop_catalog_covers_user_operations_but_not_the_review_channel() {
             }
             continue;
         }
-        assert!(rows.iter().any(|v| v["action"] == name), "缺少桌面操作 {name}");
+        if !rows.iter().any(|v| v["action"] == name) { gaps.push(format!("缺少桌面操作 {name}")); }
     }
+    assert!(gaps.is_empty(), "{}", gaps.join("\n"));
+    assert_eq!(names.len(), 117, "桌面命令数变化，请同步核对对照表");
+    assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), names.len());
     assert!(!rows.iter().any(|v| v["action"] == "review_mcp_action"));
     assert!(operations::validate("set_plugin_extension", &json!({"id":"example","expected":"version","enabled":true}), true).unwrap());
     assert!(operations::validate("set_plugin_extension", &json!({"id":"example","expected":"version","enabled":true}), false).is_err());
     assert!(operations::validate("set_setting", &json!({"key":"ui.launch","value":"off"}), true).unwrap());
+    assert!(operations::validate("set_setting", &json!({"key":"ui.minimize_to_tray","value":"1"}), true).is_err());
+    assert!(operations::validate("reselect_link_file", &json!({"id":"id","expected_url":"old","target_url":"new","ticket":"fake"}), true).is_err());
+    for key in data["review_preferences"].as_array().unwrap() {
+        assert!(operations::validate("set_setting", &json!({"key":key,"value":"value"}), true).unwrap());
+    }
     assert!(operations::validate("workspace_sync", &json!({"action":"run"}), false).is_err());
     let dir = tempfile::TempDir::new().unwrap();
     let db = dir.path().join("test.db");
@@ -216,6 +258,172 @@ async fn open_team_through_personal_mcp_always_waits_for_a_separate_local_decisi
     }
     assert_ne!(ids[0], ids[1]);
     assert_eq!(review::exchange(&path, None, None).unwrap(), Value::Null);
+    stop(io, handle).await;
+}
+
+#[tokio::test]
+async fn reselect_link_file_transport_requires_real_authority_and_returns_saved_materials() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("materials.db");
+    let c = db::open_initialized(&path).unwrap();
+    let ctx = c.context();
+    let project = projects::create(&ctx, "重选资料", "#abcdef", None).unwrap();
+    let folder = links::create_folder(&ctx, &project.id, "资料", None).unwrap();
+    let old = links::create_link(&ctx, &folder.id, "旧文件", "file:///untrusted.txt", None).unwrap();
+    c.execute("INSERT INTO sync_external_links(rid,url) VALUES(?1,?2)", [&old.id,&old.url]).unwrap();
+    let local = dir.path().join("重选 #1.txt");
+    std::fs::write(&local, "synthetic").unwrap();
+    let raw = local.to_str().unwrap().replace('\\', "/");
+    let target = format!("file:///{}", raw.trim_start_matches('/'));
+    let (mut io, handle) = start(WorkbenchMcp::new(path.clone(), None)).await;
+    let read = json!({"name":"desktop_query","arguments":{
+        "action":"get_project_materials","params":{"project_id":project.id}}});
+    let change = json!({"name":"desktop_action","arguments":{
+        "action":"reselect_link_file","params":{"id":old.id,"expected_url":old.url,"target_url":target}}});
+    let before = rpc(&mut io, 2, "tools/call", read.clone()).await;
+    let link = &before["structuredContent"]["result"]["links"][0];
+    assert_eq!(link["text_only"], true);
+    assert_eq!(link["url"], old.url);
+    let mut forged = change.clone();
+    forged["arguments"]["params"]["grant_id"] = json!(db::new_id());
+    let denied = rpc_message(&mut io, 3, "tools/call", forged).await;
+    assert_eq!(denied["error"]["code"], -32602);
+    assert!(review::exchange(&path, None, None).unwrap().is_null());
+    let pending = rpc(&mut io, 4, "tools/call", change.clone()).await;
+    let receipt = &pending["structuredContent"]["result"];
+    assert_eq!(receipt["status"], "awaiting_user");
+    assert!(receipt.get("url").is_none());
+    let request = receipt["request_id"].as_str().unwrap();
+    review::exchange(&path, Some(request), Some("declined")).unwrap();
+    let status = rpc(&mut io, 5, "tools/call", json!({"name":"desktop_query","arguments":{
+        "action":"review_status","params":{"request_id":request}}})).await;
+    assert_eq!(status["structuredContent"]["result"]["status"], "declined");
+    let unchanged = rpc(&mut io, 6, "tools/call", read.clone()).await;
+    assert_eq!(unchanged["structuredContent"], before["structuredContent"]);
+
+    // The process owns the grant fixture. Neither the RPC request nor the
+    // returned material contains a token. The picker is tested in reselect.rs.
+    let grant = crate::desktop::grant::issue(&path, "reselect_link_file",
+        &json!({"link":old,"target_url":target})).unwrap();
+    let saved = rpc(&mut io, 7, "tools/call", change.clone()).await;
+    assert_eq!(saved["structuredContent"]["result"], json!({"id":old.id,"url":target}));
+    assert!(review::exchange(&path, None, None).unwrap().is_null());
+    let after = rpc(&mut io, 8, "tools/call", read).await;
+    let new = &after["structuredContent"]["result"]["links"][0];
+    assert_eq!(new["text_only"], false);
+    assert_eq!(new["url"], target);
+    assert_eq!(new["id"], old.id);
+    assert!(!after.to_string().contains(&grant));
+    assert!(crate::desktop::grant::revoke(&path, "reselect_link_file", &grant).is_err());
+    let replay = rpc_message(&mut io, 9, "tools/call", change).await;
+    assert_eq!(replay["error"]["code"], -32602);
+    let stale = rpc(&mut io, 10, "tools/call", json!({"name":"desktop_action","arguments":{
+        "action":"open_link","params":{"id":old.id,"expected_url":old.url}}})).await;
+    let stale_id = stale["structuredContent"]["result"]["request_id"].as_str().unwrap();
+    assert!(review::exchange(&path, None, None).is_err());
+    assert_eq!(review::status(&path, stale_id).unwrap()["status"], "failed");
+    stop(io, handle).await;
+}
+
+#[tokio::test]
+async fn expected_snapshots_protect_completion_scheduling_and_project_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wb.db");
+    let c = db::open_initialized(&path).unwrap();
+    c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('export_dir',?1)",
+              [dir.path().display().to_string()]).unwrap();
+    let old = projects::create(&c.context(), "旧名", "#abcdef", None).unwrap();
+    projects::update(&c.context(), &old.id, Some("新名"), None, None).unwrap();
+    let (mut io, handle) = start(WorkbenchMcp::new(path, None)).await;
+    let created = rpc(&mut io, 2, "tools/call", json!({"name":"create_todo","arguments":{"title":"排期"}})).await;
+    let stale = &created["structuredContent"];
+    let id = &stale["id"];
+    let scheduled = rpc(&mut io, 3, "tools/call", json!({"name":"schedule_todo","arguments":{
+        "id":id,"date":"2025-01-01","expected":stale}})).await;
+    for (seq, name, args) in [
+        (4, "schedule_todo", json!({"id":id,"date":"2025-01-02","expected":stale})),
+        (5, "unschedule_todo", json!({"id":id,"expected":stale})),
+        (6, "complete_todo", json!({"id":id,"expected":stale})),
+        (7, "update_project", json!({"id":old.id,"name":"覆盖","expected":old})),
+        (8, "search_notes", json!({"limit":501})),
+        (9, "search_notes", json!({"limit":0})),
+    ] {
+        let msg = rpc_message(&mut io, seq, "tools/call", json!({"name":name,"arguments":args})).await;
+        assert_eq!(msg["error"]["code"], -32602, "{name}: {msg}");
+    }
+    assert_eq!(projects::get(&c, &old.id).unwrap().name, "新名");
+    let current = rpc(&mut io, 10, "tools/call", json!({"name":"get_todo","arguments":{"id":id}})).await;
+    assert_eq!(current["structuredContent"], scheduled["structuredContent"]);
+    let done = rpc(&mut io, 11, "tools/call", json!({"name":"complete_todo","arguments":{
+        "id":id,"expected":current["structuredContent"]}})).await;
+    assert_eq!(done["structuredContent"]["status"], "done");
+    let reordered = rpc(&mut io, 12, "tools/call", json!({"name":"update_todo","arguments":{
+        "id":id,"expected":done["structuredContent"],"sort_order":321}})).await;
+    assert_eq!(reordered["structuredContent"]["sort_order"], 321);
+    stop(io, handle).await;
+}
+
+#[tokio::test]
+async fn same_day_501_notes_match_the_desktop_without_skips_or_duplicates() {
+    use crate::commands::{self, AppState, State};
+    use crate::domain::quick_notes::{NoteCursor, NotePage};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("notes.db");
+    let c = db::open_initialized(&path).unwrap();
+    let project = projects::create(&c.context(), "同日记录", "#abcdef", None).unwrap();
+    c.execute(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<503)
+         INSERT INTO quick_notes(id,date,created_at,updated_at,project_id,content)
+         SELECT printf('%04d',x), '2025-12-01', '2025-12-01 12:00:00','2025-12-01 12:00:00',
+           CASE WHEN x=503 THEN NULL ELSE ?1 END,
+           CASE WHEN x=502 THEN '100X' ELSE '100%' END FROM n",
+        [&project.id],
+    ).unwrap();
+    let state = AppState { db_path: path.clone() };
+    let mut desktop = Vec::new();
+    let mut cursor = None;
+    loop {
+        let mut rows = commands::search_notes(
+            State(&state), Some("100%".into()), None, Some("2025-12-01".into()),
+            Some("2025-12-01".into()), Some(project.id.clone()), None,
+            Some(NotePage { limit: 100, cursor }),
+        ).unwrap();
+        let more = rows.len() > 100;
+        rows.truncate(100);
+        cursor = rows.last().map(|n| NoteCursor {
+            id: n.id.clone(), date: n.date.clone(), created_at: n.created_at.clone(),
+        });
+        desktop.extend(rows);
+        assert!(desktop.len() <= 501);
+        if !more { break; }
+    }
+    assert_eq!(desktop.len(), 501);
+    assert_eq!(desktop.iter().map(|n| &n.id).collect::<std::collections::BTreeSet<_>>().len(), 501);
+    let (mut io, handle) = start(WorkbenchMcp::new(path, None)).await;
+    let mut params = json!({"project_id":project.id, "keyword":"100%",
+        "from":"2025-12-01", "to":"2025-12-01"});
+    let call = |args: &Value| json!({"name":"search_notes","arguments":args});
+    let first = rpc(&mut io, 2, "tools/call", call(&params)).await;
+    let one = &first["structuredContent"];
+    assert_eq!(one["truncated"], true);
+    assert_eq!(one["items"].as_array().unwrap().len(), 500);
+    assert_eq!(one["next_cursor"]["id"], "0002");
+    params["cursor"] = one["next_cursor"].clone();
+    let next = rpc(&mut io, 3, "tools/call", call(&params)).await;
+    let two = &next["structuredContent"];
+    assert_eq!(two["truncated"], false);
+    assert_eq!(two.get("next_cursor"), Some(&Value::Null));
+    assert_eq!(two["items"].as_array().unwrap().len(), 1);
+    assert_eq!(two["items"][0]["id"], "0001");
+    let mut combined = one["items"].as_array().unwrap().clone();
+    combined.extend_from_slice(two["items"].as_array().unwrap());
+    assert_eq!(json!(combined), json!(desktop));
+    params["limit"] = json!(1);
+    params["cursor"] = Value::Null;
+    params["note_id"] = json!("0001");
+    let last = rpc(&mut io, 4, "tools/call", call(&params)).await;
+    assert_eq!(last["structuredContent"]["items"], two["items"]);
+    assert_eq!(last["structuredContent"]["truncated"], false);
     stop(io, handle).await;
 }
 

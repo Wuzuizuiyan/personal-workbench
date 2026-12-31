@@ -27,6 +27,7 @@ const mark=(u,id)=>u.el('#work-focus [data-pt=mark][data-team-id="'+id+'"]');
 const onTeam=async u=>{
   if(await u.page.evaluate(()=>App.view==='team'))await u.reload();
   else await u.personal.go('team');
+  await u.click('schedule');
   await u.el('.to-overview').waitFor();
 };
 const daily=async(u,date,id)=>{
@@ -47,6 +48,7 @@ async function openMember(account,id,viewport){
     U.todayStr=()=>App.view==='team'?day:actual();
   },wed);
   assert.equal((await u.login()).member_id,id);
+  await u.click('schedule');
   return u;
 }
 async function clickMark(u,id,on){

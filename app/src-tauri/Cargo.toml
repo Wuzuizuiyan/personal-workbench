@@ -1,6 +1,6 @@
 [package]
 name = "workbench"
-version = "0.9.0"
+version = "0.9.1"
 description = "个人工作台 - 面向独立游戏开发者的本地桌面工作台"
 edition = "2021"
 # 1.89：Skill 文件事务使用标准库跨进程锁；构建机 rustc 1.95
@@ -71,6 +71,7 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "cha
 # keyring：系统凭据库（Windows = 凭据管理器；默认 `v1` 模式 = 平台原生存储）；
 # S2 落 api_key 读取，S1 仅依赖到位 + 占位错误
 keyring = "4"
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -66,6 +66,7 @@ async function run(exe,legacy){
 }
 
 async function planning(a,b){
+  await a.click('schedule');
   await a.el('.to-overview').waitFor();
   const phase={title:'试玩制作',goal:'交付可试玩包',exit_criteria:'收到首次启动反馈',start_date:'2027-01-11',
     end_date:'2027-01-15',due_date:'2027-01-15'};
@@ -111,6 +112,7 @@ async function planning(a,b){
 
   await b.page.evaluate(()=>{document.documentElement.dataset.theme='dark';});
   await b.reload();
+  await b.click('schedule');
   await control(b,'phase',id);
   await control(b,'milestone',milestone_id);
   for(const op of ['new-phase','edit-phase','activate-phase','new-milestone','edit-milestone','finish-milestone'])

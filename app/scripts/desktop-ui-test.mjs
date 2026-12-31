@@ -45,11 +45,16 @@ async function run(call) {
     verify('hidden');
     reopen();
     verify('minimize');
+    reopen();
+    verify('restored');
+    verify('close');
     reopen('--login','--tray');
     verify('hidden');
     reopen();
     verify('restored');
-    console.log('登录时隐藏，手动打开唤回同一窗口，最小化至托盘和再次唤回通过');
+    assert.equal((await call('get_setting',{key:'ui.minimize_to_tray'})).value,'0');
+    console.log('登录时隐藏，最小化留任务栏，关闭隐藏，两次手动启动都唤回同一进程');
+    if (process.env.WB_WINDOW_ONLY==='1') return;
     const data=await call('get_work_focus',{date:ids.today});
     assert.equal(data.doing[0].id,ids.todos.resume);
     if (!process.env.WB_DECISIONS_ONLY) {
@@ -59,7 +64,7 @@ async function run(call) {
       assert.equal((await call('get_todo',{id:ids.todos.twin})).status,'todo');
       console.log('桌面修改与 MCP 回读一致，未误操作同名任务');
       verify('pages');
-      assert.equal((await call('get_setting',{key:'ui.minimize_to_tray'})).value,'1');
+      assert.equal((await call('get_setting',{key:'ui.minimize_to_tray'})).value,'0');
       assert.equal((await call('list_projects',{include_archived:true})).items.length,3);
       verify('draft');
       await call('update_todo',{id:ids.todos.resume,title:'补充靠岸手柄反馈'});

@@ -42,26 +42,94 @@ window.App.registerView('settings', (model, App) => {
 
   function confirmDownload(item, label, linux) {
     return runUpdate(async () => {
-      const next = item.plugin_id ? '只保存 ZIP 文件，不会自动安装或启用。' :
-        linux ? '校验通过后打开下载目录，并显示安装命令。' : '校验通过后将启动 Windows 安装程序，请先保存工作。';
+      const next = linux ? '校验通过后打开下载目录，并显示安装命令。' : '校验通过后将启动 Windows 安装程序，请先保存工作。';
       if (!await Dialog.confirm({
         title: label + ' ' + item.version,
         message: '从 GitHub 下载 ' + item.file_name + ' 并核对同一版本的 SHA-256。' + next,
         okText: label,
       })) return;
       updateMessage('update-result', '正在下载并校验 ' + item.file_name + '…');
-      const saved = item.plugin_id
-        ? await api.downloadPluginUpdate(item.plugin_id, item.version, item.file_name)
-        : await api.downloadDesktopUpdate(item.version, item.file_name);
+      const saved = await api.downloadDesktopUpdate(item.version, item.file_name);
       updateMessage('update-result', saved.message + '\n' + saved.path);
+    });
+  }
+
+  const pluginNames = { workflow: '工作流', retrospective: '工作复盘', library: '资料索引' };
+  function describeUpdates(plan) {
+    return plan.items.map(x => {
+      const p = x.permissions;
+      return [
+        (pluginNames[x.plugin_id] || x.plugin_id) + '　' + x.current_version + ' → ' + x.version,
+        '读取　' + (p.read.join('、') || '无'),
+        '写入　' + (p.write.join('、') || '无'),
+        '调用　' + (p.imports.map(i=>i.plugin_id+' '+i.version+' · '+i.action+(i.write?'（写）':'（读）')).join('、') || '无'),
+        '允许调用　' + (p.callers.map(i=>i.action+(i.write?'（写）':'（读）')+' ← '+i.callers.join('、')).join('、') || '无'),
+        '本机设置　' + (p.settings ? '可读取' : '不可读取'),
+        '扩展接口　' + p.api + '　存储版本　' + (p.storage_version ?? '无'),
+        'SHA-256　' + x.sha256,
+      ].join('\n');
+    }).join('\n\n') + '\n\n来源　' + plan.source;
+  }
+
+  function pluginUpdate(item, prepared) {
+    return runUpdate(async () => {
+      updateMessage('update-result', '正在核对版本、配套插件和 SHA-256…');
+      const plan = prepared || await api.installPluginUpdate({
+        op:'prepare', plugin_id:item.plugin_id, version:item.version, file_name:item.file_name,
+      });
+      const request = {request_id:plan.request_id, expected:plan.expected};
+      if (plan.status === 'authorized') {
+        refreshPending = true;
+        if (!prepared) {
+          updateMessage('update-result','已找到本机 AI 的本次委托，可在此撤销。');
+          return;
+        }
+        const outcome=await api.installPluginUpdate({...request, op:'revoke'});
+        if(outcome.status==='installed') {
+          await App.reloadPlugins?.();
+          updateMessage('update-result','更新已经完成，本次委托已使用。');
+        } else updateMessage('update-result', '已撤销此次委托，原插件保持启用。');
+        return;
+      }
+      let delegate = false;
+      const accepted = await Dialog.confirm({
+        title:plan.items.length > 1 ? '一起更新并启用配套插件' : '更新并启用插件',
+        message:'已核验以下版本。启用后，已连接的 AI 可按所列权限访问本机所有项目。\n\n'+describeUpdates(plan),
+        okText:'更新并启用',
+        onReady(overlay) {
+          const msg = overlay.querySelector('.dlg-message');
+          Object.assign(msg.style,{whiteSpace:'pre-wrap', maxHeight:'48vh', overflow:'auto', userSelect:'text'});
+          const label=document.createElement('label'), box=document.createElement('input');
+          box.type='checkbox';
+          label.append(box,' 仅授权本机 AI 在 10 分钟内执行以上更新一次');
+          msg.after(label);
+          box.onchange=()=>{
+            delegate=box.checked;
+            overlay.querySelector('[data-act=ok]').textContent=delegate?'仅授权一次':'更新并启用';
+          };
+        },
+      });
+      refreshPending = true;
+      if (!accepted) {
+        updateMessage('update-result','已保留核验结果，尚未安装。');
+        return;
+      }
+      updateMessage('update-result',delegate?'正在登记本次授权…':'正在安装并核对启用状态…');
+      const result = await api.installPluginUpdate({...request,op:delegate?'grant':'apply'});
+      if (result.status==='authorized') {
+        updateMessage('update-result','本机 AI 已获本次更新许可，10 分钟内有效。可在此撤销。');
+        return;
+      }
+      if (result.status!=='installed') throw Error('未核实安装结果，请刷新后重试');
+      if(await App.reloadPlugins?.()===false) throw Error('已安装并启用，但侧栏刷新失败，请重新打开工作台。');
+      updateMessage('update-result','已更新并启用　'+result.items.map(x=>(pluginNames[x.plugin_id]||x.plugin_id)+' '+x.version).join(' · '));
     });
   }
 
   function displayUpdates(state) {
     updateState = state;
     const items = [state.desktop_update, ...state.plugin_updates].filter(Boolean);
-    const names = { workflow: '工作流', retrospective: '工作复盘', library: '资料索引' };
-    const name = id => Object.hasOwn(names, id) ? names[id] : id;
+    const name = id => Object.hasOwn(pluginNames, id) ? pluginNames[id] : id;
     const installed = Object.entries(state.enabled_plugins).map(([id, v]) => name(id) + ' ' + v);
     U.$('update-version').textContent = '个人工作台 ' + state.current_version;
     U.$('update-plugins').textContent = installed.length ? '已启用插件　' + installed.join(' · ') : '暂无已启用插件';
@@ -88,8 +156,14 @@ window.App.registerView('settings', (model, App) => {
       notes.textContent = item.notes || '此版本未提供更新日志。';
       const button = document.createElement('button');
       button.className = item.plugin_id ? 'btn' : 'btn primary';
-      button.textContent = item.plugin_id ? '下载插件包 (.zip)' : linux ? '下载安装包' : '下载并安装';
-      button.onclick = () => confirmDownload(item, button.textContent, linux);
+      if (item.plugin_id) {
+        const plan = state.prepared_updates?.find(p=>p.items.some(x=>x.plugin_id===item.plugin_id && x.version===item.version && x.current_version===item.current_version));
+        button.textContent = plan?.status==='authorized'?'撤销本次 AI 更新授权':plan?'继续安装':'下载并核对更新';
+        button.onclick = () => pluginUpdate(item,plan);
+      } else {
+        button.textContent = linux ? '下载安装包' : '下载并安装';
+        button.onclick = () => confirmDownload(item, button.textContent, linux);
+      }
       article.append(title, notes, button);
       return article;
     }));
@@ -104,6 +178,27 @@ window.App.registerView('settings', (model, App) => {
     } catch (e) {
       if (mine === updateSeq) updateMessage('update-status', '读取更新状态失败。' + (e.message || String(e)), true);
     }
+  }
+
+  let watchingGrant = false;
+  async function watchDelegatedUpdate() {
+    if (busy || watchingGrant || document.hidden) return;
+    const active = updateState?.prepared_updates?.find(item=>item.status==='authorized');
+    if (!active) return;
+    watchingGrant=true;
+    try {
+      const outcome=await api.installPluginUpdate({op:'preview',request_id:active.request_id});
+      if (busy || outcome.status==='authorized' || !updateState?.prepared_updates?.includes(active)) return;
+      if(outcome.status==='installed') {
+        await App.reloadPlugins?.();
+        if(App.view==='plugin') await App.refreshCurrentView?.();
+        updateMessage('update-result','本机 AI 已更新并启用　'+outcome.items.map(x=>(pluginNames[x.plugin_id]||x.plugin_id)+' '+x.version).join(' · '));
+      } else {
+        updateMessage('update-result',outcome.error || '本次更新许可已失效，请重新核对。',true);
+      }
+      await refreshUpdates();
+    } catch { /* The installation may temporarily hold the maintenance lock. */ }
+    finally { watchingGrant=false; }
   }
 
   async function mountUpdates() {
@@ -403,7 +498,7 @@ window.App.registerView('settings', (model, App) => {
     return refresh;
   }
 
-  let refreshLaunch, refreshMinimize;
+  let refreshLaunch;
   function init() {
     initGroups();
     void mountUpdates();
@@ -414,7 +509,7 @@ window.App.registerView('settings', (model, App) => {
       launch.querySelector('.lb').textContent = '窗口与同步';
       launch.querySelector('.ct').hidden = true;
       U.$('launch-note').textContent = '最小化后继续运行，关闭窗口会退出工作台并暂停同步。如需登录时启动，请在桌面环境中设置。';
-      U.$('minimize-seg').closest('.set-row').hidden = true;
+      U.$('window-behavior').hidden = true;
     }
     refreshLaunch = linux ? () => {} : desktopPreference('launch-seg', 'ui.launch', v => v, {
       off: '登录 Windows 后不自动启动，手动打开时显示主窗口。',
@@ -423,8 +518,6 @@ window.App.registerView('settings', (model, App) => {
       unavailable: '隔离体验和开发环境不会修改 Windows 启动项。',
       conflict: '同名启动项属于其他安装，请先核对 Windows 启动应用。'
     });
-    refreshMinimize = linux ? () => {} : desktopPreference('minimize-seg', 'ui.minimize_to_tray',
-      v => ['0','false'].includes(String(v).trim().toLowerCase()) ? '0' : '1');
     // 新板块颜色预设
     const dots = U.$('board-new-colors');
     PRESET_COLORS.forEach((c, i) => {
@@ -547,7 +640,6 @@ window.App.registerView('settings', (model, App) => {
   async function render(isCurrent = model.begin()) {
     if (!U.$('updates-panel').hidden) void refreshUpdates();
     void refreshLaunch();
-    void refreshMinimize();
     await App.refreshBoards();
     if (!isCurrent()) return false;
     // 板块未完成数 = 后端统计（todo/doing，含排期与 backlog，排除 done/deleted）。
@@ -645,5 +737,5 @@ window.App.registerView('settings', (model, App) => {
     document.querySelector('#view-settings [data-preference="general"]').click();
     U.$('board-new-name').focus();
   }
-  return { init, render, beginBoard };
+  return { init, render, beginBoard, describeUpdates, refreshUpdates, watchDelegatedUpdate };
 });

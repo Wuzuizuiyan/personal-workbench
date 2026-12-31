@@ -439,12 +439,15 @@ async function run(ws,owner,invoke){
   const adoption=await text(a.dialog.locator('.tm-use'));
   see(adoption,observation.version,observation.sha256,'测试丙 本人');
   await a.dismiss();
+  await a.el('.team-more summary').click();
   await a.click('edit-project');
   await a.fill({stage:'首次启动已核对',reason:'丙按流程 '+use.id+' 进入“'+observation.after+'”，已核对 '+observation.version+'。'});
   await a.submit();
   const final=current(await a.state());
-  const objective=await text(a.el('.team-objective'));
+  await a.click('goal');
+  const objective=await text(a.dialog);
   see(objective,final.stage,final.stage_reason,'已完成 2 / 2');
+  await a.dismiss();
   record('甲回到项目验收',{objective,adoption,finalVersion:final.version});
   await owner.closeout(completed,use,final);
   await a.quit();

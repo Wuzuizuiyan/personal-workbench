@@ -280,6 +280,53 @@ pub(super) fn validate_change(data: &Value, agent: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+#[test]
+fn all_scoped_team_changes_share_the_public_validator() {
+    use serde_json::json;
+    // Real public inputs go through *both* client paths. Server role, project,
+    // version, retry and revocation checks remain in team-server.
+    let mut changes = vec![
+        json!({"op":"project_update","project_id":"p","expected_version":1,"reason":"说明","title":"名称"}),
+        json!({"op":"task_create","project_id":"p","title":"名称","purpose":"目的","acceptance":"验收","due_date":"2025-01-01"}),
+        json!({"op":"task_batch_create","project_id":"p","title":"名称","purpose":"目的","acceptance":"验收","assignee_ids":["one","two"]}),
+        json!({"op":"task_update","task_id":"t","expected_version":1,"status":"doing","progress":"进度","planned_start":"2025-01-01","planned_end":"2025-01-02"}),
+        json!({"op":"claim","task_id":"t","expected_version":1}),
+        json!({"op":"assign","task_id":"t","expected_version":1,"assignee_id":null}),
+        json!({"op":"board_create","project_id":"p","name":"板块"}),
+        json!({"op":"board_update","board_id":"b","expected_version":1,"manual_progress":null}),
+        json!({"op":"board_delete","board_id":"b","expected_version":1}),
+        json!({"op":"phase_create","project_id":"p","title":"阶段","goal":"测试","exit_criteria":"通过"}),
+        json!({"op":"phase_update","phase_id":"s","expected_version":1,"reason":"更改","title":"调整"}),
+        json!({"op":"phase_activate","phase_id":"s","expected_version":1,"project_version":1,"reason":"切换"}),
+        json!({"op":"milestone_create","project_id":"p","title":"里程碑","owner_id":"owner","acceptance":"验收"}),
+        json!({"op":"milestone_update","milestone_id":"m","expected_version":1,"target_date":"2025-01-02"}),
+        json!({"op":"milestone_finish","milestone_id":"m","expected_version":1,"result":"结果"}),
+        json!({"op":"milestone_reopen","milestone_id":"m","expected_version":1,"reason":"重开"}),
+        json!({"op":"material_create","project_id":"p","title":"资料","kind":"resource","body":"内容"}),
+        json!({"op":"material_update","material_id":"f","expected_version":1,"flagged":true}),
+        json!({"op":"decision_apply","project_id":"p","project_version":1,"material_id":"m","expected_version":1,
+            "tasks":[{"task_id":"t","expected_version":1,"acceptance":"验收"}]}),
+        json!({"op":"workflow_use","task_id":"t","material_id":"m","material_version":1}),
+        json!({"op":"workflow_outcome","use_id":"u","outcome":"结果"}),
+    ];
+    for change in &mut changes {
+        change["request_id"] = json!(uuid::Uuid::new_v4().to_string());
+        for agent in [false, true] {
+            assert!(validate_change(change, agent).is_ok(), "{agent}: {change}");
+            let mut extra = change.clone();
+            extra["private"] = json!({"note":"私有内容"});
+            assert!(validate_change(&extra, agent).is_err());
+            extra.as_object_mut().unwrap().remove("private");
+            extra.as_object_mut().unwrap().remove("request_id");
+            assert!(validate_change(&extra, agent).is_err());
+        }
+    }
+    let create = json!({"op":"project_create","title":"新项目","request_id":uuid::Uuid::new_v4().to_string()});
+    assert!(public_change(&create).is_ok());
+    assert!(validate_change(&create, true).is_err());
+}
+
 impl Client {
     pub(super) fn local<T>(
         &self,

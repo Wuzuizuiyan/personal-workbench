@@ -3,6 +3,8 @@ use crate::commands::AppState;
 use crate::db::{self, revision};
 use tauri::State;
 
+pub(crate) mod grant;
+
 /// 校验真实 Tauri 窗口身份 + 本地 URL/origin，不接受调用者自报 label。
 pub(crate) fn trusted_parts(label: &str, scheme: &str, host: &str) -> bool {
     label == "main"
@@ -35,12 +37,20 @@ pub fn get_change_revision(state: State<AppState>) -> Result<i64, String> {
 pub fn review_mcp_action(
     window: tauri::WebviewWindow,
     state: State<AppState>,
+    selection: tauri::State<'_, crate::commands::reselect::Selection>,
     request_id: Option<String>,
     outcome: Option<String>,
 ) -> Result<serde_json::Value, String> {
     require_main_window(&window)?;
-    crate::mcp::review::exchange(&state.db_path, request_id.as_deref(), outcome.as_deref())
-        .map_err(|e| e.to_string())
+    let mut item = crate::mcp::review::exchange(&state.db_path, request_id.as_deref(), outcome.as_deref())
+        .map_err(|e| e.to_string())?;
+    if item["action"] == crate::commands::reselect::ACTION {
+        if let Err(e) = selection.attach_request(&state.db_path, &mut item) {
+            let _ = crate::mcp::review::exchange(&state.db_path, item["request_id"].as_str(), Some("failed"));
+            return Err(e.to_string());
+        }
+    }
+    Ok(item)
 }
 
 #[cfg(test)]

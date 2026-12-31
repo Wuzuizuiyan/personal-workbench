@@ -2631,8 +2631,8 @@ await test('设置页挂载备份恢复并显式注入5个API/Dialog；旧JSON�
   assert.deepEqual(created, ['json', 'full']);
 });
 
-await test('设置更新只读本机状态，检查不下载，逐次确认并区分平台与插件', async () => {
-  const { Views, api, win, Dialog, doc, run } = makeEnv({view:'settings'});
+await test('更新检查不下载，桌面按平台处理，配套插件保留核验结果并一次确认安装', async () => {
+  const { Views, App, api, win, Dialog, doc, run } = makeEnv({view:'settings'});
   const el = id => doc.getElementById(id);
   let event, checks = 0;
   win.__TAURI__ = {event:{listen(name, fn) { assert.equal(name, 'workbench:updates'); event = fn; }}};
@@ -2643,9 +2643,26 @@ await test('设置更新只读本机状态，检查不下载，逐次确认并�
   api.checkForUpdates = async () => { checks++; return data; };
   const downloads = [];
   api.downloadDesktopUpdate = async (...args) => { downloads.push(args); throw Error('SHA-256 校验失败'); };
-  api.downloadPluginUpdate = async (...args) => {
-    downloads.push(args);
-    return {path:'download/workflow-2.8.0.zip',message:'请手动导入并审批启用'};
+  const steps = [];
+  const permissions={read:['get_day'],write:['update_todo'],imports:[],callers:[],settings:false};
+  const plan = {request_id:'prepared', expected:'digest', source:'release', status:'ready', items:[
+    {plugin_id:'workflow',current_version:'2.7.0',version:'2.8.0',sha256:'aaa',permissions},
+    {plugin_id:'retrospective',current_version:'1.1.3',version:'1.1.4',sha256:'bbb',permissions},
+  ]};
+  App.reloadPlugins = async () => { steps.push('reload'); return true; };
+  api.installPluginUpdate = async request => {
+    steps.push(request.op);
+    if(request.op==='prepare') {
+      assert.equal(request.file_name,'workflow-2.8.0.zip');
+      data.prepared_updates=[plan];
+      return plan;
+    }
+    assert.equal(request.request_id,plan.request_id);
+    assert.equal(request.expected,plan.expected);
+    data.prepared_updates=[];
+    data.plugin_updates=[];
+    data.enabled_plugins = {workflow:'2.8.0',retrospective:'1.1.4'};
+    return {...plan,status:'installed'};
   };
   run('js/views/settings.js');
   Views.settings.init();
@@ -2667,12 +2684,19 @@ await test('设置更新只读本机状态，检查不下载，逐次确认并�
   await desktop.children[2].onclick();
   await plugin.children[2].onclick();
   assert.deepEqual(downloads,[]);
-  Dialog.confirm = async () => true;
+  assert.deepEqual(steps,['prepare']);
+  const resume=el('update-list').children[1].children[2];
+  assert.equal(resume.textContent,'继续安装');
+  let prompt;
+  Dialog.confirm = async opts => { prompt=opts; return true; };
   await desktop.children[2].onclick();
   assert.match(el('update-result').textContent,/SHA-256 校验失败/);
-  await plugin.children[2].onclick();
-  assert.match(el('update-result').textContent,/审批启用.*\n.*workflow-2.8.0.zip/);
-  assert.deepEqual(downloads,[['0.9.0','setup.exe'],['workflow','2.8.0','workflow-2.8.0.zip']]);
+  await resume.onclick();
+  assert.match(prompt.message,/工作流.*2.8.0.*get_day.*update_todo.*工作复盘.*1.1.4.*bbb/s);
+  assert.match(el('update-result').textContent,/已更新并启用.*工作复盘 1.1.4/);
+  assert.match(el('update-plugins').textContent,/工作流 2.8.0/);
+  assert.deepEqual(steps,['prepare','apply','reload']);
+  assert.deepEqual(downloads,[['0.9.0','setup.exe']]);
   data.platform='linux';
   data.desktop_update.file_name='workbench.deb';
   await event();

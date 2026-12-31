@@ -40,6 +40,7 @@ try{
   const me=await u.login();
   assert.equal(me.member_id,a.member.id);
   await select(source);
+  await u.click('schedule');
   await u.click('new-milestone');
   await u.fill({title:'试玩版交付',acceptance:'首次启动成功',owner_id:b.member.id,target_date:'2027-01-15'});
   wire.drop=true;
@@ -61,6 +62,7 @@ try{
   assert.deepEqual(await t.snapshot(b),saved);
   console.log('通过 · 服务已保存而桌面回复丢失，切换项目后重试原请求，里程碑与动态只写一次');
 
+  await u.click('schedule');
   await u.click('edit-milestone',m.id);
   await u.fill({target_date:'2027-01-17'});
   wire.offline=true;
@@ -122,6 +124,7 @@ try{
   wire.offline=false;
   await personal.go('team');
   await select(source);
+  await u.click('schedule');
   await u.click('edit-milestone',m.id);
   await u.fill({target_date:'2027-01-23'});
   wire.offline=true;
@@ -136,6 +139,7 @@ try{
   assert.ok(!(await u.el('body').textContent()).includes(note));
   assert.equal((await u.login('bob')).member_id,b.member.id);
   await select(source);
+  await u.click('schedule');
   assert.equal(await u.act('retry').count(),0);
   assert.equal(await u.act('new-milestone').count(),0);
   assert.equal(wire.writes.length,writes);

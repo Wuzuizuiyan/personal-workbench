@@ -89,7 +89,7 @@ fn finish(file: &Path, outcome: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn submit(db: &Path, action: &str, p: &Value) -> Result<Value> {
+pub(crate) fn submit(db: &Path, action: &str, p: &Value) -> Result<Value> {
     let dir = folder(db)?;
     fs::create_dir_all(&dir)?;
     ensure!(
@@ -123,7 +123,7 @@ pub(super) fn submit(db: &Path, action: &str, p: &Value) -> Result<Value> {
     Ok(json!({"request_id":id,"status":"awaiting_user","expires_in_seconds":TTL}))
 }
 
-pub(super) fn status(db: &Path, id: &str) -> Result<Value> {
+pub(crate) fn status(db: &Path, id: &str) -> Result<Value> {
     let file = folder(db)?.join(key(id)?);
     for &stage in STAGES.iter().rev() {
         let path = file.with_extension(stage);
@@ -186,6 +186,10 @@ pub(crate) fn exchange(db: &Path, id: Option<&str>, outcome: Option<&str>) -> Re
                 let c = db::connect(db)?;
                 let id = p["id"].as_str().context("请选择链接")?;
                 let url = links::get_url(&c, id)?;
+                ensure!(
+                    p.get("expected_url").is_none_or(|expected| expected.as_str() == Some(url.as_str())),
+                    "链接地址已变化，请重新核对"
+                );
                 ensure!(
                     !crate::sync::external_file(&c, id, &url)?,
                     "其他设备的本机路径仅供查看和复制"

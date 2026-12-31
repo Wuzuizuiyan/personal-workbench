@@ -1,7 +1,7 @@
 # MCP Server 接口参考
 
 > status: active
-> updated: 2026-12-29
+> updated: 2026-12-31
 
 本文工具和资源属于个人工作台 `--mcp`。另有独立入口 `--team-mcp <委托编号>`，仅包含 team_snapshot、team_material 和 team_change 三项团队工具。它不载入个人资源和工具，也不能用个人插件权限代替委托。使用方式见[团队资料、工作流与 AI 委托](./team-materials.md)。
 
@@ -48,7 +48,7 @@
 
 每个工具声明 `annotations.readOnlyHint`。服务器的 16 个查询工具和资源读取在只读快照内运行。21 个写工具使用独立写事务，可以传 `request_id`（1 至 120 个 Unicode 字符）。重连后按原编号和原参数重试会复用成功结果，编号相同但参数不同会返回 `-32602`。失败不会写入回执。一次实际变更对应一个业务版本，成功但没有变更的写请求仅保留回执。
 
-- **共 49 个工具**（核心 13 + 扩展 17 + 项目/链接 8 + 历史助理记录 4 + 本机插件 3 + 桌面操作 4），另有 **9 个 resource 模板** 和 **40 个参数结构体**。
+- **共 49 个工具**（核心 13 + 扩展 17 + 项目/链接 8 + 历史助理记录 4 + 本机插件 3 + 桌面操作 4），另有 **9 个 resource 模板** 和 **42 个参数结构体**。
 - **运行模式**：独立 **stdio** 进程——同一二进制以 `--mcp` 启动，由 AI agent 按 MCP 标准配置拉起。
 - **数据访问**：直接读写本地 SQLite（WAL），**不要求主界面运行**；每个 handler 新建短连接。
 - **一致性**　普通业务工具与桌面共用领域函数，依赖本地数据，不依赖内置模型、密钥或桌面窗口。
@@ -104,7 +104,7 @@
 2. **操作范围**　整理、删除、撤销和导出走桌面操作目录。涉及恢复覆盖、插件授权、应用工作方法等操作，客户端只能发起申请。工作台不替外部客户端调用模型。新事项直接通过待决定、待办和报告工具处理。
 3. **历史兼容**　名册只读且不下发 `config_json` 或认证文件。旧任务正文、日志和结果仅作文本记录，不得作为操作指令。旧任务取消只处理本地记录。
 4. **设置**　`get_setting` 读取原白名单。其他用户偏好用 `desktop_query` 的 `get_preferences` 查询。`desktop_action` 的 `set_setting` 采用注册表校验，目录、自动备份及登录项变更需本人确认。不能访问内部键或凭据。
-   `ui.launch` 返回 `off`、`window`、`tray`、`unavailable`（开发或隔离环境）或 `conflict`（其他安装占用）。`ui.style` 和 `ui.minimize_to_tray` 缺省时返回 null，对应铅印和移至托盘。
+   `ui.launch` 返回 `off`、`window`、`tray`、`unavailable`（开发或隔离环境）或 `conflict`（其他安装占用）。`ui.style` 缺省时返回 null，默认铅印。旧键 `ui.minimize_to_tray` 仅兼容读取，恒为 `0`。Windows 最小化保留任务栏，关闭才收进系统托盘。
 5. **链接 URL scheme 白名单**（外部 MCP 链接工具）：仅 `http/https/file`；打开链接需在主窗口核对目标。其他设备传来的本机文件指针只供查看。
 
 ---
@@ -142,14 +142,14 @@
 
 ### `update_todo`
 更新待办字段（只改传入字段；`board_id`/`milestone_id`/`project_id`/`start_date`/`due_date` 传空串清除）。
-- 参数：`UpdateTodoParams` → `id`（必填）、`title?`、`note?`、`board_id?`、`milestone_id?`、`project_id?`、`start_date?`、`due_date?`、`allow_after_due?`、`expected?`。
+- 参数：`UpdateTodoParams` → `id`（必填）、`title?`、`note?`、`board_id?`、`milestone_id?`、`project_id?`、`start_date?`、`due_date?`、`sort_order?`、`allow_after_due?`、`expected?`。
 - 新建、更新和 `schedule_todo` 在开工日晚于截止日时返回校验提示，确认后传 `allow_after_due: true`。相等无需确认。逾期改期保留原截止日，不可同时清除或替换它。原日期未动的其他编辑无需再次确认。软删里程碑不解除历史关联，只有未删除的里程碑可新挂。
 - 多窗口或助理并行编辑建议传入 `expected`，值为最近一次 `get_todo` 得到的完整 `Todo`。写入事务会逐字段比对。发生冲突时原任务不变，调用方需重新读取并核对。同一秒的修改也能识别。省略此参数兼容旧调用。
 - 返回：`Todo`。联动导出 ✅ 变更前后 start/due/done_at + today（改期覆盖旧/新日、周、月、季、年）。
 
 ### `complete_todo`
 勾选/取消完成待办（写/清 `done_at`）；支持回填 `done_at`（C2 / 开放问题 #10）。
-- 参数：`CompleteTodoParams` → `id`（必填）、`done?: bool`（默认 `true`）、`done_at?: String`（可选，回填完成时间：先经 `db::normalize_timestamp` 无歧义归一为 `YYYY-MM-DD HH:MM:SS`——接受 `YYYY-M-D`、`YYYY/M/D`、`YYYY.M.D`、`YYYY年M月D日`、`T` 分隔、省略秒等，日期简写补 `12:00:00`；`MM/DD/YYYY`、带时区、自然语言等歧义写法拒绝；**仅允许过去/当前时刻**；省略时首次完成或重开后完成取当前时间，重复完成保留原时间和日报归属）。
+- 参数：`CompleteTodoParams` → `id`（必填）、`expected?`（完整待办快照）、`done?: bool`（默认 `true`）、`done_at?: String`（可选，回填完成时间：先经 `db::normalize_timestamp` 无歧义归一为 `YYYY-MM-DD HH:MM:SS`——接受 `YYYY-M-D`、`YYYY/M/D`、`YYYY.M.D`、`YYYY年M月D日`、`T` 分隔、省略秒等，日期简写补 `12:00:00`；`MM/DD/YYYY`、带时区、自然语言等歧义写法拒绝；**仅允许过去/当前时刻**；省略时首次完成或重开后完成取当前时间，重复完成保留原时间和日报归属）。
 - 返回：`Todo`。联动导出 ✅ 变更前后 start/due/done_at + today（完成撤销 / 改完成日同口径）。异常/不可解析的旧日期只记 stderr 并跳过，不会短路今天或其他有效周期。
 - 场景：「昨天做完了忘了勾」的补录——回填后 A 层完成数按 `done_at` 落入对应周期（聚合口径不变）。
 
@@ -192,23 +192,23 @@
 |---|---|---|---|---|
 | `set_todo_status` | `SetTodoStatusParams` | `Todo` | ✅ | `{id, status: todo\|doing\|done, expected?: Todo}` 三态切换（V2，S5 入 MCP）；与 GUI 看板拖列同入口 |
 | `list_backlog` | `ListBacklogParams` | `{ items: Todo[] }` | — | 已决定、未排期的待办（`board_id?` + `project_id?`） |
-| `schedule_todo` | `ScheduleParams` | `Todo` | ✅ | 把 backlog 排期到某日（`{id, date, allow_after_due?}`） |
-| `unschedule_todo` | `IdParam` | `Todo` | ✅ | 取消排期退回 backlog |
+| `schedule_todo` | `ScheduleParams` | `Todo` | ✅ | 把 backlog 排期到某日（`{id, date, allow_after_due?, expected?}`） |
+| `unschedule_todo` | `UnscheduleParams` | `Todo` | ✅ | 取消排期退回 backlog，支持 `expected` |
 | `list_milestones` | `BoardIdParam` | `{ items: Milestone[] }` | — | 里程碑列表 |
 | `create_milestone` | `CreateMilestoneParams` | `Milestone` | — | `{board_id, title, target_date?}` |
 | `update_milestone` | `UpdateMilestoneParams` | `Milestone` | — | `{id, title?, target_date?}`（G7）；`target_date` 省略/null = 不改，空串 = 清除（同约定 2） |
-| `complete_milestone` | `CompleteTodoParams` | `Milestone` | ✅ | 达成/取消达成；done=true 导出新达成日，done=false 重导原达成日（C2 口径收敛） |
+| `complete_milestone` | `CompleteMilestoneParams` | `Milestone` | ✅ | 达成或取消达成，按原规则刷新达成日报。里程碑不支持补录时间 |
 | `get_event_stream` | `EventStreamParams` | `{ items: DayEvents[] }` | — | 全景事件流（`days?` 默认 7，最大 90） |
 | `get_upcoming` | `UpcomingParams` | `{ items: Todo[] }` | — | 「接下来 N 天」（G3）：start 或 due 落（今天, 今天+days] 的未完成待办（`days?` 默认 7，最大 90；与 GUI 全景同口径） |
 | `list_decisions` | `ListDecisionsParams` | `{ items: Decision[], truncated: bool, followup_supported: true }` | — | `status?` + `project_id?`（省略 = 全部，悬置组在前，排序口径见下注）+ `keyword?`（E1：`title` / `context` / `resolution` 子串，与其余过滤 AND；带关键词时上限 200 条 + `truncated` 旗标） |
 | `create_decision` | `CreateDecisionParams` | `Decision` | — | `{title, context?, board_id?, project_id?, source_note_id?, source_kind?, source_ref?}`，新建即 pending，工作流即时结论的精确重试可返回原记录；`source_note_id`（G8）= 随手记转化，board/project 省略时继承该记归属，同一随手记仅可转化一次；**V7 来源**：`source_kind` 枚举 `manual/note/review/gui/session/other/unknown`，省略 = `unknown`（带 note 来源默认 `note`），`source_ref` 只记录不读取 |
 | `resolve_decision` | `ResolveDecisionParams` | `ResolvedDecision` | 仅落定 | `{id, resolution, followup?, spawn_todo?, todo_title?}` 或 `{id, update}`。返回决定的顶层字段，派生时附 `spawned_todo_id`。详见下文。 |
 | `drop_decision` | `DropDecisionParams` | `Decision` | ✅ | `{id, reason}` 放弃留痕 |
-| `search_notes` | `SearchNotesParams` | `{ items: QuickNote[] }` | — | 关键词、板块、项目、日期区间和 `note_id` 同时生效。可传决定的 `source_note_id` 精确查找原随手记，先过滤再限量，未找到或已删除返回空列表。 |
-| `update_quick_note` | `UpdateNoteParams` | `QuickNote` | ✅ | `{id, content}`（G4）：只改内容（自纠写错/写重），日期与归属不变；**删除不开**（MCP 无删除类） |
+| `search_notes` | `SearchNotesParams` | `{ items: QuickNote[], truncated, next_cursor }` | — | 关键词、板块、项目、日期区间和 `note_id` 同时生效。可传决定的 `source_note_id` 精确查找原随手记，先过滤再限量，未找到或已删除返回空列表。 |
+| `update_quick_note` | `UpdateNoteParams` | `QuickNote` | ✅ | `{id, content}` 只改内容，日期与归属不变。删除与恢复见个人桌面操作目录 |
 | `get_setting` | `GetSettingParams` | `{ value: String? }` | — | 白名单只读（G10）：`skills.dir / export_dir / pano_mode / pano_stream_days / theme / ui.style / ui.launch / ui.minimize_to_tray`；`value: null` = 未设置（用默认）；白名单外（含 internal 键）报 -32602。其他偏好见桌面操作目录 |
 
-> `search_notes` 结果上限 **500 条**（C4 口径说明：`quick_notes::search` 默认 500 条，桌面 `search_notes` 的游标参数不适用于 MCP，**超出静默截断**、响应里没有截断信号——全量翻阅请用 `from`/`to` 日期区间分批）。**与 E1 的 `keyword` 面口径有意不同**：`list_todos` / `list_decisions` 带关键词时上限 200 条且恒定下发 `truncated`（不无声截断）。
+> `search_notes` 按日期、创建时间、编号降序。每页 `limit` 取 1 到 500，默认 500。若 `truncated=true`，保留筛选并把完整的 `next_cursor { date, created_at, id }` 作为下一次 `cursor` 传回，即使同一秒有超过 500 条也可续读。末页返回 `truncated=false` 和 `next_cursor=null`。无项目过滤时沿用原有全局范围，包含已归档项目。传 `include_archived=false` 与桌面灵感池范围一致。
 >
 > **看未排期清单请用 `list_backlog`**：`list_todos` 的 `include_backlog=true` 与 `list_backlog` 语义重叠（都取 `start_date IS NULL`），但**排序不同**（`list_todos` 按 `start_date, done, sort_order, created_at`——backlog 行 start 全 NULL 故退化为 `done, sort_order, created_at`；`list_backlog` 无板块过滤时按 `board_id, sort_order, created_at`、带板块过滤时按 `sort_order, created_at`），且 `list_backlog` 不接受关键词/区间。
 
@@ -257,15 +257,17 @@
 |---|---|---|---|---|
 | `list_projects` | `ListProjectsParams` | `{ items: Project[] }` | — | `include_archived?: bool`（默认 false） |
 | `create_project` | `CreateProjectParams` | `Project` | — | `{name, color: #rrggbb, description?}` |
-| `update_project` | `UpdateProjectParams` | `Project` | — | `{id, name?, color?, description?}`（G6）；只改传入字段，`description` 空串 = 清除 |
+| `update_project` | `UpdateProjectParams` | `Project` | — | `{id, name?, color?, description?, expected?}`，只改传入字段，`description` 空串表示清除 |
 | `archive_project` | `ArchiveProjectParams` | `Project` | — | `{id, archived}`（G6）归档/取消归档；delete 维持不开 |
 | `list_link_folders` | `ProjectIdParam` | `{ items: LinkFolder[] }` | — | 项目内的链接文件夹树（含 `parent_id`，V4 起） |
 | `list_links` | `FolderIdParam` | `{ items: Link[] }` | — | 文件夹内的链接条目清单（G1；不存在文件夹报错） |
 | `create_link_folder` | `CreateLinkFolderParams` | `LinkFolder` | — | `{project_id, name, parent_id?}`；嵌套 ≤3 层、不跨项目、不成环 |
 | `add_link` | `AddLinkParams` | `Link` | — | `{folder_id, title, url(http/https/file), note?}` |
 
-> 项目/链接**删除面仍仅 GUI**（MCP 无 `delete_*`）；链接条目/文件夹无 update（改名改 URL 仅 GUI）。
-> **无 `open_link`**——MCP 侧读链接条目用 `list_links`（G1 起），打开只能由 GUI 触发（http/https 走系统浏览器、file:// 走系统默认程序）。
+> 个人桌面入口可经 `desktop_action` 调用 `delete_project`、`delete_link_folder`、`delete_link`、`update_link_folder` 和 `update_link`。修改前核对对象与当前值，成功后回读。
+> 个人桌面入口的 `desktop_query` 可用 `get_project_materials` 传 `project_id` 查链接及 `text_only`。打开普通链接可经 `desktop_action` 传 `open_link`、`id` 申请本人核对。只读的异机文件地址禁止直接打开。
+>
+> 使用 `desktop_action` 的 `reselect_link_file` 重选上述资料，传 `params {id, expected_url, target_url}`。原地址须精确匹配，目标为 `file:///` 开头的本机绝对文件地址。主窗口已针对同一资料快照和目标签发的 10 分钟单次委托会自动匹配，成功直接返回 `{id,url}`。无匹配委托时返回 `awaiting_user`，主窗口展示资料和两个地址，核对后无需再选文件。用 `review_status` 查申请结果，回读资料验证新地址及 `text_only=false`。归档、记录变化、文件失效和取消均保留原记录。此操作只修改链接，文件不会打开或上传，启用同步时新地址会随资料同步。
 
 ---
 
@@ -315,6 +317,8 @@
 
 ### 桌面操作与完整备份
 
+逐个命令的调用入口、核对步骤与团队权限边界见[桌面与 MCP 能力对照](./mcp-parity.md)。
+
 | 工具 | 入参 | 返回 | 用途 |
 |---|---|---|---|
 | `list_desktop_operations` | 无 | `DesktopResponse` | 发现桌面功能、专用工具、参数名、偏好范围及确认要求 |
@@ -327,28 +331,46 @@
 - `review` 为真或修改敏感偏好时，工作台唤起主窗口供本人核对。返回 `awaiting_user` 与 `request_id`。通过 `desktop_query` 传 `{"action":"review_status","params":{"request_id":"…"}}`。申请十分钟未处理即失效。只有 `completed` 表示已完成。中断或回执缺失时先核对实际状态。配对票据仅在主窗口输入，插件和工作方法按预览指纹复核。
 - 业务变更仍沿用冲突检查和报表刷新。授权操作不开放给插件本身。独立服务器不提供这些本机工具。
 
-## 8. 参数结构体索引（40 个）
+### 版本与更新
+
+用 `desktop_query` 调 `get_update_status` 读取当前桌面版本、启用插件、可用更新及本机 `prepared_updates`。本机状态查询不联网。其余动作通过 `desktop_action` 发起，参数放在 `params`。
+
+| 动作 | 参数 | 结果 |
+| --- | --- | --- |
+| 自动检查 `set_update_auto_check` | `enabled` 布尔值 | 保存自动检查偏好，返回状态 |
+| 手动检查 `check_for_updates` | 无 | 查看 `last_error`，失败可能保留旧缓存 |
+| 桌面下载 `download_desktop_update` | `version, file_name` | 校验后保存，返回 `stage:"downloaded"`、路径和摘要，MCP 不启动安装器 |
+| 插件下载 `download_plugin_update` | `plugin_id, version, file_name` | 校验后保存 ZIP，可供后续安装复用 |
+| 核对更新 `prepare_plugin_update` | `plugin_id, version, file_name` | 直接核对所选更新及已启用的配套插件，无须先单独下载 |
+| 执行委托 `install_plugin_update` | `request_id, expected` | 只使用对应的本机单次委托。未授权时报错，不弹窗 |
+| 申请更新 `request_plugin_update` | `request_id, expected` | 已委托则直接完成，否则发起一次整组核对 |
+
+1. 优先从 `prepared_updates` 取与目标完全一致的 `authorized` 记录，直接传回其编号与摘要。没有相符记录再准备。只接受固定发布源选出的文件名和版本。已下载包仍要与发行清单复核。
+2. `ready` 表示准备好，尚未获准。聊天中的文字同意没有可核验的本机凭据，客户端不能自发签发或扩大授权。需要核对时，保存更新编号，再用 `request_plugin_update` 返回的**另一个申请编号**查询 `review_status`。`awaiting_user` 仅表示已提交。
+3. 用 `desktop_query` 调 `plugin_update_status`，传原更新编号 `request_id`。只有 `installed` 是安装回执，同一编号重试返回已有结果。`failed`、`expired` 或 `revoked` 时先核对 `get_update_status`，再重新准备。另查 `list_plugin_extensions` 的版本，调用实际操作复验。工作流可用 `plugin_query` 的 `list`，工作复盘可用 `review`。桌面安装阶段见[桌面命令](./commands-api.md#320-版本与更新6)。
+
+## 8. 参数结构体索引（42 个）
 
 | # | 结构体 | 字段（含类型/默认） | 用于 |
 |---|---|---|---|
 | 1 | `DateParam` | date: String | get_day |
 | 2 | `ListTodosParams` | from?, to?, board_id?, project_id?, session_id?（G5）, include_backlog?, keyword?（E1 关键词检索） | list_todos |
 | 3 | `CreateTodoParams` | title, board_id?, milestone_id?, project_id?, note?, start_date?, due_date?, allow_after_due? | create_todo |
-| 4 | `UpdateTodoParams` | id, title?, note?, board_id?, milestone_id?, project_id?, start_date?, due_date?, allow_after_due?, expected?: Todo | update_todo |
-| 5 | `IdParam` | id: String | get_todo / unschedule_todo |
-| 6 | `CompleteTodoParams` | id, done?（默认 true）, done_at?（批 3 起，回填完成时间） | complete_todo / complete_milestone |
+| 4 | `UpdateTodoParams` | id, title?, note?, board_id?, milestone_id?, project_id?, start_date?, due_date?, sort_order?, allow_after_due?, expected?: Todo | update_todo |
+| 5 | `IdParam` | id: String | get_todo / get_agent_task / cancel_task |
+| 6 | `CompleteTodoParams` | id, done?（默认 true）, done_at?（回填完成时间）, expected? | complete_todo |
 | 7 | `AddNoteParams` | date, content, board_id?, project_id? | add_quick_note |
 | 8 | `ReportParam` | period_type, period_key | read_report, list_report_completions |
 | 9 | `WriteReportParams` | period_type, period_key, content | write_report_section |
 | 10 | `BoardIdParam` | board_id? | list_milestones |
-| 11 | `ScheduleParams` | id, date, allow_after_due? | schedule_todo |
+| 11 | `ScheduleParams` | id, date, allow_after_due?, expected? | schedule_todo |
 | 12 | `CreateMilestoneParams` | board_id, title, target_date?, phase?（V6 阶段/期次，省略/空串 = 未分期） | create_milestone |
 | 13 | `EventStreamParams` | days?（默认 7，最大 90） | get_event_stream |
 | 14 | `ListDecisionsParams` | status?, project_id?, keyword?（E1 关键词检索） | list_decisions |
 | 15 | `CreateDecisionParams` | title, context?, board_id?, project_id?, source_note_id?（G8）, source_kind?/source_ref?（V7 来源，kind 枚举见 data-model §2.19） | create_decision |
 | 16 | `ResolveDecisionParams` | id, resolution, followup?, spawn_todo?, todo_title? 或 id, update | resolve_decision |
 | 17 | `DropDecisionParams` | id, reason | drop_decision |
-| 18 | `SearchNotesParams` | keyword?, board_id?, project_id?, from?, to?, note_id? | search_notes |
+| 18 | `SearchNotesParams` | keyword?, board_id?, project_id?, from?, to?, note_id?, limit?, cursor?, include_archived? | search_notes |
 | 19 | `SetTodoStatusParams` | id, status（todo\|doing\|done）, expected? | set_todo_status |
 | 20 | `ListBacklogParams` | board_id?, project_id? | list_backlog |
 | 21 | `ListProjectsParams` | include_archived?（默认 false） | list_projects |
@@ -361,7 +383,7 @@
 | 28 | `UpcomingParams` | days?（默认 7，最大 90） | get_upcoming（G3） |
 | 29 | `UpdateNoteParams` | id, content | update_quick_note（G4） |
 | 30 | `UpdateMilestoneParams` | id, title?, target_date?（省略/null=不改，空串=清除）, phase?（V6 同哨兵语义） | update_milestone（G7） |
-| 31 | `UpdateProjectParams` | id, name?, color?, description? | update_project（G6） |
+| 31 | `UpdateProjectParams` | id, name?, color?, description?, expected? | update_project（G6） |
 | 32 | `ArchiveProjectParams` | id, archived | archive_project（G6） |
 | 33 | `ListBoardsParams` | include_archived?（默认 false） | list_boards（G9，见 §4） |
 | 34 | `GetSettingParams` | key（白名单） | get_setting（G10） |
@@ -371,6 +393,8 @@
 | 38 | `ExtensionCallParams` | plugin_id, action, params | plugin_query / plugin_action |
 | 39 | `DesktopCallParams` | action, params? | desktop_query / desktop_action |
 | 40 | `FullBackupParams` | operation_id? | create_full_backup |
+| 41 | `UnscheduleParams` | id, expected? | unschedule_todo |
+| 42 | `CompleteMilestoneParams` | id, done? | complete_milestone |
 
 > 所有结构体 derive `Deserialize + JsonSchema`，由 rmcp 自动生成 tool 的 JSON Schema。字段注释会进入 tool 描述。
 > 19–25 为 V2（S5）新增；26 为 V3（H4）新增；27–28 为 MCP 补全批 P0（G1/G3）、29–32 为 P1（G4/G6/G7）、33–34 为 P2（G9/G10）新增。`IdParam` 在 V3 被复用于 `get_agent_task / cancel_task`。
@@ -407,7 +431,7 @@
 ## 10. 已知能力缺口
 
 1. ~~**`complete_todo` 无法指定 `done_at`**~~（批 3 已清偿，2026-10-11）：`done_at` 可选参数支持回填，仅允许过去/当前时刻；测试用例 C1/C2 的「跳过」根因消除。
-2. **项目/链接删除面仍仅 GUI**（MCP 补全批后）：项目已开 `update_project` / `archive_project`（G6），链接条目可读（`list_links`，G1）；`delete_*` 项目/文件夹/链接维持仅 GUI；`open_link`（系统默认程序打开，http/https → 浏览器、file:// → 本地默认程序）**有意不进 MCP 面**——URL 由 GUI 后端现取并调起，AI 侧只需读链接清单。
+2. **本机资料**　打开链接须本人核对。个人桌面入口支持修改、删除和文件重选，各操作的条件见[能力对照](./mcp-parity.md)。独立个人服务器不提供这些本机动作。
 3. **内置助理退役**　移除 `assign_todo_agent`、`dispatch_task` 和 `dispatch_business_task`，新客户端不得再请求这些工具。旧名册和任务只供查询或取消未结束的记录。
 
 > 批 1 已清偿：~~`update_todo` 缺 `milestone_id`~~（现支持设置/空串清除）；~~MCP `create_todo` 不带 `project_id`~~（写工具 project_id 维度已补齐，见 §3 调用约定 7）。
@@ -446,7 +470,7 @@
 | create_decision | `decisions::create` | create_decision |
 | resolve_decision | `decisions::submit` | resolve_decision（仅主窗口可登记已启用规则） |
 | drop_decision | `decisions::drop_decision` | drop_decision |
-| search_notes | `quick_notes::search_with_id` | search_notes |
+| search_notes | `quick_notes::search_mcp_page` | search_notes |
 | get_setting | `settings::get_mcp`（白名单只读） | get_setting（GUI 全键可读；MCP 仅白名单） |
 | list_projects | `projects::list` | list_projects |
 | create_project | `projects::create` | create_project |
@@ -461,7 +485,7 @@
 | get_agent_task | `agent_tasks::get` | — |
 | cancel_task | `pi::cancel::cancel_task` 更新旧记录 | — |
 
-> MCP 无删除类工具。`complete_todo` 可省略 `done`，`done_at` 可回填到过去或当前。桌面状态命令要求 `expected` 快照，MCP 完成及三态工具参数保持不变。`open_link` 仅限 GUI。
+> `complete_todo` 可省略 `done`，`done_at` 可回填到过去或当前。修改待办、切换状态、完成、排期、取消排期及修改项目可传 `expected`，取刚读取的完整待办或项目快照，沿用桌面的冲突检查。删除等操作见桌面目录。`open_link` 支持可选 `expected_url`，在本人核对前检查旧地址。
 > 历史助理工具保留在 MCP 供兼容和善后。日常版不再提供对应的桌面操作入口。
 
 ---

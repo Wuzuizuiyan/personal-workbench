@@ -1,11 +1,11 @@
 # Tauri Command API 参考
 
 > status: active
-> updated: 2026-12-30
+> updated: 2026-12-31
 
 ## 1. 概览
 
-主窗口注册 116 个命令，按职责分为 15 组。注册入口是 `src-tauri/src/lib.rs` 的 `generate_handler!`。
+主窗口注册 117 个命令，按职责分为 15 组。注册入口是 `src-tauri/src/lib.rs` 的 `generate_handler!`。
 前端通过 `src-ui/js/api.js` 统一调用，返回字段见[数据模型 §7](./data-model.md#7-共享与桌面数据结构)。
 
 - 业务入口包括 `commands.rs`、`commands/materials.rs`、`commands/reselect.rs` 和 `commands/workspace.rs`。
@@ -24,7 +24,7 @@
 
 ---
 
-## 2. 分组索引（15 组 / 116 个）
+## 2. 分组索引（15 组 / 117 个）
 
 | 组 | 数量 | 命令 |
 |---|---|---|
@@ -40,18 +40,18 @@
 | 链接文件夹 / 链接（V2） | 12 | get_project_materials, list_link_folders, create_link_folder, update_link_folder, delete_link_folder, list_links, create_link, update_link, delete_link, restore_link, open_link, reselect_link_file |
 | 本机插件和授权 | 9 | plugin_inventory, export_plugin_data, execute_plugin, plugin_settings, list_plugins, read_plugin_entry, inspect_plugin_extension, set_plugin_extension, open_plugins_dir |
 | 跨进程同步及本人确认 | 2 | get_change_revision, review_mcp_action |
-| Skill 修订闸门（V8，仅 GUI） | 8 | skill_catalog, propose_skill_template, open_skills_dir, list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
-| 版本与更新 | 5 | get_update_status, set_update_auto_check, check_for_updates, download_desktop_update, download_plugin_update |
+| Skill 修订闸门（V8） | 8 | skill_catalog, propose_skill_template, open_skills_dir, list_skill_proposals, preview_skill_revision, apply_skill_revision, recover_skill_transactions, ensure_skill_reference_proposal |
+| 版本与更新 | 6 | get_update_status, set_update_auto_check, check_for_updates, download_desktop_update, download_plugin_update, install_plugin_update |
 | [工作空间](#工作空间) | 3 | search_workspace, list_runs, read_run |
 
-> 表内 116 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
+> 表内 117 个命令按职责各计一次。§3.15 汇总跨组查询接口，§3.18 解释 §3.8 的备份契约。旧版本分组编号保留，便于查阅历史链接。
 > 「联动导出」列 ✅ 表示该操作可在提交后触发报告刷新，具体日期与条件见各行。
 
 ---
 
 ## 3. 命令签名
 
-### 3.1 板块（8）
+### 3.1 板块（9）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
@@ -103,7 +103,7 @@
 >
 > `schedule_todo(date=None)` = 退回 backlog。
 
-### 3.3 随手记（6）
+### 3.3 随手记（7）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
@@ -120,7 +120,7 @@
 > 不分页时 `project_id`（V2，S4）省略 = 全部；**旧条目不回填**，`NULL` 即全局视图。
 > `restore_quick_note`（批 3，C1）：软删除撤销，语义同 `restore_todo`。
 
-### 3.4 待决定（5）
+### 3.4 待决定（6）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
@@ -186,7 +186,7 @@
 > `get_pano_gantt`（时间条模式，窗口固定 42 天 = D(-7) → D(+34)）：行 = 窗口内命中的未完成待办（`start_date` 或 `due_date` 落窗，或跨度与窗口相交——两端都出窗但 `start < D(-7)` 且 `due > D(+34)` 的跨窗在办项也成行）＋ 窗口内完成的待办（`done_at` 落窗）；跨度 = start → due（单侧缺失单日退化、两侧皆无回退完成日、倒挂交换），出窗起止保留原值由前端裁剪绘制；`ddl` 标记只认原 `due_date`（退化出的 due 不算硬性截止）；按板块分组（板块序、未分板块殿后），里程碑 = `target_date` 落窗内（含 done 态）；`project_id` 生效时只留该项目行，里程碑只随「有该项目行的板块」出现（里程碑本体无项目列）。故事流（`get_event_stream`）不消费项目过滤，口径不变。
 > `get_pano_summary` 的 `pending_decisions`（悬而未决）与待决定列表 / 红点 / MCP `list_decisions` 同口径：同一 `decisions::list(Some("pending"), project_id)` 调用，`project_id` 生效时只含该项目（NULL 不出现）；排序 = pending 最陈旧在前（S3 统一）。
 
-### 3.8 导出 / 设置 / 完整备份（15）
+### 3.8 导出 / 设置 / 团队 / 同步 / 完整备份（17）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
@@ -253,10 +253,12 @@
 | `update_link` | `id: String, expected: Link, title?, url?, note?: Option<String>` | `Link` | 原始快照必传，写锁内校验修改字段。`null` 保留最新值 | `api.updateLink` |
 | `delete_link` | `id: String` | `()` | — | `api.deleteLink` |
 | `restore_link` | `id: String` | `Link` | — | `api.restoreLink` |
-| `reselect_link_file` | `id: String, expected_url: String, ticket: Option<String>, confirm: bool` | `null` 或选取结果、保存结果 | — | `api.reselectLinkFile` |
+| `reselect_link_file` | `id: String, expected_url: String, ticket: Option<String>, confirm: bool, delegate?: bool, revoke_grant?: String` | `null` 或选取、委托、保存结果 | — | `api.reselectLinkFile` |
 | `open_link` | `id: String, expected_url?: String` | `()` | — | `api.openLink` |
 
-只读文本路径可从可信主窗口调用 `reselect_link_file`。首次不带 ticket、confirm 为 false，仅弹出原生文件选择框。取消返回 null，选定返回 {ticket, url}。第二次传回同一链接 ID、原 URL 和一次性 ticket，取消时 confirm 为 false，确认时为 true。后端只使用本次原生选择的文件，校验原地址、仅展示状态、归属、归档及目标可用性，通过后返回 {id, url}。命令不打开文件，之后仍走 `open_link`。普通 `update_link` 不能直接把只读文件路径换成另一个本机路径。
+只读文本路径可从可信主窗口调用 `reselect_link_file`。首次不带 ticket、confirm 为 false，仅弹出原生文件选择框。取消返回 null，选定返回 {ticket, url}。第二次传回同一链接 ID、原 URL 和一次性 ticket，取消时 confirm 为 false，确认时为 true。后端校验原地址、仅展示状态、归属、归档及目标可用性，通过后返回 {id, url}。命令不打开文件，之后仍走 `open_link`。普通 `update_link` 不能直接把只读文件路径换成另一个本机路径。
+
+主窗口确认原生选择时传 `delegate=true` 只生成 10 分钟单次委托，返回 {id, expected_url, target_url, grant_id}，通过 `revoke_grant` 可撤销。个人 MCP 传来的申请若与委托完全相符，则在本机直接完成重选。无匹配时 `review_mcp_action` 生成绑定本次申请的预览和 ticket，须由主窗口确认后执行。申请不能转签委托。MCP 既不能传入 ticket，也拿不到 grant_id。
 
 概览传空项目，返回所有有效项目（含归档）的顶层目录，链接数组为空。详情传项目 ID，在同一读快照内取该项目有效文件夹、链接和跨设备路径标识。按 `folder_id` 分组，不依赖数组下标对应。其他设备的本地路径会标为 `text_only`。实际打开时按当前 URL 重新核对。
 
@@ -329,7 +331,7 @@
 
 </details>
 
-### 3.13 插件页面和授权（4）
+### 3.13 插件页面和授权（9）
 
 | 命令 | 参数 | 返回 | 联动导出 | 前端 |
 |---|---|---|---|---|
@@ -398,7 +400,7 @@
 > `open_plugins_dir` 只打开当前实际插件根（同源解析 + canonicalize 校验）；
 > `list_board_open_counts` 覆盖**全部未删除板块（含归档）**，`status ∈ todo/doing` 且 `deleted=0`（含排期 + backlog、排除 done）。
 
-### 3.16 外部修改同步（1）
+### 3.16 外部修改同步与本人确认（2）
 
 | 命令 | 参数 | 返回 | 前端 |
 |---|---|---|---|
@@ -454,7 +456,7 @@
 
 </details>
 
-### 3.17 Skill 修订闸门（V8，仅 GUI，5）
+### 3.17 Skill 修订闸门（8）
 
 | 命令 | 参数 | 返回 | 说明 |
 |---|---|---|---|
@@ -495,7 +497,7 @@
 
 `commands/workspace.rs` 以 `list_runs(filter)` 显示项目和任务摘要，`read_run(query)` 显示原始承诺与执行历史，字段见[执行接口](./plugin-extensions.md#执行接口)。界面只读此投影，编辑任务不改写执行。
 
-### 3.20 版本与更新（5）
+### 3.20 版本与更新（6）
 
 以下异步命令仅供主窗口使用。表内为 Rust 参数名，前端传入 `pluginId` 和 `fileName`。
 
@@ -506,10 +508,13 @@
 | `check_for_updates` | 无 | `Status` | 忽略时间限制，更新缓存，发出 `workbench:updates` | `api.checkForUpdates()` |
 | `download_desktop_update` | `version, file_name: String` | `Saved` | 校验后 Windows 启动安装器，Linux 打开目录并给出安装命令 | `api.downloadDesktopUpdate(version, fileName)` |
 | `download_plugin_update` | `plugin_id, version, file_name: String` | `Saved` | 仅保存已校验的 ZIP | `api.downloadPluginUpdate(pluginId, version, fileName)` |
+| `install_plugin_update` | `request: Value` | 更新核对单或回执 | 主窗口核对、安装、委托及撤销 | `api.installPluginUpdate(request)` |
 
 `Status` 返回 `auto_check`、`last_checked_at`（Unix 秒，未检查为空）、`last_error`、`current_version`、`platform`、`source`、`enabled_plugins`（编号到版本的映射）、`desktop_update`（可为空）和 `plugin_updates`。检查请求失败时保留可用缓存，错误见 `last_error`。命令拒绝并发检查，存储失败直接报错。
 
-候选含 `plugin_id`（桌面为空）、`current_version`、`version`、`notes`、`file_name`、`file_url`、`sums_url`。用户确认后仅回传所见版本、文件名和插件编号。后端重新读取并验证候选，不接受调用方提供的地址或保存位置。下载成功返回 `Saved { path, message }`。失败直接报错，不执行未通过校验的包。
+候选含 `plugin_id`（桌面为空）、`current_version`、`version`、`notes`、`file_name`、`file_url`、`sums_url`。下载只回传所见版本、文件名和插件编号。后端重新读取并验证候选，不接受调用方提供的地址或保存位置。下载成功返回 `Saved { path, sha256, stage, message }`。仅保存为 `downloaded`，Windows 已启动安装器为 `installer_started`，Linux 需执行安装命令为 `manual_install`。应用重启后从 `current_version` 核对实际版本。
+
+`Status.prepared_updates` 由本机临时目录实时读取，不从更新缓存或同步数据继承。安装命令的 `request` 内使用下划线参数名。传 `op:"prepare"` 及 `plugin_id, version, file_name` 取得配套清单、权限、摘要、`request_id` 和 `expected`。传 `op:"preview"` 和编号可查结果。本人确认后传同一编号和摘要，`op:"apply"` 直接更新并启用，`op:"grant"` 仅委托本机客户端执行一次，`op:"revoke"` 撤销。权限与恢复规则见[插件更新](./plugin-extensions.md#已启用插件的成套更新)。
 
 ## 4. AppState 与连接管理
 

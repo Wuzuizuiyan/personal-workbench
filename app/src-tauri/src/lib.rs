@@ -281,15 +281,8 @@ pub fn run() {
                         }
                     }
                     tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
-                        if w2.is_minimized().unwrap_or(false) {
-                            if cfg!(windows) && w2.is_visible().unwrap_or(false)
-                                && domain::settings::minimize_to_tray(&win_db_path)
-                            {
-                                let _ = w2.hide();
-                            }
-                        } else {
-                            remember_main_rect(&w2);
-                        }
+                        // 最小化交给系统保留任务栏入口。只有 Windows 的关闭请求才收进托盘。
+                        remember_main_rect(&w2);
                     }
                     _ => {}
                 });
@@ -373,6 +366,7 @@ pub fn run() {
             commands::check_for_updates,
             commands::download_desktop_update,
             commands::download_plugin_update,
+            commands::install_plugin_update,
             commands::get_setting,
             commands::set_setting,
             commands::get_export_dir,

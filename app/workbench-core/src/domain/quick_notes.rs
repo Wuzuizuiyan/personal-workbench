@@ -157,7 +157,7 @@ pub(crate) fn visit_report_notes(
 /// 灵感池检索：关键词 + 板块 + 日期区间 + 项目，全部可选；按日期倒序。
 /// 关键词为 `content` 的 LIKE 子串（`%` / `_` / `\` 预转义 + `ESCAPE '\'`，与待办 / 待决定的
 /// 关键词面共用 `domain/mod.rs::push_like_clause`——通配符只作字面量匹配，搜「100%」不会命中「100x」）；
-/// 最多返回 500 条。
+/// 旧数组接口取前 500 条。需要续读时用 search_page 或 search_mcp_page。
 pub fn search(
     conn: &Connection,
     keyword: Option<&str>,
@@ -182,7 +182,7 @@ pub fn search_with_id(
     search_page(conn, keyword, board_id, from, to, project_id, note_id, None)
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 pub struct NoteCursor {
     pub date: String,
     pub created_at: String,
@@ -195,7 +195,7 @@ pub struct NotePage {
     pub limit: usize,
 }
 
-/// 交互页多取一条判断是否可续读。MCP 和来源回查保留原有数组及上限。
+/// 交互页多取一条判断是否可续读。未指定页面时保留原有数组及上限。
 pub fn search_page(
     conn: &Connection,
     keyword: Option<&str>,
@@ -205,6 +205,36 @@ pub fn search_page(
     project_id: Option<&str>,
     note_id: Option<&str>,
     page: Option<&NotePage>,
+) -> anyhow::Result<Vec<QuickNote>> {
+    query_page(conn, keyword, board_id, from, to, project_id, note_id, page, 100, false)
+}
+
+/// 个人 MCP 的无项目查询一直允许检索归档项目。保持此范围，不套用灵感池的隐藏规则。
+pub fn search_mcp_page(
+    conn: &Connection,
+    keyword: Option<&str>,
+    board_id: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+    project_id: Option<&str>,
+    note_id: Option<&str>,
+    page: &NotePage,
+    include_archived: bool,
+) -> anyhow::Result<Vec<QuickNote>> {
+    query_page(conn, keyword, board_id, from, to, project_id, note_id, Some(page), 500, include_archived)
+}
+
+fn query_page(
+    conn: &Connection,
+    keyword: Option<&str>,
+    board_id: Option<&str>,
+    from: Option<&str>,
+    to: Option<&str>,
+    project_id: Option<&str>,
+    note_id: Option<&str>,
+    page: Option<&NotePage>,
+    maximum: usize,
+    include_archived: bool,
 ) -> anyhow::Result<Vec<QuickNote>> {
     let mut sql = String::from("SELECT * FROM quick_notes WHERE deleted=0");
     let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![];
@@ -234,14 +264,18 @@ pub fn search_page(
         params.push(Box::new(p.to_string()));
     }
     let limit = if let Some(page) = page {
-        if !(1..=100).contains(&page.limit) {
-            return Err(super::validation("随手记每页须为 1 到 100 条"));
+        if !(1..=maximum).contains(&page.limit) {
+            return Err(super::validation(format!("随手记每页须为 1 到 {maximum} 条")));
         }
         // 项目详情允许回查归档项目。灵感池全局查询须在 LIMIT 前排除归档项目。
-        if project_id.is_none() {
+        if !include_archived && project_id.is_none() {
             sql.push_str(" AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id=quick_notes.project_id AND p.deleted=0 AND p.archived=1)");
         }
         if let Some(cursor) = &page.cursor {
+            super::period::parse_date(&cursor.date)?;
+            if cursor.id.trim().is_empty() || cursor.created_at.trim().is_empty() {
+                return Err(super::validation("随手记游标不完整"));
+            }
             sql.push_str(" AND (date, created_at, id) < (?, ?, ?)");
             params.push(Box::new(cursor.date.clone()));
             params.push(Box::new(cursor.created_at.clone()));
@@ -297,6 +331,15 @@ mod tests {
         page.cursor = None;
         assert!(read(&page, None).is_empty());
         assert_eq!(read(&page, Some(&project.id)).len(), 51);
+        let mcp = |limit| search_mcp_page(
+            &c, Some("100%"), Some(&board), None, None, None, None, &NotePage {cursor: None, limit}, true
+        );
+        assert_eq!(mcp(500).unwrap().len(), 501);
+        assert!(mcp(0).is_err());
+        assert!(mcp(501).is_err());
+        assert!(search_mcp_page(
+            &c, Some("100%"), Some(&board), None, None, None, None, &page, false
+        ).unwrap().is_empty());
     }
 
     fn setup() -> (Connection, String) {

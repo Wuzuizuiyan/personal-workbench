@@ -152,7 +152,7 @@ export async function startForum(){
 
 // Restart retains the same temporary database and port. A failed startup,
 // assertion or normal shutdown must never leave the child process running.
-export async function startTeam(executable=defaultTeamExe,{allowedSubs}={}){
+export async function startTeam(executable=process.env.WORKBENCH_TEAM_SERVER_TEST_BIN||defaultTeamExe,{allowedSubs}={}){
   const exe=resolve(executable);
   const binary=readFileSync(exe);
   for(const name of ['WORKBENCH_TEAM_DB','WORKBENCH_TEAM_BIND','WORKBENCH_FORUM_ORIGIN'])

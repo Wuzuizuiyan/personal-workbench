@@ -1,7 +1,7 @@
 # 公开发布与隐私检查
 
 > status: active
-> updated: 2026-12-30
+> updated: 2026-12-31
 
 ## 交付范围
 
@@ -12,6 +12,8 @@
 ## 开发和构建
 
 以下命令在 `app` 中运行。需要 Node.js、Git、Rust、Tauri 构建环境。Windows 安装包校验需安装 7-Zip，可使用标准安装路径或 PATH 中的 `7z`。
+
+桌面 `release:prepare` 和 `release:upload`（含 `--dual` 和异机 `--linux`）先执行[桌面与 MCP 对照](./mcp-parity.md)，再检查仓库、访问远端、构建或写出文件。脚本缺失、能力未登记、路由不符或缺少核对方法时立即停止。用 `npm run test:privacy` 在隔离副本中验证这五条路径，测试在首次 Git 查询前停止，不构建、不上传。
 
 1. 在发布用的完整克隆中执行 `npm ci` 及 `npm run privacy:install`。它仅安装当前仓库的 Git pre-push 钩子，已有自定义钩子时停止。新克隆需单独安装。
 2. `npm run privacy:check` 检查程序嵌入的文件、前端、模板、接口参考、示例插件、图标、权限和打包配置。`npm run test:privacy` 在隔离副本中验证污染样本会被拒绝。
@@ -28,7 +30,7 @@
 
 ## 同一桌面版本发布两个平台
 
-v0.9.0 只允许双端一起上传。两个平台各自在同一干净公开提交运行 `npm run release:prepare`，分别保存已核对的 SHA-256。按上节说明传回 Linux 的两个文件。Windows 保留本次生成的 `publish-<完整提交号>-<随机后缀>` 目录和构建原件。
+v0.9.0 和 v0.9.1 只允许双端一起上传。两个平台各自在同一干净公开提交运行 `npm run release:prepare`，分别保存已核对的 SHA-256。按上节说明传回 Linux 的两个文件。Windows 保留本次生成的 `publish-<完整提交号>-<随机后缀>` 目录和构建原件。
 
 在 Windows 的 app 目录执行 `npm run release:prepare -- --dual <Windows暂存目录名> <Windows摘要> <Linux摘要>`。只填目录名和两份独立记录的 64 位小写十六进制摘要。检查会逐端复核目录、摘要、包内容和源码，生成仅含 EXE、DEB 和两行 SHA256SUMS.txt 的新目录。安装时只下载 Linux 包可用 `sha256sum --ignore-missing -c SHA256SUMS.txt`，确认目标包显示 OK。
 

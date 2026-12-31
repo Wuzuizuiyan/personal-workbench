@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -8,12 +8,84 @@ import { root, verifyInputs, checkText, checkContent, verifyExe, sameProgram } f
 import { validatePath, pushTips, dualInputs, verifySet } from './publish-check.mjs';
 import { digest } from './release-guard.mjs';
 import { verifyDeb } from './linux-deb.mjs';
+import { MCP_SOURCES } from './generate-skill-reference.mjs';
+
+test('桌面准备和上传先核对 MCP，缺少映射、复查方法或新增命令登记时停止',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'wb-release-parity-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const app=join(dir,'app');
+  for(const file of [
+    'app/package.json','app/docs/reference/mcp-parity.md','app/src-ui/js/app.js',
+    'app/scripts/release-assets.json','app/team-server/src/projects.rs',...MCP_SOURCES,
+    ...['publish-check','release-guard','linux-deb','mcp-parity','generate-skill-reference']
+      .map(name=>'app/scripts/'+name+'.mjs'),
+    ...['lib','commands','commands/materials','commands/reselect','commands/workspace','desktop',
+      'backup_commands','skill_commands','mcp/operations','team/mod','team/agent','team/personal']
+      .map(name=>'app/src-tauri/src/'+name+'.rs'),
+    ...['todos','model','decisions','milestones','runs/model','quick_notes']
+      .map(name=>'app/workbench-core/src/domain/'+name+'.rs')
+  ]){
+    mkdirSync(dirname(join(dir,file)),{recursive:true});
+    copyFileSync(join(root,file),join(dir,file));
+  }
+  // 运行未改动的正式入口。仅准执行只读对照脚本，连第一次 Git 查询也不实际执行。
+  const stop=join(dir,'stop.cjs');
+  writeFileSync(stop,`
+    const cp=require('node:child_process'), fs=require('node:fs'), run=cp.execFileSync;
+    function stop(step) { throw Error('TEST_STOP '+step); }
+    cp.execFileSync=(exe,args,opts)=>{
+      if(exe===process.execPath && args.length===1 && args[0]==='scripts/mcp-parity.mjs')
+        return run(exe,args,opts);
+      stop(exe+' '+args.join(' '));
+    };
+    cp.spawnSync=()=>stop('spawn');
+    for(const method of ['mkdirSync','mkdtempSync','writeFileSync','copyFileSync'])
+      fs[method]=()=>stop(method);
+    require('node:module').syncBuiltinESMExports();
+  `);
+  const {scripts}=JSON.parse(readFileSync(join(app,'package.json')));
+  const dual=['--dual','publish-'+'a'.repeat(40)+'-abc123','1'.repeat(64),'2'.repeat(64)];
+  const targets=[['prepare'],['upload'],['prepare',...dual],['upload',...dual],['upload','--linux','1'.repeat(64)]];
+  function check([task,...options],failure){
+    const script=scripts['release:'+task];
+    assert.equal(script,'node scripts/publish-check.mjs '+task);
+    const args=['--require',stop,...script.split(' ').slice(1),...options];
+    const result=spawnSync(process.execPath,args,{cwd:app,encoding:'utf8',windowsHide:true,timeout:15000,
+      env:{SystemRoot:process.env.SystemRoot,PATH:''}});
+    assert.ifError(result.error);
+    assert.equal(result.status,1,result.stderr);
+    if(failure){
+      assert.match(result.stderr,failure);
+      assert.doesNotMatch(result.stderr,/Error: TEST_STOP/);
+    }else{
+      assert.match(result.stdout,/桌面 \d+ 项，核对分支/);
+      assert.match(result.stderr,/Error: TEST_STOP git --no-replace-objects remote get-url --push origin/);
+    }
+  }
+  for(const target of targets) check(target);
+  t.diagnostic('普通准备与上传、双端准备与上传、Linux 异机上传均执行对照，隔离在第一次 Git 查询前。');
+  for(const [file,pattern,replacement,failure] of [
+    ['src-tauri/src/mcp/operations.rs',/\s*"search_notes",/,'',/search_notes 路由与对照表不符/],
+    ['docs/reference/mcp-parity.md',/^(\| search_notes \|[^|]*\|[^|]*\|)[^|]*\|/m,'$1 |',/search_notes 缺少结果、入口或核对方法/],
+    ['src-tauri/src/lib.rs','generate_handler![','generate_handler![new_command,',/Tauri 对照表 未核对 new_command/]
+  ]){
+    const path=join(app,file),source=readFileSync(path,'utf8'),changed=source.replace(pattern,replacement);
+    assert.notEqual(source,changed);
+    writeFileSync(path,changed);
+    for(const target of targets) check(target,failure);
+    t.diagnostic('五条路径均在访问仓库前拒绝 · '+failure.source);
+    writeFileSync(path,source);
+  }
+  rmSync(join(app,'scripts/mcp-parity.mjs'));
+  for(const target of targets) check(target,/MODULE_NOT_FOUND/);
+  t.diagnostic('五条路径均在对照脚本缺失时停止。');
+});
 
 test('双端发行绑定同一提交、独立摘要和唯一两行清单，拒绝替换、重复、缺项和额外文件', t=>{
   const root=mkdtempSync(join(tmpdir(),'wb-dual-'));
   t.after(()=>rmSync(root,{recursive:true,force:true}));
   const id='a'.repeat(40), win='publish-'+id+'-abc123', linux='linux-'+id;
-  const names=['workbench-0.9.0-x64-setup.exe','workbench-0.9.0-amd64.deb'];
+  const names=['workbench-0.9.1-x64-setup.exe','workbench-0.9.1-amd64.deb'];
   const hashes=names.map(n=>digest(Buffer.from(n)));
   const lines=names.map((n,i)=>hashes[i]+'  '+n+'\n');
   const merged=join(root,'merged'), sums='SHA256SUMS.txt';
@@ -24,7 +96,7 @@ test('双端发行绑定同一提交、独立摘要和唯一两行清单，拒�
     writeFileSync(join(root,dir,sums),lines[i]);
     writeFileSync(join(merged,names[i]),names[i]);
   }
-  const inputs=(folder=win,...h)=>dualInputs(root,id,'0.9.0',folder,...(h.length?h:hashes));
+  const inputs=(folder=win,...h)=>dualInputs(root,id,'0.9.1',folder,...(h.length?h:hashes));
   const items=inputs();
   assert.deepEqual(items.map(i=>i.name),names);
   for(const bad of ['../'+win,win.replace(id,'b'.repeat(40))])assert.throws(()=>inputs(bad));

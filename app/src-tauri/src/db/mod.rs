@@ -146,6 +146,9 @@ fn retry_initialization<T>(mut open: impl FnMut() -> anyhow::Result<T>) -> anyho
 pub fn open_initialized(path: &std::path::Path) -> anyhow::Result<GuardedConnection> {
     // 恢复和成包是有副作用的维护动作，不进入重试闭包。
     crate::backup::recover_pending_restore(path)?;
+    if path.is_file() {
+        crate::updater::recover(path)?;
+    }
     let (probe, current) = retry_initialization(|| {
         let probe = connect(path)?;
         let current: u32 = probe.pragma_query_value(None, "user_version", |r| r.get(0))?;

@@ -1,7 +1,7 @@
 //! Wire types shared by both MCP hosts.
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
-use workbench_core::domain::{decisions, model};
+use workbench_core::domain::{decisions, model, quick_notes};
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct DateParam {
@@ -50,6 +50,8 @@ pub struct CreateTodoParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct UpdateTodoParams {
+    /// 此待办的排序值。整列排序使用桌面操作 reorder_todos。
+    pub sort_order: Option<i64>,
     /// 开工日晚于截止日时，明确确认保留截止日与逾期信息。
     pub allow_after_due: Option<bool>,
     /// 待办 id
@@ -91,11 +93,21 @@ pub struct IdParam {
 pub struct CompleteTodoParams {
     /// 待办 id
     pub id: String,
+    /// 上次读取的完整待办，传入时按桌面相同规则核对变更。
+    pub expected: Option<model::Todo>,
     /// true=完成（默认），false=取消完成
     pub done: Option<bool>,
     /// 完成时间（可选，回填「昨天做完了忘了勾」）：YYYY-MM-DD HH:MM:SS 或 YYYY-MM-DD（补 12:00:00）；
     /// 仅允许过去或当前时刻。省略时首次完成取当前时间，重复完成保留原时间
     pub done_at: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct CompleteMilestoneParams {
+    /// 里程碑 id
+    pub id: String,
+    /// true=达成（默认），false=取消达成
+    pub done: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -172,6 +184,16 @@ pub struct ScheduleParams {
     pub id: String,
     /// 排期日期 YYYY-MM-DD
     pub date: String,
+    /// 上次读取的完整待办，防止覆盖别人修改的排期。
+    pub expected: Option<model::Todo>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct UnscheduleParams {
+    /// 待办 id
+    pub id: String,
+    /// 上次读取的完整待办，防止取消别人修改的排期。
+    pub expected: Option<model::Todo>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -277,6 +299,8 @@ pub struct DropDecisionParams {
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SearchNotesParams {
+    /// 无项目过滤时是否包含归档项目，默认包含。设为 false 可对齐桌面灵感池。
+    pub include_archived: Option<bool>,
     /// 关键词（可空）
     pub keyword: Option<String>,
     /// 板块 id 过滤（可空）
@@ -289,6 +313,17 @@ pub struct SearchNotesParams {
     pub to: Option<String>,
     /// 按随手记 id 精确查找，可用于回查决定的 source_note_id，和其他筛选同时生效
     pub note_id: Option<String>,
+    /// 每页条数 1 到 500，默认 500。
+    pub limit: Option<usize>,
+    /// 上页返回的 next_cursor，续读时保留其他筛选条件。
+    pub cursor: Option<quick_notes::NoteCursor>,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub struct NoteResults {
+    pub items: Vec<model::QuickNote>,
+    pub truncated: bool,
+    pub next_cursor: Option<quick_notes::NoteCursor>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -311,6 +346,8 @@ pub struct CreateProjectParams {
 pub struct UpdateProjectParams {
     /// 项目 id
     pub id: String,
+    /// 上次读取的完整项目，按桌面相同规则核对所改字段。
+    pub expected: Option<model::Project>,
     /// 新名称（可空 = 不改）
     pub name: Option<String>,
     /// 新颜色 #rrggbb（可空 = 不改）

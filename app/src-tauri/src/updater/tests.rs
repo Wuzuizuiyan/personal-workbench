@@ -20,6 +20,7 @@ fn response(status: u16, body: impl Into<String>) -> Response {
 }
 fn fixture() -> Status {
     Status {
+        prepared_updates: vec![],
         auto_check: true,
         last_checked_at: None,
         last_error: None,
@@ -419,6 +420,44 @@ async fn transfer_requires_manifest_before_payload_and_cleans_up_interrupted_bod
         .unwrap_err();
     assert!(err.to_string().contains("下载中断"));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[tokio::test]
+async fn previous_download_requires_a_fresh_checksum_and_unchanged_bytes() {
+    let dir = tempdir().unwrap();
+    let sums = Url::parse(&format!("{BASE}/{SUMS}")).unwrap();
+    let file = Url::parse(&format!("{BASE}/test.zip")).unwrap();
+    let old = store(dir.path(), "test.zip", HASH, response(200, "abc"))
+        .await
+        .unwrap();
+    for changed in [false, true] {
+        if changed {
+            fs::write(&old, "modified").unwrap();
+        }
+        let mut calls = vec![];
+        let (chosen, digest) = download::transfer_checked(
+            dir.path(),
+            "test.zip",
+            sums.clone(),
+            file.clone(),
+            |url| {
+                let body = if url == sums {
+                    format!("{HASH}  test.zip")
+                } else {
+                    "abc".to_owned()
+                };
+                calls.push(url);
+                std::future::ready(Ok(response(200, body)))
+            },
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.len(), if changed { 2 } else { 1 });
+        assert_eq!(chosen != old, changed);
+        assert_eq!(digest, HASH);
+        assert_eq!(fs::read(chosen).unwrap(), b"abc");
+    }
 }
 
 #[tokio::test]

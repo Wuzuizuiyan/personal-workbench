@@ -18,6 +18,11 @@ use super::Local;
 use crate::domain::{plugins, validation};
 use anyhow::{ensure, Result};
 pub(crate) use package::{inspect, set_enabled, Preview};
+pub(crate) use package::{grant_dir, grant_path};
+
+pub(crate) fn inspect_staged(root: &std::path::Path, db: &std::path::Path, id: &str) -> anyhow::Result<Preview> {
+    package::Package::load(root, id)?.preview(db)
+}
 use rusqlite::Connection;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

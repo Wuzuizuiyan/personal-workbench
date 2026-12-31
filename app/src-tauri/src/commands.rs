@@ -750,7 +750,7 @@ pub async fn export_all_json(
     joined.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
 }
 
-// 版本与更新仅限主窗口。下载只接收确认时看到的版本和文件名，不接收 URL 或落盘目录。
+// Tauri 调用仅限主窗口。下载只接收确认时看到的版本和文件名，不接收 URL 或落盘目录。
 #[tauri::command]
 pub async fn get_update_status(
     window: tauri::WebviewWindow,
@@ -789,7 +789,7 @@ pub async fn download_desktop_update(
     file_name: String,
 ) -> Result<crate::updater::Saved, String> {
     crate::desktop::require_main_window(&window)?;
-    crate::updater::download(state.db_path.clone(), None, version, file_name).await
+    crate::updater::download(state.db_path.clone(), None, version, file_name, true).await
         .map_err(|e| format!("{e:#}"))
 }
 
@@ -802,7 +802,18 @@ pub async fn download_plugin_update(
     file_name: String,
 ) -> Result<crate::updater::Saved, String> {
     crate::desktop::require_main_window(&window)?;
-    crate::updater::download(state.db_path.clone(), Some(plugin_id), version, file_name).await
+    crate::updater::download(state.db_path.clone(), Some(plugin_id), version, file_name, false).await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+pub async fn install_plugin_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    crate::desktop::require_main_window(&window)?;
+    crate::updater::window_operation(state.db_path.clone(), request).await
         .map_err(|e| format!("{e:#}"))
 }
 

@@ -506,6 +506,24 @@ window.App = (() => {
       recover_skill_transactions: ['继续处理上次中断的工作方法修订', '只处理工作台已登记的未完成写入。', () => api.recoverSkillTransactions()],
     };
     if (Object.hasOwn(fixed, action)) return fixed[action];
+    if (action === 'request_plugin_update') {
+      const plan=await api.installPluginUpdate({op:'preview',request_id:p.request_id});
+      if (plan.expected!==p.expected || plan.status!=='ready') throw Error('更新已变化，请核对当前版本或已授权的更新');
+      return ['安装并启用本次插件更新',
+        '仅本次所列插件。启用后，已连接的 AI 可按所列权限访问本机所有项目。',
+        async () => {
+          const result=await api.installPluginUpdate({op:'apply',request_id:plan.request_id,expected:plan.expected});
+          if(result.status!=='installed')throw Error('未能核实安装结果');
+          await Views.settings.refreshUpdates();
+        }, {更新范围:Views.settings.describeUpdates(plan)}];
+    }
+    if (action === 'reselect_link_file') {
+      if (!context?.ticket) throw Error('未取得本机文件核对凭据');
+      return ['更换这条资料的本机文件',
+        '仅更新该资料的路径，不会打开或上传文件。启用同步时，新地址会同步至其他设备。请只确认可信的本机文件。',
+        () => api.reselectLinkFile({id:p.id,url:context.original}, context.ticket, true),
+        {资料:context.title, 编号:p.id, 原地址:context.original, 新地址:context.target}];
+    }
     if (action === 'open_team') {
       const current = workspace.guard();
       return ['打开团队页',
@@ -650,7 +668,11 @@ window.App = (() => {
 
   function startChangePolling() {
     if (revisionTimer) return;
-    revisionTimer = setInterval(() => { pollRevision(); checkRequests(); }, 2000);
+    revisionTimer = setInterval(() => {
+      pollRevision();
+      checkRequests();
+      Views.settings?.watchDelegatedUpdate?.();
+    }, 2000);
     window.addEventListener('focus', checkRequests);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) retryRevision();

@@ -56,7 +56,7 @@ fn is_dir_or_empty(v: &str) -> bool {
 /// 键注册表（已用键的唯一事实源；data-model.md §2.7 同步人类可读清单）
 const REGISTRY: &[SettingSpec] = &[
     SettingSpec { key: "ui.style", default: "press", internal: false, validate: is_style },
-    SettingSpec { key: "ui.minimize_to_tray", default: "1", internal: false, validate: is_switch },
+    SettingSpec { key: "ui.minimize_to_tray", default: "0", internal: true, validate: is_switch },
     SettingSpec { key: "update.auto_check", default: "true", internal: false, validate: is_switch },
     SettingSpec { key: "update.last_checked_at", default: "", internal: true, validate: any },
     SettingSpec { key: "update.etag", default: "", internal: true, validate: any },
@@ -263,18 +263,13 @@ pub fn get(conn: &Connection, key: &str) -> anyhow::Result<Option<String>> {
     if key == "ui.launch" {
         return crate::startup::mode().map(|s| Some(s.to_owned()));
     }
+    // 旧客户端仍会查询这个键。保留旧备份中的值，但只报告当前窗口的真实行为。
+    if key == "ui.minimize_to_tray" {
+        return Ok(Some("0".to_owned()));
+    }
     Ok(conn
         .query_row("SELECT value FROM settings WHERE key=?1", [key], |r| r.get(0))
         .optional()?)
-}
-
-pub fn minimize_to_tray(path: &std::path::Path) -> bool {
-    // 仅最小化时读取，使恢复备份后的偏好也立即生效。读失败时保留任务栏入口。
-    match crate::db::connect(path).and_then(|c| get(&c, "ui.minimize_to_tray")) {
-        Ok(Some(raw)) => matches!(raw.trim().to_ascii_lowercase().as_str(), "1" | "true"),
-        Ok(None) => true,
-        Err(_) => false,
-    }
 }
 
 fn write(conn: &Connection, key: &str, value: &str) -> anyhow::Result<()> {
@@ -392,17 +387,27 @@ mod tests {
         assert!(set(&conn, "agent.default_repo", &tmp.display().to_string()).is_ok());
     }
 
+    #[test]
+    fn legacy_tray_flag_cannot_hide_minimized_window() {
+        let conn = crate::db::test_conn();
+        let key = "ui.minimize_to_tray";
+        assert_eq!(default_of(key), Some("0"));
+        assert_eq!(get_mcp(&conn, key).unwrap().as_deref(), Some("0"));
+        for saved in ["1", "true", "0", "false"] {
+            set_internal(&conn, key, saved).unwrap();
+            assert_eq!(get(&conn, key).unwrap().as_deref(), Some("0"));
+            assert_eq!(get_mcp(&conn, key).unwrap().as_deref(), Some("0"));
+            assert!(set(&conn, key, saved).is_err());
+        }
+    }
+
     /// 风格与主题分别存储，默认值由客户端解析。
     #[test]
     fn visual_style_is_independent_and_readable() {
         let conn = crate::db::test_conn();
         assert_eq!(default_of("ui.style"), Some("press"));
-        assert_eq!(default_of("ui.minimize_to_tray"), Some("1"));
         assert_eq!(get_mcp(&conn, "ui.launch").unwrap().as_deref(), Some("unavailable"));
         assert!(set(&conn, "ui.launch", "tray").is_err());
-        assert!(set(&conn, "ui.minimize_to_tray", "2").is_err());
-        set(&conn, "ui.minimize_to_tray", "0").unwrap();
-        assert_eq!(get_mcp(&conn, "ui.minimize_to_tray").unwrap().as_deref(), Some("0"));
         assert_eq!(get_mcp(&conn, "ui.style").unwrap(), None);
         set(&conn, "theme", "dark").unwrap();
         for style in ["press", "spectrum"] {

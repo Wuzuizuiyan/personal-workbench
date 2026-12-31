@@ -103,7 +103,26 @@ function installMock({mode, today, twinTitle}) {
           file_name:'workflow-2.8.0.zip',notes:'新方法'}];
         return model.updates;
       case 'download_desktop_update': throw Error('SHA-256 校验失败');
-      case 'download_plugin_update': return {message:'手动导入并审批启用',path:'download/'+a.fileName};
+      case 'install_plugin_update': {
+        const request=a.request;
+        const plan={request_id:'pair',expected:'digest',source:'release',status:'ready',
+          items:[{...model.updates.plugin_updates[0],sha256:'a'.repeat(64),
+            permissions:{read:['get_day'],write:['update_todo'],imports:[],callers:[],settings:false}}]};
+        if (request.op==='prepare') { model.updates.prepared_updates=[plan]; return plan; }
+        if (request.op==='preview' && request.request_id==='pair') return model.updates.prepared_updates?.[0]??plan;
+        if(request.request_id!=='pair'||request.expected!=='digest')throw Error('更新授权与核验结果不符');
+        if (request.op==='grant') {
+          const authorized={...plan,status:'authorized'};
+          model.updates.prepared_updates=[authorized];
+          return authorized;
+        }
+        model.updates.prepared_updates=[];
+        if(request.op==='revoke')return {...plan,status:'revoked'};
+        if(request.op!=='apply')throw Error('未知更新动作');
+        model.updates.enabled_plugins.workflow='2.8.0';
+        model.updates.plugin_updates=[];
+        return {...plan,status:'installed'};
+      }
       case 'get_setting': return settings[a.key] ?? null;
       case 'set_setting': settings[a.key]=a.value; return true;
       case 'get_change_revision': return model.revision;
@@ -111,7 +130,9 @@ function installMock({mode, today, twinTitle}) {
         if(a.request?.action==='status')return {signed_in:false};
         throw Error('个人独用不应请求团队资料');
       case 'list_runs': return {items:[],next_offset:null,total:0};
-      case 'review_mcp_action': return null;
+      case 'review_mcp_action':
+        if (a.outcome) { model.reviewOutcome=a.outcome; model.reviewRequest=null; return null; }
+        return model.reviewRequest||null;
       case 'search_workspace': return {items:[],truncated:false};
       case 'workspace_sync': {
         const m=window.model,req=a.request;
@@ -169,9 +190,17 @@ function installMock({mode, today, twinTitle}) {
       case 'list_projects': return projects.filter(p=>a.includeArchived || !p.archived);
       case 'get_project_materials': return model.materials||{folders: [], links: []};
       case 'reselect_link_file': {
+        if(a.revokeGrant){
+          if(a.revokeGrant!==model.grant?.grant_id)throw Error('许可编号不符');
+          model.grant=null;
+          return null;
+        }
         if(!a.ticket)return {ticket:'pick',url:'file:///selected.txt'};
+        if(a.confirm && a.delegate && a.ticket==='pick'){
+          return model.grant={grant_id:'one-use',expected_url:a.expectedUrl,id:a.id,target_url:'file:///selected.txt'};
+        }
         if(a.confirm && a.ticket==='pick')Object.assign(model.materials.links[0],{url:'file:///selected.txt',text_only:false});
-        return null;
+        return a.confirm?{id:a.id,url:'file:///selected.txt'}:null;
       }
       case 'open_link': model.opened=a;return null;
       case 'list_link_folders': case 'list_plugins':
@@ -535,11 +564,45 @@ try {
     await click('.dlg-actions [data-act=cancel]');
     assert.equal(await page.evaluate(()=>model.opened),undefined);
     assert.equal(await el('.link-row button.t').count(),0);
+    await el('.link-row button').filter({hasText:'委托 AI 重选'}).click();
+    await click('.dlg-actions [data-act=ok]');
+    await el('button').filter({hasText:'撤销许可'}).waitFor();
+    assert.deepEqual(await page.evaluate(()=>model.grant),{grant_id:'one-use',id:'old',
+      expected_url:'file:///decoy.txt',target_url:'file:///selected.txt'});
+    assert.equal(await el('.link-row button.t').count(),0);
+    await el('button').filter({hasText:'撤销许可'}).click();
+    await page.waitForFunction(()=>model.grant===null);
     await pick.click();
     await click('.dlg-actions [data-act=ok]');
     await click('.link-row button.t');
     assert.deepEqual(await page.evaluate(()=>model.opened),{id:'old',expectedUrl:'file:///selected.txt'});
   });
+
+  await check('AI 申请重选文件，拒绝不改，确认一次且无需再选文件','dense',async ({page,el})=>{
+    await page.evaluate(()=>{
+      model.materials={links:[{id:'old',url:'file:///decoy.txt',text_only:true}],folders:[]};
+    });
+    for (const approve of [false,true]) {
+      await page.evaluate(id=>{
+        model.reviewOutcome=null;
+        model.reviewRequest={request_id:id,action:'reselect_link_file',
+          params:{id:'old',expected_url:'file:///decoy.txt',target_url:'file:///selected.txt'},
+          context:{ticket:'pick',original:'file:///decoy.txt',target:'file:///selected.txt',title:'旧文件 <img src=x>'}};
+        window.dispatchEvent(new Event('focus'));
+      },approve?'approved':'declined');
+      const review=el('dialog[aria-label="更换这条资料的本机文件"]');
+      await review.waitFor();
+      assert.match(await review.innerText(),/旧文件 <img src=x>.*decoy\.txt.*selected\.txt/s);
+      assert.equal(await review.locator('img').count(),0);
+      await review.getByRole('button',{name:approve?'确认并执行':'拒绝'}).click();
+      await page.waitForFunction(status=>model.reviewOutcome===status,approve?'completed':'declined');
+      const calls=await page.evaluate(()=>model.calls.filter(([k])=>k==='reselect_link_file').map(([,a])=>a));
+      assert.deepEqual(calls,approve?
+        [{id:'old',expectedUrl:'file:///decoy.txt',ticket:'pick',confirm:true,delegate:false,revokeGrant:null}]:[]);
+      assert.equal(await page.evaluate(()=>model.materials.links[0].text_only),!approve);
+      assert.equal(await page.evaluate(()=>model.materials.links[0].url),approve?'file:///selected.txt':'file:///decoy.txt');
+    }
+  },900,600);
 
   await check('处理冲突 A 后保留 B 的手动合并文字，版本变化时只供核对','empty',async ({page,el,click})=>{
     const act=name=>'#replica-panel [data-sync='+name+']';
@@ -641,7 +704,7 @@ try {
     assert.equal(await el('#replica-badge').isVisible(),false);
   });
 
-  await check('更新说明按纯文本展示，确认前不下载，校验错误和插件路径可见','empty',async ({page,el,click})=>{
+  await check('更新说明按纯文本展示，校验错误可见，插件可委托、撤销和直接安装','empty',async ({page,el,click})=>{
     await click('#settings-nav');
     await click('#updates-tab');
     await click('#update-auto');
@@ -659,39 +722,64 @@ try {
     await click('.dlg-actions [data-act=ok]');
     await el('#update-result.error').waitFor();
     assert.match(await el('#update-result').innerText(),/SHA-256 校验失败/);
-    await el('#update-list button').last().click();
+    const plugin=el('#update-list button').last();
+    await plugin.click();
+    assert.match(await el('.dlg-message').innerText(),/get_day.*update_todo.*SHA-256/s);
+    await click('.dlg-actions [data-act=cancel]');
+    await plugin.filter({hasText:'继续安装'}).click();
+    await el('.dlg-overlay input[type=checkbox]').check();
     await click('.dlg-actions [data-act=ok]');
-    await el('#update-result:not(.error)').waitFor();
-    assert.match(await el('#update-result').innerText(),/审批启用.*\n.*workflow-2.8.0.zip/);
+    await plugin.filter({hasText:'撤销本次 AI 更新授权'}).click();
+    await plugin.filter({hasText:'下载并核对更新'}).click();
+    await click('.dlg-actions [data-act=ok]');
+    await el('#update-result').filter({hasText:'已更新并启用'}).waitFor();
+    assert.match(await el('#update-plugins').innerText(),/工作流 2.8.0/);
+    assert.equal(await el('#update-list button').count(),1);
+    assert.deepEqual(await page.evaluate(()=>model.calls.filter(([name,args])=>name==='install_plugin_update'&&args.request.op!=='preview').map(([,args])=>args.request.op)),['prepare','grant','revoke','prepare','apply']);
     assert.deepEqual(await downloads(),[
       ['download_desktop_update',{version:'0.9.0',fileName:'setup.exe'}],
-      ['download_plugin_update',{pluginId:'workflow',version:'2.8.0',fileName:'workflow-2.8.0.zip'}],
     ]);
     assert.equal(await el('#updates-panel').evaluate(e=>e.scrollWidth>e.clientWidth),false);
   },900,600);
 
-  await check('登录方式和最小化偏好互相独立，隔离时禁用启动项','empty',async ({page,el,click,snap})=>{
+  await check('未委托的配套更新通过外部申请一次核对，并刷新插件版本','empty',async ({page,el,click})=>{
+    await click('#settings-nav');
+    await click('#updates-tab');
+    await click('#update-check');
+    await el('#update-list button').last().click();
+    await click('.dlg-actions [data-act=cancel]');
+    await page.evaluate(()=>{
+      model.reviewRequest={request_id:'review-id',action:'request_plugin_update',params:{request_id:'pair',expected:'digest'}};
+      window.dispatchEvent(new Event('focus'));
+    });
+    const review=el('dialog[aria-label="安装并启用本次插件更新"]');
+    await review.waitFor();
+    assert.match(await review.innerText(),/工作流.*get_day.*update_todo.*SHA-256/s);
+    await review.getByRole('button',{name:'确认并执行'}).click();
+    await page.waitForFunction(()=>model.reviewOutcome==='completed');
+    assert.match(await el('#update-plugins').innerText(),/工作流 2.8.0/);
+    assert.deepEqual(await page.evaluate(()=>model.calls.filter(([k])=>k==='install_plugin_update').map(([,a])=>a.request.op)),['prepare','preview','apply']);
+  },900,600);
+
+  await check('最小化保留任务栏，登录方式独立，隔离时禁用启动项','empty',async ({page,el,click,snap})=>{
     await page.setViewportSize({width:900,height:600});
     await click('.nav[data-view=settings]');
     const selected = async (id, mode) => el('#'+id+'-seg [data-mode="'+mode+'"][aria-pressed="true"]').waitFor();
     await selected('launch', 'off');
-    await selected('minimize', '1');
+    await el('#window-behavior').filter({hasText:'最小化后留在任务栏'}).waitFor();
+    assert.equal(await el('#minimize-seg').count(),0);
     await click('#launch-seg [data-mode="tray"]');
     await selected('launch', 'tray');
-    await click('#minimize-seg [data-mode="0"]');
-    await selected('minimize','0');
     await el('#launch-seg').scrollIntoViewIfNeeded();
     await snap('desktop-options');
     assert.equal(await page.evaluate(()=>model.settings['ui.launch']),'tray');
-    assert.equal(await page.evaluate(()=>model.settings['ui.minimize_to_tray']),'0');
+    assert.equal(await page.evaluate(()=>model.settings['ui.minimize_to_tray']),undefined);
     await click('.nav[data-view=pano]');
     await page.evaluate(()=>{model.settings['ui.launch']='unavailable'});
     await click('.nav[data-view=settings]');
     await el('#launch-note').filter({hasText:'隔离体验'}).waitFor();
     assert.equal(await el('#launch-seg button:disabled').count(),3);
-    await selected('minimize','0');
-    await click('#minimize-seg [data-mode="1"]');
-    await selected('minimize','1');
+    await el('#window-behavior').filter({hasText:'关闭窗口后收进系统托盘'}).waitFor();
     assert.equal(await el('html').getAttribute('data-style'),'press');
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth),true);
   });

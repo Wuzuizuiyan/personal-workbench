@@ -1,7 +1,7 @@
 # 架构与模块边界
 
 > status: active
-> updated: 2026-12-30
+> updated: 2026-12-31
 
 
 > **0.7.1**　工作台只有主窗口 `main`。外部 AI 经独立的 `--mcp` 入口查询和维护业务。桌面保留提醒、托盘、变更同步及备份，不启动内置助理、会话窗口、模型执行队列或模型凭据服务。
@@ -78,7 +78,7 @@ main.rs
   api.js 统一封装 invoke                     │ stdio
   │                                          │
   ▼                                          ▼
-Tauri 注册表（116 个命令）                   mcp/mod.rs（49 个工具、9 个资源）
+Tauri 注册表（117 个命令）                   mcp/mod.rs（49 个工具、9 个资源）
   │                                          │
   └──────────────────┬───────────────────────┘
                      ▼
@@ -143,11 +143,12 @@ workbench-mcp/src/
 
 ```
 main.rs            六种运行模式分发，`--isolation-probe` 不打开数据库
-lib.rs             GUI 入口、116 个命令、窗口恢复与托盘、滚动备份、修订号监听、提醒
-commands.rs        83 个命令（业务与设置 76、版本更新 5、多端同步 1、团队 1）
+lib.rs             GUI 入口、117 个命令、窗口恢复与托盘、滚动备份、修订号监听、提醒
+commands.rs        84 个命令（业务与设置 76、版本更新 6、多端同步 1、团队 1）
 commands/workspace.rs  6 个工作空间、插件与执行记录命令
 commands/materials.rs  11 个项目资料命令，批量读取目录、链接与其他设备路径标识
-commands/reselect.rs   1 个命令，可信主窗口原生文件重选和一次性确认，复用项目资料的写入守卫
+commands/reselect.rs   1 个命令，可信主窗口原生文件重选、限定委托和 MCP 申请，复用项目资料的写入守卫
+desktop/grant.rs       可信窗口签发的短时单次许可，独立于副本和资料，按当前库、动作和完整范围匹配
 desktop.rs         2 个命令，get_change_revision 与 review_mcp_action，校验主窗口身份和来源
 skill_commands.rs  8 个 Skill 相关命令
 backup.rs          完整备份/恢复：一致快照、JSON 包、恢复 journal/回滚、升级前备份、预览
@@ -242,11 +243,11 @@ mcp/
 4. `setup`：
    - 主窗口状态恢复：读 `settings['window.main_state']` → 校验 → 主屏优先 + `Monitor::work_area`（扣任务栏）+ DPI/外框边距纠正 → 临时有效 min_size → `set_size/set_position`（仅 main；坏值保持 tauri.conf 默认）；
    - `tray::setup` 创建托盘。主窗初始隐藏，手动启动及 `--login` 在托盘就绪后显示，`--login --tray` 静默驻留。当前 Windows 会话内按数据库路径区分 GUI，重复手动打开用命名事件唤回已有窗口。`--mcp` 和命令行工具不参与。
-   - 主窗口 `CloseRequested` → 先保存窗口状态 → `prevent_close()` + `hide()`（**关窗即隐藏，托盘常驻**）；
-   - 主窗移动和调整大小只更新内存缓存。最小化时读 `ui.minimize_to_tray`，缺省隐藏，设为关闭时留在任务栏。退出钩子保存窗口几何。
+   - 主窗口 `CloseRequested` 先保存窗口状态。Windows 用 `prevent_close()` 和 `hide()` 隐藏，Linux 正常关闭退出。
+   - 两端最小化都交给系统，Windows 保留任务栏入口。移动和调整大小只更新正常窗口的内存缓存。退出钩子保存窗口几何。
    - 主程序每秒检查一次修订号。变化时发送 `workbench:changed`，前端也会轮询 `get_change_revision`，按需刷新并保护草稿。
    - `reminder::scheduler::start` 启动到期提醒与报告导出。不会启动模型调度或恢复旧模型任务。
-5. `generate_handler!` 注册 116 个命令（分组见[命令参考](./commands-api.md)），调用 `build().run()`。
+5. `generate_handler!` 注册 117 个命令（分组见[命令参考](./commands-api.md)），调用 `build().run()`。
    - 启动初始化（迁移 / 初始化标记 / 插件种子 / 导出根）统一消费 `db::data_root()`；测试用 `WORKBENCH_DATA_DIR` 在首启前整体隔离。
 
 ### 托盘（`tray.rs`）

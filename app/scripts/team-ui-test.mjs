@@ -74,11 +74,14 @@ try {
   assert.equal(before.status,'todo');
   await c.click('claim',demo);
   await c.el('[data-group="mine"] [data-team-task="'+demo+'"]').waitFor();
+  await a.el('.team-more summary').click();
   await a.click('edit-project');
   await a.fill({stage:'试用反馈',reason:'试用包已交付'});
   await a.submit();
   await c.reload();
-  assert.match(await c.el('.team-objective').innerText(),/试用包已交付/);
+  await c.click('goal');
+  assert.match(await c.el('.team-dialog').innerText(),/试用包已交付/);
+  await c.click('close');
   await c.click('task',demo);
   server.revoke(c.client.grant);
   await c.reload();
@@ -87,6 +90,7 @@ try {
   assert.doesNotMatch(await c.el('#team-desk').innerText(),/小版本试用|制作试用包/);
   await c.login('bob');
   assert.equal((await c.state()).me.id,bob.member_id);
+  await c.el('.team-more summary').click();
   await c.click('logout');
   await c.el('#team-connect').waitFor();
   for(const u of pages)assert.deepEqual(u.errors,[]);

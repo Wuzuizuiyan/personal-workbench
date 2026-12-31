@@ -316,18 +316,33 @@ window.App.registerView('project', (model, App) => {
         const pick=document.createElement('button');
         pick.className='btn sm';
         pick.textContent='重新选择本机文件';
-        action(pick,async()=>{
+        const delegate=document.createElement('button');
+        delegate.className='btn sm';
+        delegate.textContent='委托 AI 重选';
+        const choose=async (handoff)=>{
           const choice=await api.reselectLinkFile(l);
           if(!choice)return;
           const ok=pick.isConnected && await Dialog.confirm({
-            title:'将链接改为这个本机文件？',
-            message:choice.url+'\n确认后可在本机打开。启用同步时，新地址会同步到其他设备，文件内容不会上传。',
-            okText:'确认使用此文件'
+            title:handoff?'允许 AI 更换这一条资料的文件？':'将链接改为这个本机文件？',
+            message:[l.title,l.url,'改为',choice.url,
+              handoff?'许可仅对这两个地址生效，10 分钟内可用一次。':'',
+              '更换后可在本机打开。启用同步时，新地址会同步到其他设备，文件内容不会上传。'
+            ].filter(Boolean).join('\n'),
+            okText:handoff?'生成单次许可':'确认使用此文件'
           });
-          await api.reselectLinkFile(l,choice.ticket,!!ok && pick.isConnected);
-          if(ok)await refresh();
-        });
-        copy.after(pick);
+          const result=await api.reselectLinkFile(l,choice.ticket,!!ok && pick.isConnected,handoff);
+          if(!result)return;
+          if(!handoff)return refresh();
+          U.toast('AI 可在 10 分钟内按此次选择更换文件一次',{
+            actions:[{label:'撤销许可', onClick:async()=>{
+              await api.reselectLinkFile(l,null,false,false,result.grant_id);
+              U.toast('许可已撤销');
+            }}]
+          });
+        };
+        action(pick,()=>choose(false));
+        action(delegate,()=>choose(true));
+        copy.after(pick,delegate);
       }
     } else action(row.querySelector('.t'), () => api.openLink(l.id,l.url));
     if (archived) return row;

@@ -34,8 +34,8 @@ window.TeamMaterials = h => {
     if(!enabled(c))return '<p class="tm-hint">当前服务未提供共享资料和项目委托。请联系管理员核对团队服务版本。</p>';
     const m=entries(c), count=available(c).length, grantCount=grants(c).filter(active).length;
     return `<section class="tm-toolbar">
-      <div class="team-line">${button('materials','资料与交接 · '+m.length,'sm')}${decisions.toolbar(c)}
-        <span>${m.filter(m=>m.kind==='workflow').length} 份工作流${count?' · '+count+' 次选用待交回结果':''}</span>
+      <div class="team-line">${button('materials','资料与交接 · '+m.length,'sm ghost')}${decisions.toolbar(c)}
+        ${count?`<span class="tm-flag">${count} 次待交回</span>`:''}
       </div><div class="team-line">${button('delegations','我的 AI 授权'+(grantCount?' · '+grantCount:''),'ghost sm')}</div>
     </section>`;
   }
@@ -70,7 +70,8 @@ window.TeamMaterials = h => {
   }
   function list(scopeId=''){
     const c=h.current,t=c.byId.get(scopeId);
-    const body=`<div class="team-line tm-filters">
+    const body=`<p>${entries(c).filter(m=>m.kind==='workflow').length} 份工作流 · ${available(c).length} 次选用待交回结果</p>
+      <div class="team-line tm-filters">
         <label>归属<select data-no-draft name="filter_task">${selectOption('','整个项目及所有工作',!t)}
           ${c.tasks.map(row=>selectOption(row.id,row.title,t?.id===row.id)).join('')}</select></label>
         <label>内容<select data-no-draft name="filter_kind">${selectOption('','全部资料',true)}

@@ -5,13 +5,15 @@ use reqwest::{Response, Url};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Write},
     path::{Path, PathBuf},
 };
 
 #[derive(serde::Serialize)]
 pub struct Saved {
-    path: String,
+    pub(super) path: String,
+    pub(super) sha256: String,
+    stage: &'static str,
     message: String,
 }
 
@@ -118,13 +120,63 @@ pub(super) async fn store(
 
 // The transport is short lived. Tests can supply in-memory responses without
 // creating a listener or running an installer.
+#[cfg(test)]
 pub(super) async fn transfer<F, R>(
     root: &Path,
     name: &str,
     sums: Url,
     file: Url,
-    mut get: F,
+    get: F,
 ) -> Result<PathBuf>
+where
+    F: FnMut(Url) -> R,
+    R: std::future::Future<Output = Result<Response>>,
+{
+    Ok(transfer_checked(root, name, sums, file, get, false)
+        .await?
+        .0)
+}
+
+// 0.9.0 already stored verified ZIPs under workbench-<uuid>. The directory
+// name is never proof of authenticity. Check against the release again.
+fn reuse(root: &Path, name: &str, expected: &str) -> Option<PathBuf> {
+    use crate::domain::skills::target::is_link;
+    if is_link(root) {
+        return None;
+    }
+    for entry in fs::read_dir(root).ok()?.flatten().take(4096) {
+        let name_buf = entry.file_name();
+        let Some(key) = name_buf.to_str().and_then(|s| s.strip_prefix("workbench-")) else {
+            continue;
+        };
+        if uuid::Uuid::parse_str(key).is_err() || is_link(&entry.path()) {
+            continue;
+        }
+        let p = entry.path().join(name);
+        if !p.is_file() || is_link(&p) {
+            continue;
+        }
+        if let Ok(f) = File::open(&p) {
+            let mut bytes = Vec::new();
+            if f.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes).is_ok()
+                && bytes.len() <= 4 * 1024 * 1024
+                && format!("{:x}", Sha256::digest(&bytes)) == expected
+            {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub(super) async fn transfer_checked<F, R>(
+    root: &Path,
+    name: &str,
+    sums: Url,
+    file: Url,
+    mut get: F,
+    plugin: bool,
+) -> Result<(PathBuf, String)>
 where
     F: FnMut(Url) -> R,
     R: std::future::Future<Output = Result<Response>>,
@@ -138,8 +190,19 @@ where
         std::str::from_utf8(&bytes).context("无法读取 SHA256SUMS.txt")?,
         name,
     )?;
+    if plugin {
+        let input = (root.to_owned(), name.to_owned(), expected.to_owned());
+        if let Some(p) =
+            tokio::task::spawn_blocking(move || reuse(&input.0, &input.1, &input.2)).await?
+        {
+            return Ok((p, expected.to_owned()));
+        }
+    }
     let response = get(file).await.context("下载更新包失败")?;
-    store(root, name, expected, response).await
+    Ok((
+        store(root, name, expected, response).await?,
+        expected.to_owned(),
+    ))
 }
 
 pub(super) async fn fetch(
@@ -147,6 +210,7 @@ pub(super) async fn fetch(
     update: &Candidate,
     sums: Url,
     file: Url,
+    launch: bool,
 ) -> Result<Saved> {
     let root = if source.mock {
         std::env::temp_dir().join("workbench-update-test")
@@ -154,15 +218,24 @@ pub(super) async fn fetch(
         dirs::download_dir().context("未找到系统下载目录")?
     };
     let client = source.client(true)?;
-    let path = transfer(&root, &update.file_name, sums, file, |url| {
-        let request = client.get(url);
-        async move { Ok(request.send().await.map_err(reqwest::Error::without_url)?) }
-    })
+    let get = |url| {
+        let req = client.get(url);
+        async move { Ok(req.send().await.map_err(reqwest::Error::without_url)?) }
+    };
+    let (path, sha256) = transfer_checked(
+        &root,
+        &update.file_name,
+        sums,
+        file,
+        get,
+        update.plugin_id.is_some(),
+    )
     .await?;
+    let run = launch && update.plugin_id.is_none() && !source.mock && !cfg!(test);
     let message = if update.plugin_id.is_some() {
-        "SHA-256 校验通过。请前往插件管理手动导入并审批启用。".to_owned()
-    } else if source.mock || cfg!(test) {
-        "SHA-256 校验通过。测试模式只保存文件。".to_owned()
+        "SHA-256 校验通过。可在版本与更新中直接安装并启用。".to_owned()
+    } else if !run {
+        "SHA-256 校验通过，已保存文件，未启动安装程序。".to_owned()
     } else {
         install(&path, &update.file_name).with_context(|| {
             format!(
@@ -173,6 +246,14 @@ pub(super) async fn fetch(
     };
     Ok(Saved {
         path: path.display().to_string(),
+        sha256,
+        stage: if !run {
+            "downloaded"
+        } else if cfg!(windows) {
+            "installer_started"
+        } else {
+            "manual_install"
+        },
         message,
     })
 }

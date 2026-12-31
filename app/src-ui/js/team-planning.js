@@ -27,24 +27,30 @@ window.TeamPlanning=({esc,button,selectOption,field,area,showDialog,commit})=>{
     </select></label>`;
   }
   function boardForm(c,b){
-    showDialog(b?'编辑板块':'新建板块',field('name','板块名称',b?.name,80)+
+    const dialog=showDialog(b?'编辑板块':'新建板块',field('name','板块名称',b?.name,80)+
       `<div class="to-dates"><label>颜色<input type="color" data-no-draft name="color" value="${esc(b?.color||'#5263c4')}"></label>
        <label>排序（小号在前）<input type="number" data-no-draft name="sort_order" value="${esc(b?.sort_order??0)}" min="-2147483648" max="2147483647" required></label></div>
        <label>手动校准完成率（%）<input type="number" data-no-draft name="manual_progress" value="${esc(b?.manual_progress)}" min="0" max="100" step="1" placeholder="留空按任务数自动计算"></label>
-       <p>填 0 到 100 的整数，清空后恢复自动计算。校准只影响这个板块的显示。</p>`,
+       <div class="team-line">${b?.manual_progress!=null?'<button type="button" class="btn sm" data-board-auto>恢复自动</button>':''}
+       <p>填 0 到 100 的整数，清空后恢复自动计算。校准只影响这个板块的显示。</p></div>`,
       '保存板块',f=>{
         f.sort_order=Number(f.sort_order);
         f.manual_progress=f.manual_progress===''?null:Number(f.manual_progress);
         return commit(b?{op:'board_update',board_id:b.id,expected_version:b.version,...f}:
           {op:'board_create',project_id:c.project.id,...f});
       });
+    const auto=dialog.querySelector('[data-board-auto]');
+    if(auto)auto.onclick=()=>{
+      const input=dialog.querySelector('[name=manual_progress]');
+      input.value='';
+      input.focus();
+    };
   }
   const percent=(done,total)=>total?Math.round(100*done/total):0;
-  function kanban(c,filters){
+  // The strip and the board share a single project-wide denominator.
+  // Member, phase and board filters only change the cards below it.
+  function progress(c){
     const all=boards(c), active=all.filter(b=>!b.deleted);
-    const byBoard=new Map(all.map(b=>[b.id,b]));
-    const phases=inProject(c,'phases');
-    const phaseOf=new Map(inProject(c,'milestones').map(m=>[m.id,m.phase_id]));
     const count=new Map();
     let done=0;
     for(const t of c.tasks){
@@ -54,16 +60,42 @@ window.TeamPlanning=({esc,button,selectOption,field,area,showDialog,commit})=>{
       group.total++;
       if(t.status==='done'){group.done++;done++;}
     }
-    function metric(b){
-      const {done,total}=count.get(b.id)||{done:0,total:0};
-      const value=b.manual_progress??percent(done,total);
-      const manage=owner(c)&&b.id&&!b.deleted;
-      return `<article data-group-id="${esc(b.id)}"><div><b>${esc(boardLabel(b))}</b><strong>${esc(value)}%</strong></div>
-        <progress aria-label="${esc(b.name)}排期完成率" max="100" value="${esc(value)}"></progress>
-        <small>已完成 ${done} / ${total}${b.manual_progress!=null?' · 手动校准':''}</small>
-        ${manage?`<div>${button('edit-board','编辑与校准','sm ghost',b.id)}${button('delete-board','删除','sm ghost',b.id)}</div>`:''}</article>`;
-    }
     const groups=[...active,{id:'',name:'未分组'},...all.filter(b=>b.deleted&&count.has(b.id)).map(b=>({...b,manual_progress:null}))];
+    return {done,groups:groups.map(b=>{
+      const {done,total}=count.get(b.id)||{done:0,total:0};
+      return {...b,done,total,value:b.manual_progress??percent(done,total)};
+    })};
+  }
+  function metric(c,b,compact){
+    const manage=owner(c)&&b.id&&!b.deleted;
+    const action=compact?'open-board':'filter-board';
+    const label=boardLabel(b);
+    return `<article data-group-id="${esc(b.id)}"><button type="button" class="tb-stat" data-team="${action}" data-id="${esc(b.id||'~')}" title="查看${esc(label)}的任务">
+      <span><b>${esc(label)}</b><strong>${esc(b.value)}%</strong></span>
+      <progress aria-label="${esc(label)}完成率" max="100" value="${esc(b.value)}"></progress>
+      <small>已完成 ${b.done} / ${b.total}${b.manual_progress!=null?' · 手动校准':''}</small>
+      </button>${manage&&!compact?`<div>${button('edit-board','编辑与校准','sm ghost',b.id)}${button('delete-board','删除','sm ghost',b.id)}</div>`:''}</article>`;
+  }
+  function metrics(c,groups,compact){
+    return `<div class="tb-window">
+      <button type="button" data-board-step="-1" aria-label="上一组板块" hidden>‹</button>
+      <div class="tb-metrics" role="group" aria-label="按板块查看任务">${groups.map(b=>metric(c,b,compact)).join('')}</div>
+      <button type="button" data-board-step="1" aria-label="下一组板块" hidden>›</button>
+    </div>`;
+  }
+  function strip(c){
+    if(!hasBoards(c))return '<p class="tb-unavailable">当前团队服务不提供板块状态，仍可查看任务清单。</p>';
+    const {done,groups}=progress(c);
+    return `<section class="tb-strip" aria-label="板块状态">
+      <h3>板块状态 <small>全项目已完成 ${done} / ${c.tasks.length} · ${percent(done,c.tasks.length)}%</small></h3>
+      ${metrics(c,groups,true)}
+    </section>`;
+  }
+  function kanban(c,filters){
+    const {done,groups}=progress(c);
+    const byBoard=new Map(groups.map(b=>[b.id,b]));
+    const phases=inProject(c,'phases');
+    const phaseOf=new Map(inProject(c,'milestones').map(m=>[m.id,m.phase_id]));
     function filter(key,label,choices){
       if(!choices.some(([id])=>id===filters[key]))filters[key]='';
       return `<label>${label}<select data-no-draft data-board-filter="${key}">
@@ -102,12 +134,37 @@ window.TeamPlanning=({esc,button,selectOption,field,area,showDialog,commit})=>{
       <div class="team-tools"><div><h3>${esc(c.project.title)} · 项目完成率 ${percent(done,c.tasks.length)}%</h3>
         <p>已完成 ${done} / ${c.tasks.length} · 项目与板块排期完成率按全部任务统计</p></div>
         <div class="team-line">${owner(c)?button('new-board','新建板块','sm'):''}${button('new-task','新增工作','primary sm')}</div></div>
-      <div class="tb-metrics">${groups.map(metric).join('')}</div>
+      ${metrics(c,groups,false)}
       <div class="tb-filters">${controls}${button('reset-board','清除筛选','sm ghost')}<small>显示 ${visible.length} 项</small></div>
       <div class="tb-columns">${column('todo','待开始')}${column('doing','进行中')}${column('done','已完成')}</div>
     </section>`;
   }
+  let boardResize;
+  function releaseBoard(){
+    boardResize?.disconnect();
+    boardResize=null;
+  }
   function bindBoard(c,root,filters,paint){
+    const strip=root.querySelector('.tb-metrics');
+    const prev=root.querySelector('[data-board-step="-1"]'),next=root.querySelector('[data-board-step="1"]');
+    const style=getComputedStyle(strip),gap=parseFloat(style.columnGap);
+    const capacity=width=>Math.max(1,Math.floor((width+gap)/(parseFloat(style.getPropertyValue('--tb-min'))+gap)));
+    function edges(){
+      prev.disabled=strip.scrollLeft<1;
+      next.disabled=strip.scrollLeft+strip.clientWidth>=strip.scrollWidth-1;
+    }
+    function measure(){
+      prev.hidden=next.hidden=capacity(strip.parentElement.clientWidth)>=strip.children.length;
+      // Fit whole metrics between the buttons even after resizing the window.
+      const width=strip.clientWidth;
+      strip.style.setProperty('--tb-item',Math.max(0,(width+gap)/capacity(width)-gap)+'px');
+      edges();
+    }
+    for(const el of [prev,next])el.onclick=()=>strip.scrollBy({left:Number(el.dataset.boardStep)*(strip.clientWidth+gap)});
+    strip.onscroll=edges;
+    boardResize=new ResizeObserver(measure);
+    boardResize.observe(strip.parentElement);
+    measure();
     const colors=new Map(boards(c).map(b=>[b.id,b.color]));
     for(const el of root.querySelectorAll('[data-group-id]')){
       const color=colors.get(el.dataset.groupId);
@@ -237,5 +294,5 @@ window.TeamPlanning=({esc,button,selectOption,field,area,showDialog,commit})=>{
     }else return '';
     return '本次修改未保存。'+current+'，请核对后重新提交。';
   }
-  return {supported,hasBoards,kanban,bindBoard,boardName,taskFields,taskValues,actions,action,conflict};
+  return {supported,hasBoards,strip,kanban,bindBoard,releaseBoard,boardName,taskFields,taskValues,actions,action,conflict};
 };

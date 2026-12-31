@@ -1,5 +1,5 @@
 /**
- * D 组静态检查（D2-D12，D1 由 node --check 单独执行）：
+ * D 组静态检查（D2-D13，D1 由 node --check 单独执行）：
  *  D2: api.js call('x') 与 commands.rs pub fn 双向对比
  *  D3: index.html 引用的 js/css 文件都存在
  *  D4: index.html 无内联 <script> 代码块
@@ -20,6 +20,7 @@
  *  D11: MCP resource 模板清单双向一致——MCP 源码（resources::templates 的
  *      ResourceTemplate::new("URI", "name")）⟷ mcp-api.md §9 表格行（URI + name 成对）。
  *  D12: 工作区依赖的脚本顺序、页面注册和共享状态写入边界。
+ *  D13: 桌面参数、本人核对、团队请求和 MCP 委托矩阵。
  * 用法：node scripts/static-check.mjs
  */
 import { readFileSync, readdirSync, existsSync } from 'node:fs';
@@ -270,5 +271,12 @@ const pageGlobals = viewFiles.filter(ref =>
   /\b(?:createWorkspace|createCatalog)\s*\(|\bViews\.\w+\s*=(?!=)/.test(readFileSync(join(uiDir, ref), 'utf8')));
 ok(!pageGlobals.length, '页面由应用外壳注册，不另建目录或工作区', pageGlobals.join(', '));
 
-console.log(`\nD2-D12 结果：${passed} 通过，${failed} 失败`);
+console.log('== D13: 桌面和团队操作与 MCP 逐项对照 ==');
+try {
+  await import('./mcp-parity.mjs');
+  ok(true, '命令、参数、核对分支和团队委托范围均已登记');
+} catch (e) {
+  ok(false, '桌面与 MCP 覆盖不一致', e.message);
+}
+console.log(`\nD2-D13 结果：${passed} 通过，${failed} 失败`);
 process.exitCode = failed ? 1 : 0;

@@ -308,7 +308,7 @@ impl Package {
 
 // Per-database local consent is outside settings, plugin contents, workspace
 // sync and managed backup roots. An MCP tool cannot write these files.
-pub(super) fn grant_dir(db: &Path) -> Result<PathBuf> {
+pub(crate) fn grant_dir(db: &Path) -> Result<PathBuf> {
     let db = db.canonicalize()?;
     let mut name = db.into_os_string();
     name.push(".plugin-consent");
@@ -317,7 +317,7 @@ pub(super) fn grant_dir(db: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn grant_path(db: &Path, id: &str) -> Result<PathBuf> {
+pub(crate) fn grant_path(db: &Path, id: &str) -> Result<PathBuf> {
     ensure!(identifier(id), "扩展标识无效");
     let path = grant_dir(db)?.join(format!("approved-{id}"));
     ensure!(!is_link(&path), "授权记录不可用");

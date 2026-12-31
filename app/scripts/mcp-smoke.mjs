@@ -591,7 +591,7 @@ try {
   ok(gsExport === exportDir, 'G10 get_setting 回读白名单键（export_dir）');
   ok((await tool('get_setting', { key: 'ui.style' })).value === null, '视觉风格未指定时返回 null');
   ok((await tool('get_setting', { key: 'ui.launch' })).value === 'unavailable', '隔离工作台不访问登录项');
-  ok((await tool('get_setting', { key: 'ui.minimize_to_tray' })).value === null, '托盘偏好未指定时使用默认值');
+  ok((await tool('get_setting', { key: 'ui.minimize_to_tray' })).value === '0', '旧托盘偏好兼容读取反映最小化保留任务栏');
   const gsTheme = (await tool('get_setting', { key: 'theme' })).value;
   ok(gsTheme === null || gsTheme === undefined, 'G10 白名单键未设置 → null（用默认）');
   try { await tool('get_setting', { key: 'backup.enabled' }); ok(false, 'G10 非白名单键应报错'); }
